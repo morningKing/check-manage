@@ -50,6 +50,7 @@ from routes.ai_chat_batches import ai_chat_batches_bp
 from routes.ai_batch_admin import ai_batch_admin_bp
 from routes.ai_memory_admin import ai_memory_admin_bp
 from routes.ai_session_admin import ai_session_admin_bp, ai_execution_admin_bp
+from routes.ai_task_metrics import ai_task_metrics_bp
 from routes.metrics import metrics_bp
 from routes.ai_skills import ai_skills_bp
 from routes.ai_opencode_admin import ai_opencode_admin_bp
@@ -137,6 +138,8 @@ app.register_blueprint(ai_batch_admin_bp)
 app.register_blueprint(ai_memory_admin_bp)
 app.register_blueprint(ai_session_admin_bp)
 app.register_blueprint(ai_execution_admin_bp)
+# 仪表盘内置区「AI 任务指标」（权限 admin.ai_chat_admin）
+app.register_blueprint(ai_task_metrics_bp)
 # 监控端点必须在 catch-all dynamic_bp 之前注册（P1-B3）
 app.register_blueprint(metrics_bp)
 

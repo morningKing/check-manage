@@ -38,6 +38,8 @@ export const STORAGE_KEYS = {
   SEASON_EFFECTS: 'check-manage:seasonEffects',
   /** 彩蛋音乐：播放模式（顺序/随机）+ 音量 */
   EASTER_EGG_MUSIC: 'check-manage:easterEggMusic',
+  /** 仪表盘 AI 任务指标区的时间窗口（7/30/90 天） */
+  AI_TASK_METRICS_RANGE: 'check-manage:aiTaskMetricsRange',
 } as const
 
 /**
