@@ -46,6 +46,7 @@ const EP_COMPONENTS = {
 const MASKED_KEY = '*'.repeat(8) + '-tail'
 
 const configPayload = {
+  memoryBackend: 'mem0',
   mem0Enabled: true,
   embeddingProvider: 'ollama',
   embeddingModel: 'nomic-embed-text',
@@ -94,6 +95,7 @@ describe('AiMemoryAdmin', () => {
     await w.find('[data-test="mem0-save"]').trigger('click')
     await flushPromises()
     expect(updateConfig).toHaveBeenCalledWith({
+      memoryBackend: 'mem0',
       mem0Enabled: true,
       embeddingProvider: 'ollama',
       embeddingModel: 'nomic-embed-text',
