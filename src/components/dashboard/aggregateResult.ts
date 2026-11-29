@@ -108,6 +108,40 @@ export function toCartesianChartModel(
   }
 }
 
+export interface Bar3DModel {
+  /** xAxis3D 类目（matrix 的 rows） */
+  rows: Array<string | number>
+  /** zAxis3D 类目（matrix 的 columns） */
+  columns: Array<string | number>
+  /** bar3D 数据点：[xIdx, zIdx, value]（缺格补 0，与 toCartesianChartModel 同口径） */
+  data: Array<[number, number, number]>
+}
+
+/**
+ * matrix 聚合结果 → bar3D 数据模型。
+ * bar3D 要求 groupBy + breakdownBy 双分组（result.type === 'matrix'），
+ * 其余形态返回空模型（hasRenderableData 走空态）。
+ */
+export function toBar3DData(
+  result?: AggregateResult | null,
+  metricKey?: string,
+): Bar3DModel {
+  if (!result || result.type !== 'matrix') {
+    return { rows: [], columns: [], data: [] }
+  }
+  const rows = result.rows
+  const columns = result.columns
+  const lookup = new Map(result.data.map(cell => [`${cell.rowKey}::${cell.columnKey}`, cell] as const))
+  const data: Array<[number, number, number]> = []
+  rows.forEach((row, xi) => {
+    columns.forEach((column, zi) => {
+      const cell = lookup.get(`${row}::${column}`)
+      data.push([xi, zi, cell ? getMetricValue(cell, metricKey) : 0])
+    })
+  })
+  return { rows, columns, data }
+}
+
 export function toPieChartData(
   result?: AggregateResult | null,
   metricKey?: string,
