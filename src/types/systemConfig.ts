@@ -45,10 +45,12 @@ export interface DataSourceConfig {
 /** 数据卡片内容配置 */
 export interface DataCardContent {
   dataSource: DataSourceConfig
-  displayType: 'count' | 'list' | 'table'
+  displayType: 'count' | 'list' | 'table' | 'calendar'
   columns?: string[]
   titleField?: string
   linkToDetail?: boolean
+  /** 日历视图：把记录铺到月历上的日期字段（date/datetime） */
+  calendarDateField?: string
 }
 
 /** 快速录入表单内容配置 */

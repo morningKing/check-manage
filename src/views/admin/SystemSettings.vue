@@ -482,7 +482,7 @@ async function handleSaveWidget(data: Partial<WidgetConfig>) {
 const WIDGET_DEFAULT_CONTENT: Record<string, Record<string, any>> = {
   'custom-markdown': { markdown: '' },
   'quick-form': { targetCollection: '', buttonLabel: '快速录入' },
-  'data-card': { dataSource: { collection: '' }, displayType: 'count' },
+  'data-card': { dataSource: { collection: '' }, displayType: 'count', calendarDateField: '' },
   chart: { collection: '', chartType: 'bar', groupField: '', limit: 20 },
   todo: { limit: 5 },
   activity: { limit: 8 },
