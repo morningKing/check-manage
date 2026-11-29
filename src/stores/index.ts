@@ -33,3 +33,6 @@ export { useSystemConfigStore } from './systemConfig'
 
 // 角色与权限状态
 export { useRoleStore } from './role'
+
+// 服务端导入锁（数据页只读提示 / 全局独占横幅）
+export { useImportLockStore } from './importLock'

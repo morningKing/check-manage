@@ -28,10 +28,12 @@ from datetime import datetime, timezone
 import psycopg2.extras
 from flask import Blueprint, Response, jsonify, request, g
 
-from auth import require_permission, require_permission_sse
+from auth import login_required, require_permission, require_permission_sse
 from db import get_db
 from utils.rbac_guard import require_page_action
-from utils.import_lock import find_active_import, lock_error_payload
+from utils.import_lock import (
+    find_active_import, find_any_active_import, find_system_import, lock_error_payload,
+)
 from utils.import_parser import SUPPORTED_EXTENSIONS, file_extension
 from utils.import_engine import (
     final_path, ensure_job_dir, job_dir, part_path, remove_job_files,
@@ -44,7 +46,8 @@ CHUNK_MAX_BYTES = 12 * 1024 * 1024
 MAX_FILES = 20
 MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_CHUNKS = 4096
-OPTION_KEYS = {'skipValidation', 'fireWebhooks'}
+OPTION_KEYS = {'skipValidation', 'fireWebhooks', 'lockScope'}
+LOCK_SCOPES = ('collection', 'system')
 
 TERMINAL_STATUSES = ('completed', 'partial', 'failed', 'cancelled')
 
@@ -160,6 +163,42 @@ def _active_lock_conflict(cur, collection, branch_id):
     return lock_error_payload(row), 409
 
 
+def clean_options(options):
+    """校验并规范化任务选项。返回 (cleaned, error_message)。
+
+    lockScope=system 表示「独占模式」：任务运行期间全系统数据写入返回 423。
+    """
+    unknown = set(options or {}) - OPTION_KEYS
+    if unknown:
+        return None, f'未知选项：{sorted(unknown)}'
+    cleaned = {}
+    for key in ('skipValidation', 'fireWebhooks'):
+        if key in (options or {}):
+            cleaned[key] = bool(options[key])
+    if 'lockScope' in (options or {}):
+        scope = options['lockScope']
+        if scope not in LOCK_SCOPES:
+            return None, 'lockScope 只能是 collection 或 system'
+        cleaned['lockScope'] = scope
+    return cleaned, None
+
+
+def lock_conflict(cur, requested_scope):
+    """创建/启动前的全局冲突检查。返回 (payload, status) 或 (None, None)。
+
+    * 已有独占任务在跑 → 任何新任务都拒绝；
+    * 请求独占 → 当前不允许有任何活动导入任务（独占要求系统空闲）。
+    """
+    system_job = find_system_import(cur)
+    if system_job:
+        return {'error': f'系统正在执行独占导入（任务 {system_job}），请等待结束后再创建任务'}, 409
+    if requested_scope == 'system':
+        active = find_any_active_import(cur)
+        if active:
+            return {'error': f'已有导入任务正在执行（任务 {active[0]}），独占模式需要等其结束'}, 409
+    return None, None
+
+
 def validate_file_specs(files):
     """校验并规范化文件清单。返回 (cleaned, error_message)。
 
@@ -244,9 +283,9 @@ def create_job():
     if error:
         return jsonify({'error': error}), 400
 
-    unknown = set(options) - OPTION_KEYS
-    if unknown:
-        return jsonify({'error': f'未知选项：{sorted(unknown)}'}), 400
+    options, option_error = clean_options(options)
+    if option_error:
+        return jsonify({'error': option_error}), 400
 
     job_id = f'impiob-{uuid.uuid4().hex[:12]}'
     try:
@@ -268,13 +307,16 @@ def create_job():
             payload, code = _active_lock_conflict(cur, collection, branch_id)
             if payload:
                 return jsonify(payload), code
+            payload, code = lock_conflict(cur, options.get('lockScope'))
+            if payload:
+                return jsonify(payload), code
 
             user = getattr(g, 'current_user', {}) or {}
             cur.execute(
                 'INSERT INTO import_jobs (id, page_id, collection, branch_id, status, '
                 'options, total_files, created_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)',
                 (job_id, page_id, collection, branch_id, 'uploading',
-                 psycopg2.extras.Json({k: bool(options[k]) for k in OPTION_KEYS if k in options}),
+                 psycopg2.extras.Json(options),
                  len(cleaned), user.get('username') or user.get('userId') or ''))
             ensure_job_dir(job_id)
             for seq, (name, size, chunks) in enumerate(cleaned):
@@ -358,6 +400,10 @@ def start_job(job_id):
         payload, code = _active_lock_conflict(cur, collection, branch_id)
         if payload:
             return jsonify(payload), code
+        options = job[5] or {}
+        payload, code = lock_conflict(cur, options.get('lockScope'))
+        if payload:
+            return jsonify(payload), code
 
         _files, missing = check_chunks(cur, job_id)
         if missing:
@@ -368,8 +414,11 @@ def start_job(job_id):
             (job_id,))
         cur.execute("UPDATE import_jobs SET status = 'pending' WHERE id = %s", (job_id,))
         row = _load_job(cur, job_id)
-    from utils.import_lock import mark_active
-    mark_active(collection, branch_id)
+    from utils.import_lock import mark_active, mark_system_active
+    if (job[5] or {}).get('lockScope') == 'system':
+        mark_system_active(job_id)
+    else:
+        mark_active(collection, branch_id)
     return jsonify({'job': _job_dict(row)})
 
 
@@ -464,6 +513,10 @@ def retry_job(job_id):
         lock = _branch_lock(cur, job[2], job[3])
         if lock:
             return jsonify({'error': f'分支已被 {lock[1]} 锁定，无法导入'}), 403
+        options = job[5] or {}
+        payload, code = lock_conflict(cur, options.get('lockScope'))
+        if payload:
+            return jsonify(payload), code
 
         cur.execute(
             "UPDATE import_job_rows SET status='raw', error=NULL "
@@ -478,8 +531,11 @@ def retry_job(job_id):
             "error=NULL, import_run_id=NULL WHERE id=%s",
             (imported, total, job_id))
         row = _load_job(cur, job_id)
-    from utils.import_lock import mark_active
-    mark_active(job[2], job[3])
+    from utils.import_lock import mark_active, mark_system_active
+    if (job[5] or {}).get('lockScope') == 'system':
+        mark_system_active(job_id)
+    else:
+        mark_active(job[2], job[3])
     return jsonify({'job': _job_dict(row)})
 
 
@@ -499,6 +555,44 @@ def delete_job(job_id):
     from utils.import_lock import mark_inactive
     mark_inactive(job[2], job[3])
     return jsonify({'ok': True})
+
+
+# ---------------------------------------------------------------------------
+# 全局锁状态（只读，任何登录用户可见：数据页据此展示只读横幅）
+# ---------------------------------------------------------------------------
+
+@import_jobs_bp.route('/importLocks', methods=['GET'])
+@login_required
+def list_import_locks():
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT id, collection, branch_id, status, "
+            "       COALESCE(options->>'lockScope', 'collection'), "
+            "       parsed_rows, total_rows, imported_rows, group_id "
+            'FROM import_jobs '
+            'WHERE status = ANY(%s) AND heartbeat_at IS NOT NULL '
+            '  AND heartbeat_at > NOW() - make_interval(secs => 180) '
+            'ORDER BY created_at DESC',
+            (['parsing', 'importing', 'finalizing'],))
+        rows = cur.fetchall()
+    locks = [{
+        'jobId': r[0],
+        'collection': r[1],
+        'branchId': r[2],
+        'status': r[3],
+        'scope': r[4],
+        'groupId': r[8],
+        'progress': {
+            'parsedRows': r[5] or 0,
+            'totalRows': r[6] or 0,
+            'importedRows': r[7] or 0,
+        },
+    } for r in rows]
+    return jsonify({
+        'locks': locks,
+        'systemLocked': any(l['scope'] == 'system' for l in locks),
+    })
 
 
 # ---------------------------------------------------------------------------

@@ -118,6 +118,21 @@
 
       <!-- 主内容区域 -->
       <el-main class="app-content">
+        <el-alert
+          v-if="importLockStore.systemLocked"
+          class="import-lock-banner"
+          type="warning"
+          :closable="false"
+          show-icon
+          title="系统正在执行独占导入，所有数据页暂时只读"
+        >
+          <template #default>
+            导入完成后自动恢复；只读拦截由后端强制执行。
+            <el-link type="primary" underline="never" @click="router.push('/admin/bulk-import')">
+              查看导入任务
+            </el-link>
+          </template>
+        </el-alert>
         <ContentArea />
       </el-main>
     </el-container>
@@ -171,7 +186,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Loading, ArrowDown, User as UserIcon, Setting, ChatDotRound, List } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { useAppStore, useMenuStore, useAuthStore, useTabStore, useSystemConfigStore } from '@/stores'
+import { useAppStore, useMenuStore, useAuthStore, useTabStore, useSystemConfigStore, useImportLockStore } from '@/stores'
 import { ROLE_LABELS } from '@/types'
 import { changePassword } from '@/api/auth'
 import SideMenu from './SideMenu.vue'
@@ -189,6 +204,7 @@ const menuStore = useMenuStore()
 const authStore = useAuthStore()
 const tabStore = useTabStore()
 const systemConfigStore = useSystemConfigStore()
+const importLockStore = useImportLockStore()
 const route = useRoute()
 const router = useRouter()
 
@@ -410,6 +426,8 @@ function toggleSidebar(): void {
 onMounted(async () => {
   // 全局快捷键必须先于下方异步初始化注册——否则 Ctrl+K 在 initialize 完成前是死键
   window.addEventListener('keydown', handleGlobalKeydown)
+  // 服务端导入锁轮询（全站一份；数据页只读提示/全局横幅用）
+  importLockStore.start()
 
   // 刷新落在 /ai-chat 时同样默认收起主侧栏（不写持久化；同时记下进入前的
   // 状态，离开时才有值可恢复——与路由 watcher 的 entering 分支对称）
@@ -469,10 +487,15 @@ onMounted(async () => {
  */
 onUnmounted(() => {
   window.removeEventListener('keydown', handleGlobalKeydown)
+  importLockStore.stop()
 })
 </script>
 
 <style scoped lang="scss">
+.import-lock-banner {
+  margin-bottom: 12px;
+}
+
 .app-layout {
   height: 100vh;
   width: 100vw;

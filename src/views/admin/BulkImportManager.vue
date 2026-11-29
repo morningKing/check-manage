@@ -61,6 +61,9 @@
         <el-form-item label="选项">
           <el-checkbox v-model="options.skipValidation">跳过校验脚本</el-checkbox>
           <el-checkbox v-model="options.fireWebhooks">逐条触发 Webhook</el-checkbox>
+          <el-checkbox v-model="options.lockScope" :true-value="'system'" :false-value="'collection'">
+            独占模式（全系统只读）
+          </el-checkbox>
         </el-form-item>
       </el-form>
 
@@ -124,7 +127,7 @@
       <el-alert type="info" :closable="false" class="multi-hint">
         一次选多个文件并为每个文件指定目标数据页。服务端会按
         <strong>reference / quoteSelect</strong> 的跨页依赖自动排序（被引用的页先导入），
-        再逐页执行导入；组内同一数据页的多个文件会合并成一个子任务。
+        再逐页执行导入；组内同一数据页的多个文件会合并成一个子任务。勾选「独占模式」时整个组执行期间全系统数据写入只读。
       </el-alert>
 
       <el-upload
@@ -463,6 +466,7 @@
  * 负责解析、依赖解析与写入，页面只轮询状态。
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox, type UploadFile } from 'element-plus'
 import { Refresh, UploadFilled } from '@element-plus/icons-vue'
 import { getAvailableExportMenus, previewMenuExport } from '@/api/menu'
@@ -536,6 +540,7 @@ interface PendingGroupUpload {
   rows: PendingGroupFileMeta[]
 }
 
+const route = useRoute()
 const treeProps = { children: 'children', label: 'name' }
 const menuTree = ref<MenuItem[]>([])
 const selectedProjectId = ref('')
@@ -545,7 +550,11 @@ const { branchOptions, loadBranches } = useProjectBranches()
 const pages = ref<PageOption[]>([])
 const pagesLoading = ref(false)
 const selectedPageId = ref('')
-const options = reactive({ skipValidation: false, fireWebhooks: false })
+const options = reactive({
+  skipValidation: false,
+  fireWebhooks: false,
+  lockScope: 'collection' as 'collection' | 'system',
+})
 
 const stagedFiles = ref<File[]>([])
 const uploading = ref(false)
@@ -586,8 +595,31 @@ const canStart = computed(() =>
   stagedFiles.value.length > 0 || !!pendingJob.value,
 )
 
+function findProjectOfPage(nodes: MenuItem[], targetPageId: string): string | null {
+  for (const node of nodes) {
+    if (node.pageId === targetPageId) return node.parentId || null
+    if (node.children?.length) {
+      const hit = findProjectOfPage(node.children, targetPageId)
+      if (hit) return hit
+    }
+  }
+  return null
+}
+
 onMounted(async () => {
   await loadMenus()
+  // 数据页入口跳转过来时带 ?pageId=：自动选中所属项目与数据页
+  const queryPageId = typeof route.query.pageId === 'string' ? route.query.pageId : ''
+  if (queryPageId && !selectedPageId.value) {
+    const projectId = findProjectOfPage(menuTree.value, queryPageId)
+    if (projectId) {
+      selectedProjectId.value = projectId
+      await onProjectChange()
+      if (pages.value.some(p => p.pageId === queryPageId)) {
+        selectedPageId.value = queryPageId
+      }
+    }
+  }
   await Promise.all([refreshJobs(), refreshGroups()])
 })
 

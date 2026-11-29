@@ -45,8 +45,13 @@ from utils.field_indexes import sql_literal
 logger = logging.getLogger(__name__)
 
 STAGING_BATCH = 1000
-IMPORT_BATCH = 2000
+# 每批处理行数：大文件可通过 IMPORT_BATCH_SIZE 调大（100~20000）
+IMPORT_BATCH = max(100, min(20000, int(os.getenv('IMPORT_BATCH_SIZE', '2000'))))
 IMPORT_CONCURRENCY = max(1, int(os.getenv('IMPORT_CONCURRENCY', '2')))
+# 导入批次的事务持久性开关。默认开启同步提交；设为 1 时每批
+# SET LOCAL synchronous_commit=off（提交更快，进程崩溃不丢、机器掉电可能丢
+# 最后几批——导入可重跑，属于可接受的吞吐换稳定性取舍）。
+IMPORT_FAST_COMMIT = os.getenv('IMPORT_FAST_COMMIT', '0').strip() not in ('', '0', 'false', 'no')
 # 失败明细落库上限：超过后仍标记行失败（重试可用），但不再存错误文本。
 MAX_STORED_FAILURES = 10000
 # JSON 是整体解析（无法流式），超过这个体积提示拆分文件。
@@ -204,9 +209,19 @@ def _file_rows(job_id):
         return cur.fetchall()
 
 
+def _apply_fast_commit(cur):
+    if not IMPORT_FAST_COMMIT:
+        return
+    try:
+        cur.execute('SET LOCAL synchronous_commit = off')
+    except Exception:
+        logger.warning('SET LOCAL synchronous_commit failed; fallback to sync commit')
+
+
 def _flush_staging(rows):
     with get_db() as conn:
         cur = conn.cursor()
+        _apply_fast_commit(cur)
         psycopg2.extras.execute_values(
             cur,
             'INSERT INTO import_job_rows (job_id, file_id, seq, record_id, payload, status, error) '
@@ -672,6 +687,7 @@ def _process_batch(conn, job, field_meta, pk_fields, validation_script, ctx, seq
     job_id, collection, branch_id = job['id'], job['collection'], job['branch_id']
     seqs = list(seqs)
     cur = conn.cursor()
+    _apply_fast_commit(cur)
 
     cur.execute(
         'SELECT failed_count FROM import_jobs WHERE id = %s', (job_id,))
@@ -971,8 +987,14 @@ def run_job(job_id):
         logger.warning('import job %s disappeared before run', job_id)
         return
 
-    from utils.import_lock import mark_active, mark_inactive
-    mark_active(job['collection'], job['branch_id'])
+    from utils.import_lock import (
+        mark_active, mark_inactive, mark_system_active, mark_system_inactive,
+    )
+    lock_scope = (job.get('options') or {}).get('lockScope')
+    if lock_scope == 'system':
+        mark_system_active(job_id)
+    else:
+        mark_active(job['collection'], job['branch_id'])
 
     page_name = job['collection']
     options = job.get('options') or {}
@@ -1046,5 +1068,6 @@ def run_job(job_id):
                 'heartbeat_at=NOW(), error=%s WHERE id=%s',
                 (f'{type(exc).__name__}: {exc}'[:2000], job_id))
     finally:
-        # 终态（成功/部分/失败/取消）一律解锁；重试会由路由重新 mark_active。
+        # 终态（成功/部分/失败/取消）一律解锁；重试会由路由重新上锁。
         mark_inactive(job['collection'], job['branch_id'])
+        mark_system_inactive(job_id)

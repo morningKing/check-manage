@@ -14,6 +14,24 @@
  */
 <template>
   <div class="dynamic-page" v-loading="pageLoading">
+    <el-alert
+      v-if="pageImportLock"
+      class="import-lock-alert"
+      type="warning"
+      :closable="false"
+      show-icon
+      :title="pageImportLock.scope === 'system'
+        ? '系统正在执行独占导入，本页暂时只读'
+        : '服务端导入进行中，本页暂时只读'"
+    >
+      <template #default>
+        任务 {{ pageImportLock.jobId }}<template v-if="importLockProgress"> · {{ importLockProgress }}</template>；
+        写入由后端拦截，导入结束后自动恢复。
+        <el-link type="primary" underline="never" @click="router.push('/admin/bulk-import')">
+          查看导入任务
+        </el-link>
+      </template>
+    </el-alert>
     <!-- 页面标题和操作栏 -->
     <div class="page-header">
       <div class="page-title">
@@ -164,7 +182,7 @@
           <el-radio-button v-if="hasCalendarConfig" value="calendar"><el-icon><Calendar /></el-icon></el-radio-button>
           <el-radio-button v-if="hasGanttConfig" value="gantt"><el-icon><DataLine /></el-icon></el-radio-button>
         </el-radio-group>
-        <el-button v-if="canCreate" type="primary" @click="handleAdd">
+        <el-button v-if="canCreate" type="primary" :disabled="pageWriteBlocked" @click="handleAdd">
           <el-icon><Plus /></el-icon>
           新增
         </el-button>
@@ -186,7 +204,14 @@
               >
                 {{ s.name }} ({{ s.outputFormat }})
               </el-dropdown-item>
-              <el-dropdown-item v-if="canCreate" command="import" :icon="Upload">导入数据</el-dropdown-item>
+              <el-dropdown-item v-if="canCreate" command="import" :icon="Upload" :disabled="pageWriteBlocked">导入数据</el-dropdown-item>
+              <el-dropdown-item
+                v-if="canCreate && authStore.can('admin.bulk_import')"
+                command="serverImport"
+                :icon="Upload"
+              >
+                大文件服务端导入
+              </el-dropdown-item>
               <el-dropdown-item v-if="canCreate" command="template" :icon="Download">下载导入模板</el-dropdown-item>
               <el-dropdown-item v-if="canCreate" command="importHistory" :icon="Document">导入历史</el-dropdown-item>
 
@@ -1046,7 +1071,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh, Upload, Download, ArrowDown, Search, DCaret, Grid, Operation, MagicStick, Tickets, Document, Loading, Back, Check, Calendar, DataLine, RefreshRight, CopyDocument, QuestionFilled, Select, Delete } from '@element-plus/icons-vue'
 import * as ElIconsAll from '@element-plus/icons-vue'
-import { usePageConfigStore, useMenuStore, useAuthStore, useJumpNavigationStore, useColumnViewStore } from '@/stores'
+import { usePageConfigStore, useMenuStore, useAuthStore, useJumpNavigationStore, useColumnViewStore, useImportLockStore } from '@/stores'
 import { DataTable, ConfirmDialog, RelationGraphDialog, KanbanBoard, RecordTimeline, WorkflowActions, ProjectVersionManager, ImportHistoryDialog, ExcelView, CalendarView, GanttView, MarkdownPreview } from '@/components/common'
 import { DynamicForm } from '@/components/dynamic-form'
 import { ViewSelector, ViewManageDialog, ColumnConfigDialog } from '@/components/column-view'
@@ -1631,6 +1656,20 @@ const pageId = computed(() => props.pageId || (route.params.pageId as string))
  * 集合名称（用于对比接口）
  */
 const collection = computed(() => pageId.value.replace('page-', ''))
+
+// 服务端导入锁：全局轮询由 AppLayout 启动，这里只读状态做只读提示/按钮禁用
+const importLockStore = useImportLockStore()
+const pageImportLock = computed(() =>
+  importLockStore.lockFor(collection.value, currentBranch.value?.branchId || 'main'))
+const pageWriteBlocked = computed(() => !!pageImportLock.value)
+const importLockProgress = computed(() => {
+  const lock = pageImportLock.value
+  if (!lock) return ''
+  if (lock.progress.totalRows > 0) {
+    return `${lock.progress.importedRows} / ${lock.progress.totalRows} 行`
+  }
+  return lock.progress.parsedRows > 0 ? `已解析 ${lock.progress.parsedRows} 行` : ''
+})
 
 /**
  * 页面配置
@@ -2501,6 +2540,11 @@ function handleCalendarDateClick(date: Date): void {
  * 处理新增
  */
 function handleAdd(): void {
+  if (pageWriteBlocked.value) {
+    ElMessage.warning('该数据页正在执行服务端导入，暂时只读')
+    return
+  }
+
   if (!canCreate.value) { ElMessage.warning('无新增权限'); return }
   isEditMode.value = false
   isCopyMode.value = false
@@ -2512,6 +2556,11 @@ function handleAdd(): void {
  * 处理编辑
  */
 function handleEdit(row: DynamicRecord): void {
+  if (pageWriteBlocked.value) {
+    ElMessage.warning('该数据页正在执行服务端导入，暂时只读')
+    return
+  }
+
   if (!canUpdate.value) { ElMessage.warning('无编辑权限'); return }
   isEditMode.value = true
   isCopyMode.value = false
@@ -2545,6 +2594,11 @@ function handleCopy(row: DynamicRecord): void {
  * 处理删除确认
  */
 function handleDeleteConfirm(row: DynamicRecord): void {
+  if (pageWriteBlocked.value) {
+    ElMessage.warning('该数据页正在执行服务端导入，暂时只读')
+    return
+  }
+
   if (!canDelete.value) { ElMessage.warning('无删除权限'); return }
 
   // 检测是否启用删除绑定
@@ -2719,6 +2773,11 @@ function clearTableSelection(): void {
  * 处理批量删除确认
  */
 function handleBatchDeleteConfirm(): void {
+  if (pageWriteBlocked.value) {
+    ElMessage.warning('该数据页正在执行服务端导入，暂时只读')
+    return
+  }
+
   if (!canDelete.value) { ElMessage.warning('无删除权限'); return }
   if (selectedRows.value.length === 0) {
     ElMessage.warning('请先勾选要删除的记录')
@@ -3116,6 +3175,8 @@ function handleMoreCommand(command: string): void {
     handleExportCommand(command.slice(7))
   } else if (command === 'import') {
     handleImportCommand('import')
+  } else if (command === 'serverImport') {
+    router.push({ path: '/admin/bulk-import', query: { pageId: pageId.value } })
   } else if (command === 'template') {
     handleImportCommand('template')
   } else if (command === 'importHistory') {
@@ -3710,6 +3771,11 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="scss">
+.import-lock-alert {
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
 .dynamic-page {
   height: 100%;
   min-height: 0;

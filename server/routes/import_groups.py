@@ -27,7 +27,7 @@ from utils.rbac_guard import require_page_action
 from utils.import_engine import ensure_job_dir, final_path, remove_job_files
 from routes.import_jobs import (
     _active_lock_conflict, _branch_lock, _file_dict, _iso, _job_dict, _load_job,
-    _received_chunks, check_chunks, validate_file_specs,
+    _received_chunks, check_chunks, clean_options, lock_conflict, validate_file_specs,
     FILE_COLUMNS, JOB_COLUMNS, OPTION_KEYS, TERMINAL_STATUSES,
 )
 
@@ -98,9 +98,9 @@ def create_group():
     if error:
         return jsonify({'error': error}), 400
 
-    unknown = set(options) - OPTION_KEYS
-    if unknown:
-        return jsonify({'error': f'未知选项：{sorted(unknown)}'}), 400
+    options, option_error = clean_options(options)
+    if option_error:
+        return jsonify({'error': option_error}), 400
 
     # 文件 → pageId，保持用户选择顺序（同页多文件合并成一个子任务）
     from routes.dynamic import RESERVED
@@ -141,6 +141,9 @@ def create_group():
                 payload, code = _active_lock_conflict(cur, collection, branch_id)
                 if payload:
                     return jsonify(payload), code
+            payload, code = lock_conflict(cur, options.get('lockScope'))
+            if payload:
+                return jsonify(payload), code
 
             if branch_id != 'main':
                 cur.execute('SELECT 1 FROM project_versions WHERE id = %s', (branch_id,))
@@ -174,8 +177,7 @@ def create_group():
                     'options, total_files, created_by, group_id, group_seq) '
                     'VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)',
                     (job_id, page_id, collection, branch_id, 'uploading',
-                     psycopg2.extras.Json({k: bool(options[k]) for k in OPTION_KEYS
-                                           if k in options}),
+                     psycopg2.extras.Json(options),
                      len(page_specs), user.get('username') or user.get('userId') or '',
                      group_id, seq))
                 for file_seq, spec in enumerate(page_specs):
@@ -222,6 +224,12 @@ def start_group(group_id):
             'SELECT id FROM import_jobs WHERE group_id = %s ORDER BY group_seq, id',
             (group_id,))
         job_ids = [r[0] for r in cur.fetchall()]
+        cur.execute(
+            'SELECT options FROM import_jobs WHERE group_id = %s LIMIT 1', (group_id,))
+        first_options = (cur.fetchone() or [{}])[0] or {}
+        payload, code = lock_conflict(cur, first_options.get('lockScope'))
+        if payload:
+            return jsonify(payload), code
 
         missing = []
         for job_id in job_ids:
@@ -338,11 +346,15 @@ def retry_group(group_id):
             return jsonify({'error': '任务组尚未结束'}), 409
 
         cur.execute(
-            "SELECT id, status, collection, branch_id FROM import_jobs "
+            "SELECT id, status, collection, branch_id, options FROM import_jobs "
             "WHERE group_id = %s ORDER BY group_seq, id", (group_id,))
         children = cur.fetchall()
+        first_options = (children[0][4] if children else {}) or {}
+        payload, code = lock_conflict(cur, first_options.get('lockScope'))
+        if payload:
+            return jsonify(payload), code
         reset = 0
-        for job_id, status, collection, branch_id in children:
+        for job_id, status, collection, branch_id, _options in children:
             if status in ('completed',):
                 continue
             lock = _branch_lock(cur, collection, branch_id)

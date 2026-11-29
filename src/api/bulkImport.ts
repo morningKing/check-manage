@@ -17,6 +17,7 @@ import type {
   ImportJob,
   ImportJobDetail,
   ImportJobListResult,
+  ImportLocksResult,
 } from '@/types/bulkImport'
 
 export const IMPORT_CHUNK_SIZE = 8 * 1024 * 1024
@@ -87,6 +88,11 @@ export function importFailuresExportUrl(jobId: string): string {
 // ---------------------------------------------------------------------------
 // 多页导入组（M2）
 // ---------------------------------------------------------------------------
+
+/** 当前活动的导入锁（只读，任何登录用户可见；数据页据此展示只读横幅）。 */
+export function getImportLocks() {
+  return get<ImportLocksResult>('/importLocks')
+}
 
 export function createImportGroup(input: CreateImportGroupInput) {
   return post<{

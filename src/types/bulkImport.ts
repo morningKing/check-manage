@@ -33,7 +33,7 @@ export interface ImportJob extends ImportJobProgress {
   collection: string
   branchId: string
   status: ImportJobStatus
-  options: { skipValidation?: boolean; fireWebhooks?: boolean }
+  options: { skipValidation?: boolean; fireWebhooks?: boolean; lockScope?: 'collection' | 'system' }
   error: string | null
   cancelRequested: boolean
   importRunId: string | null
@@ -82,7 +82,7 @@ export interface CreateImportJobInput {
   pageId: string
   branchId?: string
   files: CreateImportJobFileInput[]
-  options?: { skipValidation?: boolean; fireWebhooks?: boolean }
+  options?: { skipValidation?: boolean; fireWebhooks?: boolean; lockScope?: 'collection' | 'system' }
 }
 
 export interface ImportJobListResult {
@@ -155,11 +155,30 @@ export interface CreateImportGroupFileInput extends CreateImportJobFileInput {
 export interface CreateImportGroupInput {
   branchId?: string
   files: CreateImportGroupFileInput[]
-  options?: { skipValidation?: boolean; fireWebhooks?: boolean }
+  options?: { skipValidation?: boolean; fireWebhooks?: boolean; lockScope?: 'collection' | 'system' }
 }
 
 export const ACTIVE_GROUP_STATUSES: ImportGroupStatus[] = ['uploading', 'pending', 'running']
 
 export function isImportGroupActive(status: ImportGroupStatus): boolean {
   return ACTIVE_GROUP_STATUSES.includes(status)
+}
+
+// ---------------------------------------------------------------------------
+// 导入锁状态（M3：数据页只读提示 / 全局独占横幅）
+// ---------------------------------------------------------------------------
+
+export interface ImportLockInfo {
+  jobId: string
+  collection: string
+  branchId: string
+  status: ImportJobStatus
+  scope: 'collection' | 'system'
+  groupId: string | null
+  progress: { parsedRows: number; totalRows: number; importedRows: number }
+}
+
+export interface ImportLocksResult {
+  locks: ImportLockInfo[]
+  systemLocked: boolean
 }
