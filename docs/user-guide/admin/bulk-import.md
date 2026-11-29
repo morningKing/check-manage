@@ -132,6 +132,7 @@
 |---|---|---|
 | `IMPORT_CONCURRENCY` | 2 | 单个任务的写入线程数（每个线程一条独立 DB 连接） |
 | `IMPORT_BATCH_SIZE` | 2000 | 每批处理行数（100~20000，机器/磁盘允许时可调大） |
+| `IMPORT_STAGING_BATCH` | 3000 | 解析入库每批行数（staging 始终关闭同步提交，可重解析） |
 | `IMPORT_FAST_COMMIT` | 0 | 设为 1 时每批 `SET LOCAL synchronous_commit=off`：提交更快，机器掉电可能丢最后几批（导入可重跑） |
 | `IMPORT_STAGING_ROOT` | `data_files/import-staging` | 上传/暂存目录 |
 | `DB_POOL_MAXCONN` | 72 | 导入线程使用独立连接池，不占用主池 |
@@ -154,8 +155,27 @@ python scripts/bench_bulk_import.py --page-id page-test-import --rows 50000 --pr
 python scripts/bench_bulk_import.py --page-id page-test-import --cleanup --prefix BENCH --yes
 ```
 
-本机样例（5000 行、单文件、无校验脚本、默认参数）：上传 0.1s，解析+导入 4.1s，约 1200 行/秒；
-实际数值随字段数、索引、校验脚本与磁盘而变，建议用同一文件对比调参前后。
+本机实测（Windows + 本地 PostgreSQL，dev 后端，单文件 xlsx、无校验脚本；旧链路只计后端 `batch-create`，
+浏览器解析/上传/引用解析未计入，新链路含解析+排队+写库）：
+
+| 数据页特征 | 行数 | 旧 batch-create（仅后端） | 服务端导入（全链路） |
+|---|---:|---:|---:|
+| 无主键 / 无 autoSequence | 1 万 | 5.5s（1811 行/秒） | 4.3s（2328 行/秒） |
+| 无主键 / 无 autoSequence | 10 万 | 未测（线性外推 ~55s） | **17.8s（5627 行/秒）** |
+| 主键 + autoSequence | 1 万 | 3.5s（2869 行/秒） | 同量级（固定开销为主） |
+| 主键 + autoSequence | 5 万 | 25.7s（1947 行/秒） | **12.1s（4137 行/秒）** |
+| 主键 + autoSequence | 10 万 | 阶跃变慢（O(N²) 校验） | **22.0s（4552 行/秒）** |
+
+关键结论：
+
+- 小文件（1 万行以内）旧链路的固定开销更低；**5 万行以上差距明显**，且旧链路还要叠加浏览器解析/上传。
+- 10 万行（主键+autoSequence）在修复前是 **66.6s**，修复后 **22.0s**（约 3×）。修复点是：
+  1. 导入前的重复 id / 重复主键标记不再用 `UPDATE ... FROM (窗口 CTE)`（统计信息不足时会退化），改为「先查重复 seq，再按主键等值更新」；
+  2. 主键冲突检查从「每批一次全表扫描」改为**整个任务一次 hash join**，并排除同 id 自更新；
+  3. autoSequence 从逐行 `FOR UPDATE` 取号改为**每批一次批量取号**；
+  4. staging 入库始终 `synchronous_commit=off`（可重解析），避免每批 fsync。
+- 调参：`IMPORT_CONCURRENCY` 超过 2 在 autoSequence 页面上没有收益（计数行锁会把批次串行化），
+  默认 2 即可；无 autoSequence 的纯写页面可以试 4。`IMPORT_FAST_COMMIT=1` 只影响业务批次，机器掉电可能丢最后几批。
 
 ## 常见问题
 

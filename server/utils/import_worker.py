@@ -32,6 +32,22 @@ RETENTION_DAYS = 7
 
 _scheduler = None
 _last_cleanup = 0.0
+_owner = None
+_audited = False
+
+
+def _ensure_lease():
+    """每个 tick 续租：进程重启快于租约 TTL 时不会永久失去执行权。
+
+    只抢一次（原实现）的问题：进程重启后 90s 内新进程抢不到旧租约，就直接
+    放弃启动 worker，任务永远停在 pending。改为按 tick 抢占/续租——旧租约到期
+    后自动接管，多实例仍然只有一个执行者。
+    """
+    global _owner
+    if _owner is None:
+        _owner = execution_lease.owner_id()
+    ok, _ = execution_lease.acquire('import', _owner, lease_kind='scheduler')
+    return ok
 
 
 def _claim_one():
@@ -238,6 +254,24 @@ def _run_group(group_id):
 
 
 def _tick():
+    global _audited
+    if not _ensure_lease():
+        return
+    if not _audited:
+        # 只有租约持有者做启动审计（避免把别的进程正在跑的任务重置）
+        try:
+            _restart_audit()
+        except Exception:
+            traceback.print_exc()
+        try:
+            from utils.import_lock import refresh_active_from_db
+            refreshed = refresh_active_from_db()
+            if refreshed:
+                logger.info('import worker: %d active job(s) re-locked', refreshed)
+        except Exception:
+            traceback.print_exc()
+        _audited = True
+
     _cleanup()
     group_id = _claim_group()
     if group_id:
@@ -262,23 +296,8 @@ def start_import_worker(app=None):
     global _scheduler
     if _scheduler is not None:
         return
-    ok, _ = execution_lease.acquire(
-        'import', execution_lease.owner_id(), lease_kind='scheduler')
-    if not ok:
-        logger.warning('import worker lease NOT acquired; disabled in this process')
-        return
-    try:
-        _restart_audit()
-    except Exception:
-        traceback.print_exc()
-    # 重启后仍活动的任务（别的进程正在跑 / 本进程刚才发现心跳仍新鲜）继续挡写
-    try:
-        from utils.import_lock import refresh_active_from_db
-        refreshed = refresh_active_from_db()
-        if refreshed:
-            logger.info('import worker: %d active job(s) re-locked', refreshed)
-    except Exception:
-        traceback.print_exc()
+    # 不在这里一次性放弃：租约在 _tick 内按需续租/接管。首次抢到租约的 tick
+    # 会补做启动审计（重置心跳过期的任务并把活动锁写回进程内集合）。
     _scheduler = BackgroundScheduler(daemon=True)
     _scheduler.add_job(_safe_tick, 'interval', seconds=TICK_INTERVAL_SEC, id='import_tick',
                        max_instances=1, coalesce=True)

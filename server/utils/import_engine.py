@@ -44,7 +44,7 @@ from utils.field_indexes import sql_literal
 
 logger = logging.getLogger(__name__)
 
-STAGING_BATCH = 1000
+STAGING_BATCH = max(200, min(20000, int(os.getenv('IMPORT_STAGING_BATCH', '3000'))))
 # 每批处理行数：大文件可通过 IMPORT_BATCH_SIZE 调大（100~20000）
 IMPORT_BATCH = max(100, min(20000, int(os.getenv('IMPORT_BATCH_SIZE', '2000'))))
 IMPORT_CONCURRENCY = max(1, int(os.getenv('IMPORT_CONCURRENCY', '2')))
@@ -221,7 +221,11 @@ def _apply_fast_commit(cur):
 def _flush_staging(rows):
     with get_db() as conn:
         cur = conn.cursor()
-        _apply_fast_commit(cur)
+        # staging 是可重解析的中间产物（UNLOGGED + 原始文件保留），丢批次只会
+        # 让解析重来。这里始终关闭同步提交：否则每批一次 fsync，10 万行在
+        # Windows/机械盘上仅解析入库就要 70s+（实测）。业务数据的导入批次
+        # 仍由 IMPORT_FAST_COMMIT 控制，默认同步提交。
+        cur.execute('SET LOCAL synchronous_commit = off')
         psycopg2.extras.execute_values(
             cur,
             'INSERT INTO import_job_rows (job_id, file_id, seq, record_id, payload, status, error) '
@@ -315,34 +319,50 @@ def _parse_phase(job, fields, pk_fields):
 # 导入前去重（job 内重复 id / 重复主键）
 # ---------------------------------------------------------------------------
 
+def _mark_seqs_failed(cur, job_id, seqs, reason):
+    """把一批 seq 标记为失败（分块，避免超长参数）。返回标记数。"""
+    total = 0
+    for part in _chunk(list(seqs), 2000):
+        cur.execute(
+            "UPDATE import_job_rows SET status = 'failed', error = %s "
+            'WHERE job_id = %s AND seq = ANY(%s)',
+            (reason[:1000], job_id, part))
+        total += cur.rowcount
+    return total
+
+
 def _mark_intra_job_duplicates(job, pk_fields):
+    """标记文件内重复 id / 重复主键。
+
+    刻意不用 `UPDATE ... FROM (窗口 CTE)`：那条语句在 UNLOGGED staging 上
+    统计信息不足时可能退化成嵌套循环 + 反复全表扫描（10 万行实测卡住 10 分钟）。
+    改成「先 SELECT 出重复 seq，再按 seq 分块 UPDATE」——重复行通常极少，
+    更新是主键等值定位，与表大小无关。
+    """
     job_id = job['id']
     with get_db() as conn:
         cur = conn.cursor()
         cur.execute(
-            "WITH ranked AS ("
-            "  SELECT seq, row_number() OVER (PARTITION BY record_id ORDER BY seq) AS rn"
+            'SELECT seq FROM ('
+            '  SELECT seq, row_number() OVER (PARTITION BY record_id ORDER BY seq) AS rn'
             "  FROM import_job_rows WHERE job_id = %s AND status = 'raw'"
-            ") "
-            "UPDATE import_job_rows r SET status = 'failed', error = 'ID 重复（文件内）' "
-            "FROM ranked WHERE r.job_id = %s AND r.seq = ranked.seq AND ranked.rn > 1",
-            (job_id, job_id))
-        dup_ids = cur.rowcount
+            ') t WHERE rn > 1', (job_id,))
+        dup_id_seqs = [r[0] for r in cur.fetchall()]
 
-        dup_pk = 0
+        dup_pk_seqs = []
         if pk_fields:
             # 主键比较键：NULL 与真实值要区分开（与 routes.dynamic 的 _PK_* 语义一致）
             key_expr = 'ARRAY[' + ', '.join(
                 f"COALESCE(payload->>{sql_literal(f)}, E'\\x02')" for f in pk_fields) + ']'
             cur.execute(
-                f"WITH ranked AS ("
-                f"  SELECT seq, row_number() OVER (PARTITION BY {key_expr} ORDER BY seq) AS rn"
+                f'SELECT seq FROM ('
+                f'  SELECT seq, row_number() OVER (PARTITION BY {key_expr} ORDER BY seq) AS rn'
                 f"  FROM import_job_rows WHERE job_id = %s AND status = 'raw'"
-                f") "
-                f"UPDATE import_job_rows r SET status = 'failed', error = '主键重复（文件内）' "
-                f"FROM ranked WHERE r.job_id = %s AND r.seq = ranked.seq AND ranked.rn > 1",
-                (job_id, job_id))
-            dup_pk = cur.rowcount
+                f') t WHERE rn > 1', (job_id,))
+            dup_pk_seqs = [r[0] for r in cur.fetchall()]
+
+        dup_ids = _mark_seqs_failed(cur, job_id, dup_id_seqs, 'ID 重复（文件内）')
+        dup_pk = _mark_seqs_failed(cur, job_id, dup_pk_seqs, '主键重复（文件内）')
 
         if dup_ids or dup_pk:
             cur.execute(
@@ -351,7 +371,47 @@ def _mark_intra_job_duplicates(job, pk_fields):
         cur.execute('SELECT count(*) FROM import_job_rows WHERE job_id = %s', (job_id,))
         total = cur.fetchone()[0]
         cur.execute('UPDATE import_jobs SET total_rows = %s WHERE id = %s', (total, job_id))
+        # 给 planner 一份新鲜统计（staging 是 UNLOGGED，自动 analyze 可能滞后）
+        cur.execute('ANALYZE import_job_rows')
     return dup_ids + dup_pk
+
+
+def _mark_db_pk_conflicts(job, pk_fields):
+    """导入前一次性标记「主键与库中其它记录冲突」的 staging 行。
+
+    旧实现是每批调用 find_existing_pk_conflicts —— 每批一次 `data->>'pk'`
+    表达式全表扫描，批数 × 表大小 = O(N²)（大文件导入慢的主因之一）。
+    这里改成 staging 与 dynamic_data 的一次 hash join：同 id 的自更新用
+    `d.id <> r.record_id` 排除，不同记录撞同一组主键值才标记失败。
+    """
+    if not pk_fields:
+        return 0
+    job_id, collection, branch_id = job['id'], job['collection'], job['branch_id']
+
+    def key_expr(col):
+        return " || E'\\x1f' || ".join(
+            f"(CASE WHEN {col}->>{sql_literal(f)} IS NULL THEN E'\\x02' "
+            f"ELSE E'\\x01' || ({col}->>{sql_literal(f)}) END)"
+            for f in pk_fields)
+
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            f'SELECT r.seq FROM import_job_rows r '
+            f'JOIN dynamic_data d ON d.collection = %s AND d.branch_id = %s '
+            f'  AND d.id <> r.record_id '
+            f"WHERE r.job_id = %s AND r.status = 'raw' "
+            f'  AND ({key_expr("d.data")}) = ({key_expr("r.payload")})',
+            (collection, branch_id, job_id))
+        seqs = [r[0] for r in cur.fetchall()]
+        if not seqs:
+            return 0
+        marked = _mark_seqs_failed(cur, job_id, seqs, '主键重复：与已有记录冲突')
+        if marked:
+            cur.execute(
+                'UPDATE import_jobs SET failed_count = failed_count + %s WHERE id = %s',
+                (marked, job_id))
+    return marked
 
 
 # ---------------------------------------------------------------------------
@@ -682,8 +742,6 @@ def _import_pool():
 
 def _process_batch(conn, job, field_meta, pk_fields, validation_script, ctx, seqs,
                    fire_webhooks, operator):
-    from routes.dynamic import find_existing_pk_conflicts, _pk_key_for_data
-
     job_id, collection, branch_id = job['id'], job['collection'], job['branch_id']
     seqs = list(seqs)
     cur = conn.cursor()
@@ -717,34 +775,25 @@ def _process_batch(conn, job, field_meta, pk_fields, validation_script, ctx, seq
             failures.append((seq, f'字段解析失败：{exc}'))
             continue
 
-        for field in field_meta['sequence_fields']:
-            fname = field['fieldName']
-            if data.get(fname) in (None, ''):
-                cfg = field.get('sequenceConfig') or {}
-                data[fname] = allocate_sequence(
-                    cur, collection, branch_id, fname,
-                    cfg.get('prefix', ''), len(str(cfg.get('max', 999))), count=1)[0]
-
         prepared.append({
             'seq': seq, 'file_id': file_id, 'record_id': record_id,
             'data': data, 'relations': relations, 'pending': [],
             'is_update': record_id in existing_ids,
         })
 
-    # 主键冲突：整批一次查询（与 batch-create 同一 helper，语义一致）
-    if pk_fields and prepared:
-        conflicts = find_existing_pk_conflicts(
-            cur, collection, [p['data'] for p in prepared], pk_fields,
-            branch_id=branch_id)
-        kept = []
-        for p in prepared:
-            hit = conflicts.get(_pk_key_for_data(p['data'], pk_fields))
-            if hit and (not p['is_update'] or hit - {p['record_id']}):
-                labels = ', '.join(f'{f}={p["data"].get(f)}' for f in pk_fields)
-                failures.append((p['seq'], f'主键重复：{labels}'))
-                continue
-            kept.append(p)
-        prepared = kept
+    # autoSequence：整批一次取号再分配。逐行 allocate_sequence 会在同一计数行上
+    # 反复 FOR UPDATE，把并发批次串行化（每笔锁到事务提交才释放）。
+    for field in field_meta['sequence_fields']:
+        fname = field['fieldName']
+        needy = [p for p in prepared if p['data'].get(fname) in (None, '')]
+        if not needy:
+            continue
+        cfg = field.get('sequenceConfig') or {}
+        values = allocate_sequence(
+            cur, collection, branch_id, fname, cfg.get('prefix', ''),
+            len(str(cfg.get('max', 999))), count=len(needy))
+        for p, value in zip(needy, values):
+            p['data'][fname] = value
 
     if validation_script:
         from utils.script_runner import run_validation_script
@@ -1035,6 +1084,7 @@ def run_job(job_id):
                 (job_id,))
 
         _mark_intra_job_duplicates(job, pk_fields)
+        _mark_db_pk_conflicts(job, pk_fields)
 
         job = _load_job(job_id)
         with get_db() as conn:

@@ -35,6 +35,8 @@ COLL_FIELDS = [
     {'fieldName': 'tags', 'label': '关联', 'controlType': 'relation', 'order': 4,
      'relationConfig': {'targetCollection': REF_COLL, 'targetField': 'refs',
                         'displayField': 'name'}},
+    {'fieldName': 'seqNo', 'label': '序号', 'controlType': 'autoSequence', 'order': 5,
+     'sequenceConfig': {'prefix': 'SEQ-', 'max': 9999}},
 ]
 
 
@@ -77,6 +79,7 @@ def _cleanup():
         cur.execute('DELETE FROM data_relations WHERE collection = %s OR related_collection = %s',
                     (coll, coll))
         cur.execute('DELETE FROM dynamic_data WHERE collection = %s', (coll,))
+        cur.execute('DELETE FROM dynamic_sequences WHERE collection = %s', (coll,))
         cur.execute('DELETE FROM page_configs WHERE id = %s', (f'page-{coll}',))
     conn.commit()
     conn.close()
@@ -188,6 +191,10 @@ def test_end_to_end_import_resolves_refs_and_writes_relations(client):
     second_data = rows[1][1]
     assert second_data['ref_id'] == 'ref-2'
     assert 'tags' not in second_data                   # relation 不进 JSONB
+    # autoSequence 空列由服务端按批取号（同批一次分配，值不重复）
+    assert first_data['seqNo'].startswith('SEQ-')
+    assert second_data['seqNo'].startswith('SEQ-')
+    assert first_data['seqNo'] != second_data['seqNo']
 
     cur.execute(
         'SELECT related_id FROM data_relations WHERE collection = %s AND record_id = %s '
@@ -277,3 +284,37 @@ def test_chunk_integrity_check_blocks_start(client):
     started = client.post(f'/importJobs/{job_id}/start', headers=_headers())
     assert started.status_code == 400
     assert started.get_json()['files'][0]['expectedBytes'] == len(payload) + 10
+
+
+def test_existing_pk_conflict_is_marked_before_import(client):
+    """库里已有同主键、不同 id 的记录 → 导入前一次性标记失败（不再每批全表扫）。"""
+    conn = _conn()
+    cur = conn.cursor()
+    cur.execute(
+        'INSERT INTO dynamic_data (id, collection, data, branch_id) VALUES (%s,%s,%s,%s)',
+        ('legacy-1', COLL, psycopg2.extras.Json({'name': '旧记录', 'code': 'DUP-1'}), 'main'))
+    conn.commit()
+    conn.close()
+
+    payload = _xlsx_bytes([['新记录', 'DUP-1', '', '']])
+    job_id = _create_upload_start(client, payload)
+    _run(job_id)
+
+    detail = client.get(f'/importJobs/{job_id}', headers=_headers()).get_json()
+    assert detail['job']['failedCount'] == 1
+    assert detail['job']['importedRows'] == 0
+    failures = client.get(f'/importJobs/{job_id}/failures', headers=_headers()).get_json()
+    assert '主键重复' in failures['failures'][0]['reason']
+
+
+def test_reimport_same_id_updates_without_pk_false_positive(client):
+    payload = _xlsx_bytes([['可更新', 'UPD-1', '', '']])
+    first = _create_upload_start(client, payload)
+    _run(first)
+    second = _create_upload_start(client, payload)
+    _run(second)
+
+    detail = client.get(f'/importJobs/{second}', headers=_headers()).get_json()
+    assert detail['job']['status'] == 'completed'
+    assert detail['job']['updatedCount'] == 1
+    assert detail['job']['failedCount'] == 0

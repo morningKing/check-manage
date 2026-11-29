@@ -105,8 +105,12 @@ def main():
                       if f.get('controlType') == 'text']
         doomed = [rec['id'] for rec in records
                   if any(str(rec.get(n) or '').startswith(args.prefix) for n in text_names)]
-        for rid in doomed:
-            requests.delete(f'{args.base}/{collection}/{rid}', headers=headers, timeout=30)
+        # 批量删除（逐条 DELETE 在几万条时非常慢）
+        for i in range(0, len(doomed), 1000):
+            batch = doomed[i:i + 1000]
+            resp = requests.post(f'{args.base}/{collection}/batch-delete',
+                                 json={'ids': batch}, headers=headers, timeout=120)
+            resp.raise_for_status()
         print(f'cleaned {len(doomed)} record(s) with prefix {args.prefix!r}')
         return
 
