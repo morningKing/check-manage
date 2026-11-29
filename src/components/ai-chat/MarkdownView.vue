@@ -66,7 +66,7 @@ const segments = computed<Seg[]>(() => {
       if (lang === 'svg') {
         const safe = sanitizeSvgEntities(body)
         out.push({ type: 'svg', src: svgToDataUrl(body), raw: safe })
-      } else if (lang === 'puml') {
+      } else if (lang === 'puml' || lang === 'plantuml') {
         out.push({ type: 'puml', code: body })
       } else {
         // html：沙箱 iframe 内联运行（小游戏/交互 demo；纯标记同样预览渲染）
