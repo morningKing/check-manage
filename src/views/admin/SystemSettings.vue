@@ -43,6 +43,35 @@
             </div>
           </el-form-item>
 
+          <el-divider content-position="left">主题背景</el-divider>
+          <el-form-item label="全站背景图">
+            <div class="bg-upload-row">
+              <div class="bg-preview" data-test="bg-preview">
+                <img v-if="hasAppBackground" :src="previewSrc" alt="背景预览" />
+                <span v-else class="bg-preview__empty">未设置背景</span>
+              </div>
+              <div class="bg-upload-actions">
+                <el-upload
+                  :show-file-list="false"
+                  accept=".jpg,.jpeg,.png,.webp"
+                  :http-request="onBgUpload"
+                >
+                  <el-button type="primary" size="small" :loading="bgUploading"
+                             data-test="bg-upload">
+                    {{ hasAppBackground ? '更换背景图' : '上传背景图' }}
+                  </el-button>
+                </el-upload>
+                <el-button v-if="hasAppBackground" size="small" type="danger" plain
+                           :loading="bgClearing" data-test="bg-clear"
+                           @click="onBgClear">清除背景</el-button>
+                <div class="form-tip">
+                  支持 jpg / png / webp（≤15MB）。背景以低透明度铺满全站内容区，
+                  立即对所有用户生效。
+                </div>
+              </div>
+            </div>
+          </el-form-item>
+
           <el-divider content-position="left">登录页文案</el-divider>
           <el-form-item label="登录页标题">
             <el-input
@@ -141,10 +170,11 @@
  * 1. 系统配置管理（名称、简称、Logo）
  * 2. 首页区块管理（增删改、自由拖拽/缩放网格布局）
  */
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Check } from '@element-plus/icons-vue'
 import { useSystemConfigStore } from '@/stores'
+import { uploadBackground, deleteBackground } from '@/api/systemConfig'
 import WidgetEditDialog from './components/WidgetEditDialog.vue'
 import HomeLayoutEditor from '@/components/admin/HomeLayoutEditor.vue'
 import HomeBlockPalette from '@/components/admin/HomeBlockPalette.vue'
@@ -170,6 +200,50 @@ const logoUrl = ref('')
 const loginTitle = ref('')
 const loginSubtitle = ref('')
 const loginFooter = ref('')
+
+// ==================== 主题背景 ====================
+
+const bgUploading = ref(false)
+const bgClearing = ref(false)
+
+/** 是否设置了背景（store 里生成过 objectURL 即已设置） */
+const hasAppBackground = computed(() => !!systemConfigStore.backgroundObjectUrl)
+const previewSrc = computed(() => systemConfigStore.backgroundObjectUrl)
+
+async function onBgUpload(option: { file: File }) {
+  bgUploading.value = true
+  try {
+    await uploadBackground(option.file)
+    await systemConfigStore.refreshBackground()
+    ElMessage.success('背景图已上传，全站生效')
+  } catch (err: any) {
+    ElMessage.error(err?.message || '上传失败')
+  } finally {
+    bgUploading.value = false
+  }
+}
+
+async function onBgClear() {
+  try {
+    await ElMessageBox.confirm('确定清除全站背景图？清除后回到默认纯色背景。', '清除背景', {
+      confirmButtonText: '清除',
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
+  } catch {
+    return
+  }
+  bgClearing.value = true
+  try {
+    await deleteBackground()
+    await systemConfigStore.refreshBackground()
+    ElMessage.success('背景图已清除')
+  } catch (err: any) {
+    ElMessage.error(err?.message || '清除失败')
+  } finally {
+    bgClearing.value = false
+  }
+}
 
 // 区块列表（网格编辑）
 const widgetsList = ref<WidgetConfig[]>([])
@@ -428,5 +502,50 @@ onMounted(async () => {
 .layout-dirty-hint {
   font-size: 12px;
   color: var(--el-color-warning);
+}
+
+/* 主题背景上传 */
+.bg-upload-row {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.bg-preview {
+  width: 220px;
+  height: 130px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--el-fill-color-light);
+  flex-shrink: 0;
+
+  img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+}
+
+.bg-preview__empty {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.bg-upload-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+
+  .form-tip {
+    font-size: 12px;
+    color: var(--el-text-color-secondary);
+    line-height: 1.5;
+  }
 }
 </style>

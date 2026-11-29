@@ -17,7 +17,13 @@
  * └─────────────────────────────────────┘
  */
 <template>
-  <el-container class="app-layout" :class="{ 'focus-mode': appStore.focusMode }">
+  <el-container class="app-layout" :class="{ 'focus-mode': appStore.focusMode, 'has-app-bg': !!systemConfigStore.backgroundObjectUrl }">
+    <!-- 全站主题背景层（管理员在系统设置上传；pointer-events:none 纯装饰） -->
+    <div
+      v-if="systemConfigStore.backgroundObjectUrl"
+      class="app-bg-layer"
+      :style="{ backgroundImage: `url(${systemConfigStore.backgroundObjectUrl})` }"
+    />
     <!-- 左侧导航区域 -->
     <el-aside :width="sidebarWidth + 'px'" class="app-aside">
       <SettingsSideMenu v-if="isSettingsShell" />
@@ -143,6 +149,12 @@
 
     <!-- 命令面板 -->
     <CommandPalette v-model:visible="showCommandPalette" />
+
+    <!-- 四季彩蛋：Konami ↑↑↓↓ 唤出面板；粒子层全局覆盖（不拦截点击） -->
+    <SeasonEffects :season="seasonSettings.season" :color="seasonSettings.color"
+                   :opacity="seasonSettings.opacity" :density="seasonSettings.density" />
+    <SeasonEffectsPanel v-if="seasonPanelOpen" :settings="seasonSettings"
+                        @close="seasonPanelClose" />
   </el-container>
 </template>
 
@@ -155,7 +167,7 @@
  * 2. 侧边栏状态管理
  * 3. 面包屑导航生成
  */
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Loading, ArrowDown, User as UserIcon, Setting, ChatDotRound, List } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
@@ -166,6 +178,9 @@ import SideMenu from './SideMenu.vue'
 import SettingsSideMenu from './SettingsSideMenu.vue'
 import ContentArea from './ContentArea.vue'
 import { NotificationBell, CommandPalette } from '@/components/common'
+import SeasonEffects from '@/components/effects/SeasonEffects.vue'
+import SeasonEffectsPanel from '@/components/effects/SeasonEffectsPanel.vue'
+import { useSeasonEasterEgg } from '@/composables/useSeasonEasterEgg'
 
 // ==================== Store ====================
 
@@ -296,6 +311,34 @@ const passwordLoading = ref(false)
  */
 const showCommandPalette = ref(false)
 
+// ==================== 四季彩蛋（Konami ↑↑↓↓） ====================
+
+const { settings: seasonSettings, panelOpen: seasonPanelOpen, closePanel: seasonPanelClose } =
+  useSeasonEasterEgg()
+
+// ==================== AI 助手页默认收起主侧栏 ====================
+
+/**
+ * 进入 /ai-chat 时临时收起主侧栏（导航轨），离开时恢复进入前的状态。
+ * 刻意走直接赋值、不调 setSidebarCollapsed——路由切换不写持久化，
+ * 用户的全局侧栏偏好不被页面切换改写；刷新落在 /ai-chat 时同样收起
+ * （见 onMounted），但仍不影响其它入口的默认展开。
+ */
+const AI_CHAT_PATH = '/ai-chat'
+let savedSidebarCollapsed: boolean | null = null
+
+watch(() => route.path, (path, oldPath) => {
+  const entering = path === AI_CHAT_PATH && oldPath !== AI_CHAT_PATH
+  const leaving = oldPath === AI_CHAT_PATH && path !== AI_CHAT_PATH
+  if (entering) {
+    savedSidebarCollapsed = appStore.sidebarCollapsed
+    appStore.sidebarCollapsed = true
+  } else if (leaving && savedSidebarCollapsed !== null) {
+    appStore.sidebarCollapsed = savedSidebarCollapsed
+    savedSidebarCollapsed = null
+  }
+})
+
 /**
  * 全局键盘事件处理
  */
@@ -368,6 +411,13 @@ onMounted(async () => {
   // 全局快捷键必须先于下方异步初始化注册——否则 Ctrl+K 在 initialize 完成前是死键
   window.addEventListener('keydown', handleGlobalKeydown)
 
+  // 刷新落在 /ai-chat 时同样默认收起主侧栏（不写持久化；同时记下进入前的
+  // 状态，离开时才有值可恢复——与路由 watcher 的 entering 分支对称）
+  if (route.path === AI_CHAT_PATH) {
+    savedSidebarCollapsed = appStore.sidebarCollapsed
+    appStore.sidebarCollapsed = true
+  }
+
   // 应用保存的主题设置
   appStore.applyTheme()
 
@@ -427,6 +477,36 @@ onUnmounted(() => {
   height: 100vh;
   width: 100vw;
   overflow: hidden;
+  position: relative;
+}
+
+/* 全站主题背景层：铺在内容区之下、导航/内容之上不成立——内容容器保持
+   自身背景色（卡片可读），背景从内容区留白/透明缝隙透出 */
+.app-bg-layer {
+  position: fixed;
+  inset: 0;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  opacity: 0.32;
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* 有背景时内容区底色转透明，背景从页面留白/卡片间隙透出 */
+.app-layout.has-app-bg .app-content {
+  background: transparent;
+}
+
+/* 有背景时主要面板转半透明 + 毛玻璃（color-mix 跟随明暗主题，保证可读性） */
+.app-layout.has-app-bg .el-card {
+  --el-card-bg-color: color-mix(in srgb, var(--el-bg-color) 74%, transparent);
+  backdrop-filter: blur(3px);
+}
+
+.app-layout.has-app-bg .ai-chat {
+  background-color: color-mix(in srgb, var(--el-bg-color) 74%, transparent);
+  backdrop-filter: blur(3px);
 }
 
 .app-aside {
@@ -434,12 +514,16 @@ onUnmounted(() => {
   border-right: 1px solid var(--app-shell-border);
   transition: width 0.3s ease;
   overflow: hidden;
+  position: relative;
+  z-index: 1;
 }
 
 .app-main {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  position: relative;
+  z-index: 1;
 }
 
 .app-header {

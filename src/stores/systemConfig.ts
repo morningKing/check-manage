@@ -13,7 +13,8 @@ import {
   batchUpdateHomeWidgets,
   createHomeWidget,
   deleteHomeWidget,
-  updateWidgetsLayout
+  updateWidgetsLayout,
+  fetchBackgroundBlob
 } from '@/api/systemConfig'
 import type { SystemConfig, SystemConfigUpdate, WidgetConfig, WidgetLayout, WidgetLayoutUpdateItem, CreatableWidgetType } from '@/types'
 
@@ -37,6 +38,10 @@ export const useSystemConfigStore = defineStore('systemConfig', () => {
 
   /** 是否已初始化 */
   const initialized = ref(false)
+
+  /** 全站主题背景（blob objectURL；空串 = 未设置）。管理员在系统设置上传后，
+   *  经 refreshBackground() 更新——initialize 时也会按后台状态拉取。 */
+  const backgroundObjectUrl = ref('')
 
   // ==================== Getters ====================
 
@@ -96,6 +101,17 @@ export const useSystemConfigStore = defineStore('systemConfig', () => {
   }
 
   /**
+   * 拉取/刷新主题背景（后台设置了背景图才生成 objectURL，否则清空回落纯色）
+   */
+  async function refreshBackground(): Promise<void> {
+    const blob = await fetchBackgroundBlob()
+    if (backgroundObjectUrl.value) {
+      URL.revokeObjectURL(backgroundObjectUrl.value)
+    }
+    backgroundObjectUrl.value = blob ? URL.createObjectURL(blob) : ''
+  }
+
+  /**
    * 初始化（并行加载两个配置）
    */
   async function initialize(): Promise<void> {
@@ -105,6 +121,7 @@ export const useSystemConfigStore = defineStore('systemConfig', () => {
     try {
       await Promise.all([fetchSystemConfig(), fetchWidgets()])
       initialized.value = true
+      await refreshBackground()   // 背景失败/未设置静默回落纯色，不阻塞初始化
     } finally {
       loading.value = false
     }
@@ -200,6 +217,7 @@ export const useSystemConfigStore = defineStore('systemConfig', () => {
     widgets,
     loading,
     initialized,
+    backgroundObjectUrl,
     // Getters
     visibleWidgets,
     systemName,
@@ -208,6 +226,7 @@ export const useSystemConfigStore = defineStore('systemConfig', () => {
     fetchSystemConfig,
     fetchWidgets,
     initialize,
+    refreshBackground,
     updateConfig,
     updateWidgets,
     createWidget,

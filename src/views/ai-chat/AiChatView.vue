@@ -11,6 +11,7 @@ import {
   Plus, Top, EditPen, Close, Document, Loading, Picture,
   Refresh, ArrowRight, ArrowDown, Delete, Brush, Clock,
   ChatDotRound, Tickets, Search, BellFilled, MuteNotification, WarningFilled, Link,
+  Expand, Fold,
   DataAnalysis, FolderAdd,
   Folder, FolderOpened, Collection, Timer, Monitor, DataLine, Files, Aim,
   Lock, Unlock,
@@ -85,6 +86,9 @@ const SIDEBAR_MIN = 160
 const SIDEBAR_MAX = 480
 const sidebarWidth = ref<number>(getStorage(STORAGE_KEYS.AI_CHAT_SIDEBAR_WIDTH, 240))
 const sidebarResizing = ref(false)
+// 侧栏整体显隐：进入视图默认隐藏（点击「AI 助手」入口 / 刷新 / 直达 URL 均成立）。
+// 会话内手动展开/收起，不持久化——下次进入仍按默认隐藏。
+const sidebarHidden = ref(true)
 function onSidebarResizeStart(ev: MouseEvent) {
   ev.preventDefault()
   sidebarResizing.value = true
@@ -1652,9 +1656,19 @@ function onKey(e: Event) {
 <template>
   <div class="ai-chat" :class="{ resizing: sidebarResizing }">
     <!-- 会话侧栏 -->
-    <aside class="ai-chat__sidebar" :style="{ width: sidebarWidth + 'px' }" :class="{ resizing: sidebarResizing }">
+    <aside v-show="!sidebarHidden" class="ai-chat__sidebar" :style="{ width: sidebarWidth + 'px' }" :class="{ resizing: sidebarResizing }">
       <div class="ai-sidebar__sessions-wrap">
-        <ElButton class="ai-chat__new" type="primary" :icon="Plus" @click="newSession">新建会话</ElButton>
+        <div class="ai-sidebar__toprow">
+          <ElButton class="ai-chat__new" type="primary" :icon="Plus" @click="newSession">新建会话</ElButton>
+          <ElButton
+            class="ai-chat__sidebar-fold"
+            text
+            :icon="Fold"
+            title="收起侧栏"
+            data-test="sidebar-collapse"
+            @click="sidebarHidden = true"
+          />
+        </div>
         <ElInput
           ref="sessionSearchEl"
           v-model="sessionQuery"
@@ -1850,7 +1864,7 @@ function onKey(e: Event) {
           <div class="ai-sidebar__section-head" @click="toggleSection('scanBatches')">
             <ElIcon class="caret"><ArrowRight v-if="collapsedSections.scanBatches" /><ArrowDown v-else /></ElIcon>
             <ElIcon class="section-icon"><Clock /></ElIcon>
-            AI定时任务
+            定时任务
           </div>
           <div v-show="!collapsedSections.scanBatches">
             <BatchGroup
@@ -1859,7 +1873,7 @@ function onKey(e: Event) {
               @select-child="selectBatchChild"
               @search-in-batch="searchInBatch(b.id, b.name)"
             />
-            <ElEmpty v-if="!scanBatches.length" description="暂无 AI 定时任务" :image-size="48" />
+            <ElEmpty v-if="!scanBatches.length" description="暂无定时任务" :image-size="48" />
           </div>
           </template>
         </ElScrollbar>
@@ -1868,10 +1882,22 @@ function onKey(e: Event) {
 
     <!-- 侧栏拖宽手柄：向右拖动扩大导航栏宽度（160–480px，持久化） -->
     <div
+      v-show="!sidebarHidden"
       class="ai-chat__sidebar-resizer"
       title="拖动调整侧栏宽度"
       @mousedown="onSidebarResizeStart"
     />
+
+    <!-- 侧栏隐藏态的左缘展开钮 -->
+    <button
+      v-if="sidebarHidden"
+      class="ai-chat__sidebar-reveal"
+      data-test="sidebar-reveal"
+      title="展开侧栏"
+      @click="sidebarHidden = false"
+    >
+      <ElIcon><Expand /></ElIcon>
+    </button>
 
     <!-- 对话主区 -->
     <section class="ai-chat__main">
@@ -2440,9 +2466,53 @@ function onKey(e: Event) {
   display: flex;
   height: 100%;
   min-height: 0;
+  position: relative;
   background: var(--el-bg-color);
   border-radius: 8px;
   overflow: hidden;
+}
+
+/* 侧栏隐藏态的左缘展开钮：贴左垂直居中的细长把手 */
+.ai-chat__sidebar-reveal {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 56px;
+  padding: 0;
+  border: 1px solid var(--el-border-color-lighter);
+  border-left: none;
+  border-radius: 0 8px 8px 0;
+  background: var(--el-bg-color);
+  color: var(--el-text-color-secondary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 5;
+}
+
+.ai-chat__sidebar-reveal:hover {
+  color: var(--el-color-primary);
+  background: var(--el-fill-color-light);
+}
+
+/* 侧栏顶行：新建会话 + 收起按钮 */
+.ai-sidebar__toprow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ai-sidebar__toprow .ai-chat__new {
+  flex: 1;
+}
+
+.ai-chat__sidebar-fold {
+  flex-shrink: 0;
+  padding: 6px;
+  margin: 0;
 }
 .ai-chat__sidebar {
   /* 宽度由 sidebarWidth 响应式驱动（默认 240，可拖拽 160–480 并持久化） */
@@ -2496,6 +2566,7 @@ function onKey(e: Event) {
   gap: 10px;
 }
 .ai-chat__new { width: 100%; }
+.ai-sidebar__toprow .ai-chat__new { width: auto; }
 .ai-chat__sessions { flex: 1; min-height: 0; }
 .ai-sidebar__search { width: 100%; }
 .ai-sidebar__search-hint {

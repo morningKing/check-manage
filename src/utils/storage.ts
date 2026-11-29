@@ -34,6 +34,8 @@ export const STORAGE_KEYS = {
   AI_CHAT_OUTLINE_COLLAPSED: 'check-manage:aiChatOutlineCollapsed',
   /** AI 会话 PlantUML 渲染服务器（自建服务覆盖；未设置时用默认公共服务） */
   AI_CHAT_PLANTUML_SERVER: 'check-manage:ai-chat:plantumlServer',
+  /** 四季彩蛋（Konami ↑↑↓↓ 唤出）：季节/颜色/透明度 */
+  SEASON_EFFECTS: 'check-manage:seasonEffects',
 } as const
 
 /**

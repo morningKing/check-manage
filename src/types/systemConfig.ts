@@ -153,6 +153,8 @@ export interface SystemConfig {
   systemName: string
   systemShortName: string
   logoUrl?: string | null
+  /** 全站主题背景图（管理员上传；null = 未设置，用默认纯色） */
+  backgroundUrl?: string | null
   /** 登录页标题（留空则用 systemName） */
   loginTitle?: string | null
   /** 登录页副标题 / 欢迎语 */
