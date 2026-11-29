@@ -8,3 +8,4 @@ from db_schema.ai_scan import AI_SCAN_TASKS_DDL
 from db_schema.ai_memory import AI_LOCAL_MEMORIES_DDL
 from db_schema.global_skills import GLOBAL_SKILLS_DDL
 from db_schema.rbac import RBAC_DDL
+from db_schema.import_jobs import IMPORT_JOBS_DDL

@@ -104,6 +104,8 @@ export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
       component: () => import('@/views/admin/DataMigrationPage.vue') },
     { id: 'etl', label: 'ETL 管理', perm: 'admin.etl_tasks', icon: 'Refresh',
       component: () => import('@/views/admin/EtlTaskManager.vue') },
+    { id: 'bulk-import', label: '大文件导入', perm: 'admin.bulk_import', icon: 'Upload',
+      component: () => import('@/views/admin/BulkImportManager.vue') },
     { id: 'export-scripts', label: '导出脚本', perm: 'admin.export_scripts', icon: 'DocumentCopy',
       component: () => import('@/views/admin/ExportScriptManager.vue') },
     { id: 'validation-scripts', label: '校验脚本', perm: 'admin.validation_scripts', icon: 'CircleCheck',

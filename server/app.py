@@ -69,6 +69,7 @@ from routes.data_files import data_files_bp
 from routes.roles import roles_bp
 from routes.workflows import workflows_bp
 from routes.import_runs import import_runs_bp
+from routes.import_jobs import import_jobs_bp
 from routes.kefu_admin import kefu_admin_bp
 from routes.kefu_public import kefu_public_bp
 from routes.suggest_editor import suggest_editor_bp
@@ -128,6 +129,7 @@ app.register_blueprint(project_versions_bp)
 app.register_blueprint(cross_project_deps_bp)
 app.register_blueprint(webhook_bp)
 app.register_blueprint(import_runs_bp)
+app.register_blueprint(import_jobs_bp)
 app.register_blueprint(menu_export_bp)
 app.register_blueprint(system_config_bp)
 app.register_blueprint(home_widgets_bp)
@@ -949,6 +951,10 @@ if (not FLASK_DEBUG or os.environ.get('WERKZEUG_RUN_MAIN') == 'true') \
     # Start ETL background scheduler (async run of large imports, see utils/etl_scheduler.py)
     from utils.etl_scheduler import start_etl_scheduler
     start_etl_scheduler(app)
+
+    # 服务端大文件导入 worker（设置中心「大文件导入」，见 utils/import_worker.py）
+    from utils.import_worker import start_import_worker
+    start_import_worker(app)
 
     # P1：outbox 投递器（持 delivery 租约；AI_DELIVERY_OUTBOX_ENABLED=0 时回退
     # 旧直接 POST 回调路径，见 utils/delivery_outbox.py）

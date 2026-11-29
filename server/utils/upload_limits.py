@@ -40,6 +40,9 @@ _JSON_PREFIXES = (
     ('/api/v1/ai-scan-tasks', '/v1/ai-scan-tasks'),
 )
 
+# 服务端大文件导入的分片上限（前端 8MB 切片 + 余量）。
+MAX_IMPORT_CHUNK_BYTES = 12 * 1024 * 1024
+
 
 def body_limit_for_path(path):
     """返回该路径允许的请求体字节上限；不属于 AI 对外接口则返回 None。
@@ -59,4 +62,9 @@ def body_limit_for_path(path):
                 return MAX_JSON_BODY_BYTES
     if '/row-actions/' in p and p.rstrip('/').endswith('/run'):
         return MAX_JSON_BODY_BYTES
+    # 服务端大文件导入的分片上传（PUT /importJobs/<job>/files/<file>/chunks/<n>）。
+    # 前端按 8MB 切片；这里给 12MB 上限，避免畸形请求把代理进程内存打爆。
+    # 只精确匹配分片上传路径，其它 /importJobs 请求仍走无上限（JSON 很小）。
+    if '/importjobs/' in p.lower() and '/chunks/' in p.lower():
+        return MAX_IMPORT_CHUNK_BYTES
     return None

@@ -35,6 +35,7 @@ Check-Manage 用户使用文档，按功能域分子目录组织。文件名采�
 | [notifications.md](./admin/notifications.md) | 通知中心：依赖告警、工作流待办等系统通知 |
 | [column-views.md](./admin/column-views.md) | 列视图：每页保存列的显隐、顺序、宽度与筛选 |
 | [scripts.md](./admin/scripts.md) | 导出 / 校验脚本上传、编辑与断点调试 |
+| [bulk-import.md](./admin/bulk-import.md) | 大文件导入：文件上传到服务端后由后台任务解析/写库，可关闭浏览器、支持续跑与失败重试 |
 
 ## 🔌 集成与扩展 · integration
 
