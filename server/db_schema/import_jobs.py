@@ -77,4 +77,32 @@ CREATE UNLOGGED TABLE IF NOT EXISTS import_job_rows (
 );
 CREATE INDEX IF NOT EXISTS idx_import_job_rows_status
     ON import_job_rows(job_id, status, seq);
+
+-- ==================== 多页导入组（M2） ====================
+-- 一个组 = 一次「多页导入」：每个目标数据页一个普通 import_jobs 子任务
+-- （group_id 指向本表），worker 按 reference/quoteSelect 拓扑序依次执行。
+-- 这样单页导入的全部机制（分片、staging、依赖解析、写锁、续跑）原样复用，
+-- 组只负责排序、聚合状态与取消传播。
+
+CREATE TABLE IF NOT EXISTS import_groups (
+    id                  VARCHAR(100) PRIMARY KEY,
+    -- uploading → pending → running → completed | partial | failed | cancelled
+    status              VARCHAR(20) NOT NULL DEFAULT 'uploading',
+    total_jobs          INTEGER NOT NULL DEFAULT 0,
+    done_jobs           INTEGER NOT NULL DEFAULT 0,
+    cancel_requested    BOOLEAN NOT NULL DEFAULT FALSE,
+    error               TEXT,
+    created_by          VARCHAR(100),
+    created_at          TIMESTAMPTZ DEFAULT NOW(),
+    started_at          TIMESTAMPTZ,
+    finished_at         TIMESTAMPTZ,
+    heartbeat_at        TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_import_groups_status
+    ON import_groups(status, created_at DESC);
+
+ALTER TABLE import_jobs ADD COLUMN IF NOT EXISTS group_id VARCHAR(100)
+    REFERENCES import_groups(id) ON DELETE CASCADE;
+ALTER TABLE import_jobs ADD COLUMN IF NOT EXISTS group_seq INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_import_jobs_group ON import_jobs(group_id, group_seq);
 """

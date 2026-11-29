@@ -8,8 +8,12 @@
 import { del, get, post, put } from '@/utils/request'
 import { authParam } from '@/utils/request'
 import type {
+  CreateImportGroupInput,
   CreateImportJobInput,
   ImportFailureRow,
+  ImportGroup,
+  ImportGroupDetail,
+  ImportGroupListResult,
   ImportJob,
   ImportJobDetail,
   ImportJobListResult,
@@ -78,4 +82,39 @@ export function listImportFailures(jobId: string, offset = 0, limit = 50) {
 /** 失败明细 CSV 下载地址（浏览器 <a download> 带不了 Authorization，走 access_token）。 */
 export function importFailuresExportUrl(jobId: string): string {
   return `/api/importJobs/${jobId}/failures/export${authParam('?')}`
+}
+
+// ---------------------------------------------------------------------------
+// 多页导入组（M2）
+// ---------------------------------------------------------------------------
+
+export function createImportGroup(input: CreateImportGroupInput) {
+  return post<{
+    group: ImportGroup
+    jobs: Array<{ job: ImportJob; files: Array<{ id: string; fileName: string }> }>
+  }>('/importGroups', input)
+}
+
+export function startImportGroup(groupId: string) {
+  return post<{ group: ImportGroup }>(`/importGroups/${groupId}/start`)
+}
+
+export function listImportGroups(params: { page?: number; pageSize?: number; status?: string }) {
+  return get<ImportGroupListResult>('/importGroups', params)
+}
+
+export function getImportGroup(groupId: string) {
+  return get<ImportGroupDetail>(`/importGroups/${groupId}`)
+}
+
+export function cancelImportGroup(groupId: string) {
+  return post<{ group: ImportGroup }>(`/importGroups/${groupId}/cancel`)
+}
+
+export function retryImportGroup(groupId: string) {
+  return post<{ group: ImportGroup; resetJobs: number }>(`/importGroups/${groupId}/retry`)
+}
+
+export function deleteImportGroup(groupId: string) {
+  return del<{ ok: boolean }>(`/importGroups/${groupId}`)
 }

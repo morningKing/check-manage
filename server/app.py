@@ -70,6 +70,7 @@ from routes.roles import roles_bp
 from routes.workflows import workflows_bp
 from routes.import_runs import import_runs_bp
 from routes.import_jobs import import_jobs_bp
+from routes.import_groups import import_groups_bp
 from routes.kefu_admin import kefu_admin_bp
 from routes.kefu_public import kefu_public_bp
 from routes.suggest_editor import suggest_editor_bp
@@ -130,6 +131,7 @@ app.register_blueprint(cross_project_deps_bp)
 app.register_blueprint(webhook_bp)
 app.register_blueprint(import_runs_bp)
 app.register_blueprint(import_jobs_bp)
+app.register_blueprint(import_groups_bp)
 app.register_blueprint(menu_export_bp)
 app.register_blueprint(system_config_bp)
 app.register_blueprint(home_widgets_bp)

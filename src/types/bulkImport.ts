@@ -7,6 +7,7 @@
 
 export type ImportJobStatus =
   | 'uploading'
+  | 'grouped'
   | 'pending'
   | 'parsing'
   | 'importing'
@@ -101,4 +102,64 @@ export const ACTIVE_IMPORT_STATUSES: ImportJobStatus[] = [
 
 export function isImportJobActive(status: ImportJobStatus): boolean {
   return ACTIVE_IMPORT_STATUSES.includes(status)
+}
+
+// ---------------------------------------------------------------------------
+// 多页导入组（M2）
+// ---------------------------------------------------------------------------
+
+export type ImportGroupStatus =
+  | 'uploading'
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'partial'
+  | 'failed'
+  | 'cancelled'
+
+export interface ImportGroup {
+  id: string
+  status: ImportGroupStatus
+  totalJobs: number
+  doneJobs: number
+  cancelRequested: boolean
+  error: string | null
+  createdBy: string | null
+  createdAt: string | null
+  startedAt: string | null
+  finishedAt: string | null
+  heartbeatAt: string | null
+}
+
+/** 组内子任务：普通 ImportJob + 自己的文件清单 */
+export interface ImportGroupJob extends ImportJob {
+  files: ImportJobFile[]
+}
+
+export interface ImportGroupDetail {
+  group: ImportGroup
+  jobs: ImportGroupJob[]
+}
+
+export interface ImportGroupListResult {
+  groups: ImportGroup[]
+  total: number
+  page: number
+  pageSize: number
+}
+
+export interface CreateImportGroupFileInput extends CreateImportJobFileInput {
+  pageId: string
+}
+
+export interface CreateImportGroupInput {
+  branchId?: string
+  files: CreateImportGroupFileInput[]
+  options?: { skipValidation?: boolean; fireWebhooks?: boolean }
+}
+
+export const ACTIVE_GROUP_STATUSES: ImportGroupStatus[] = ['uploading', 'pending', 'running']
+
+export function isImportGroupActive(status: ImportGroupStatus): boolean {
+  return ACTIVE_GROUP_STATUSES.includes(status)
 }

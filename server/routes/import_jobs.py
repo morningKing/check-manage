@@ -160,6 +160,61 @@ def _active_lock_conflict(cur, collection, branch_id):
     return lock_error_payload(row), 409
 
 
+def validate_file_specs(files):
+    """校验并规范化文件清单。返回 (cleaned, error_message)。
+
+    cleaned: [(name, bytes, chunks), ...]；多页导入组共用同一套校验。
+    """
+    if not files or len(files) > MAX_FILES:
+        return None, f'文件数量必须在 1~{MAX_FILES} 之间'
+    cleaned = []
+    for item in files:
+        name = str(item.get('name') or '').strip()
+        size = int(item.get('bytes') or 0)
+        chunks = int(item.get('chunks') or 0)
+        ext = file_extension(name)
+        if ext not in SUPPORTED_EXTENSIONS:
+            return None, f'不支持的文件格式：{name}'
+        if size <= 0 or size > MAX_FILE_BYTES:
+            return None, f'文件大小不合法：{name}'
+        if chunks <= 0 or chunks > MAX_CHUNKS:
+            return None, f'分片数量不合法：{name}'
+        cleaned.append((name, size, chunks))
+    return cleaned, None
+
+
+def check_chunks(cur, job_id):
+    """校验某任务的全部分片是否齐备且字节数一致。
+
+    返回 (files, missing)：files 是 file 字典列表；missing 非空表示不能启动。
+    单页启动与多页组启动共用。
+    """
+    cur.execute(
+        'SELECT ' + FILE_COLUMNS + ' FROM import_job_files WHERE job_id = %s ORDER BY seq',
+        (job_id,))
+    names = [c.strip() for c in FILE_COLUMNS.split(',')]
+    files = [dict(zip(names, r)) for r in cur.fetchall()]
+    missing = []
+    for d in files:
+        present = 0
+        total = 0
+        for i in range(d['chunks_total']):
+            p = part_path(job_id, d['id'], i)
+            if os.path.isfile(p):
+                present += 1
+                total += os.path.getsize(p)
+        if present != d['chunks_total'] or total != d['file_bytes']:
+            missing.append({
+                'jobId': job_id,
+                'fileName': d['file_name'],
+                'received': present,
+                'chunks': d['chunks_total'],
+                'bytes': total,
+                'expectedBytes': d['file_bytes'],
+            })
+    return files, missing
+
+
 # ---------------------------------------------------------------------------
 # 创建 / 上传 / 启动
 # ---------------------------------------------------------------------------
@@ -185,22 +240,9 @@ def create_job():
     if denied:
         return denied
 
-    if not files or len(files) > MAX_FILES:
-        return jsonify({'error': f'文件数量必须在 1~{MAX_FILES} 之间'}), 400
-
-    cleaned = []
-    for item in files:
-        name = str(item.get('name') or '').strip()
-        size = int(item.get('bytes') or 0)
-        chunks = int(item.get('chunks') or 0)
-        ext = file_extension(name)
-        if ext not in SUPPORTED_EXTENSIONS:
-            return jsonify({'error': f'不支持的文件格式：{name}'}), 400
-        if size <= 0 or size > MAX_FILE_BYTES:
-            return jsonify({'error': f'文件大小不合法：{name}'}), 400
-        if chunks <= 0 or chunks > MAX_CHUNKS:
-            return jsonify({'error': f'分片数量不合法：{name}'}), 400
-        cleaned.append((name, size, chunks))
+    cleaned, error = validate_file_specs(files)
+    if error:
+        return jsonify({'error': error}), 400
 
     unknown = set(options) - OPTION_KEYS
     if unknown:
@@ -305,6 +347,9 @@ def start_job(job_id):
             return jsonify({'error': '任务不存在'}), 404
         if job[4] != 'uploading':
             return jsonify({'error': f'任务状态 {job[4]} 不能启动'}), 409
+        cur.execute('SELECT group_id FROM import_jobs WHERE id = %s', (job_id,))
+        if cur.fetchone()[0]:
+            return jsonify({'error': '该任务属于多页导入组，请启动整组'}), 409
 
         collection, branch_id = job[2], job[3]
         lock = _branch_lock(cur, collection, branch_id)
@@ -314,26 +359,7 @@ def start_job(job_id):
         if payload:
             return jsonify(payload), code
 
-        cur.execute(
-            'SELECT ' + FILE_COLUMNS + ' FROM import_job_files WHERE job_id = %s ORDER BY seq',
-            (job_id,))
-        files = cur.fetchall()
-        missing = []
-        for f in files:
-            d = dict(zip(FILE_COLUMNS.replace(' ', '').split(','), f))
-            total = sum(os.path.getsize(part_path(job_id, d['id'], i))
-                        for i in range(d['chunks_total'])
-                        if os.path.isfile(part_path(job_id, d['id'], i)))
-            present = sum(1 for i in range(d['chunks_total'])
-                          if os.path.isfile(part_path(job_id, d['id'], i)))
-            if present != d['chunks_total'] or total != d['file_bytes']:
-                missing.append({
-                    'fileName': d['file_name'],
-                    'received': present,
-                    'chunks': d['chunks_total'],
-                    'bytes': total,
-                    'expectedBytes': d['file_bytes'],
-                })
+        _files, missing = check_chunks(cur, job_id)
         if missing:
             return jsonify({'error': '上传未完成，存在缺失分片', 'files': missing}), 400
 
@@ -360,13 +386,15 @@ def list_jobs():
     collection = request.args.get('collection') or ''
 
     where, params = [], []
+    # 单页任务列表只展示独立任务；多页组的子任务在「多页导入任务」里聚合展示
+    where.append('group_id IS NULL')
     if status:
         where.append('status = %s')
         params.append(status)
     if collection:
         where.append('collection = %s')
         params.append(collection)
-    clause = f'WHERE {" AND ".join(where)}' if where else ''
+    clause = f'WHERE {" AND ".join(where)}'
 
     with get_db() as conn:
         cur = conn.cursor()
