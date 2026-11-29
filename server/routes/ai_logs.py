@@ -1,8 +1,12 @@
 """运行日志查看端点（spec 2026-10-14-log-viewer-design §4）。
 
-GET /ai/logs/tail?file=chat|serve&offset=&limit= —— 只读跟尾，双文件白名单，
+GET /ai/logs/tail?file=<逻辑名>&offset=&limit= —— 只读跟尾，文件白名单，
 路径不接受用户输入；权限 admin.ai_chat_admin（日志含聊天内容与提示词）。
 前端 1.5s 增量轮询消费；跟尾语义细节见 utils/log_tail.py。
+
+白名单覆盖 server/ 下全部落盘日志：chat/serve 是活跃主文件（跟尾主场景），
+flask-*/proxy-* 是生产/历史运行方式的落盘（缺失时端点回 missing=true，
+前端显示"等待文件"）——统一收口到一个端点，避免每类日志各开一条路由。
 """
 import logging
 import os
@@ -31,6 +35,13 @@ def _chat_log_path() -> str:
 LOG_FILES = {
     'chat': _chat_log_path(),
     'serve': os.path.join(_SERVER_DIR, 'oc-serve.log'),
+    'flask-stdout': os.path.join(_SERVER_DIR, 'flask_stdout.log'),
+    'flask-stderr': os.path.join(_SERVER_DIR, 'flask_stderr.log'),
+    'server': os.path.join(_SERVER_DIR, 'server.log'),
+    'proxy-run': os.path.join(_SERVER_DIR, 'proxy-run.log'),
+    'proxy-backend': os.path.join(_SERVER_DIR, 'proxy-backend.log'),
+    'proxy-mcp': os.path.join(_SERVER_DIR, 'proxy-mcp.log'),
+    'proxy-opencode': os.path.join(_SERVER_DIR, 'proxy-opencode.log'),
 }
 
 
@@ -39,7 +50,7 @@ LOG_FILES = {
 def tail():
     name = (request.args.get('file') or '').strip()
     if name not in LOG_FILES:
-        return jsonify({'error': 'file 只支持 chat / serve'}), 400
+        return jsonify({'error': f"file 只支持 {' / '.join(LOG_FILES)}"}), 400
     try:
         offset = int(request.args.get('offset', -1))
         limit = int(request.args.get('limit', DEFAULT_LIMIT))

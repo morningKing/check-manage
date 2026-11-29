@@ -2,8 +2,12 @@
   <div class="log-viewer" data-test="log-viewer">
     <div class="log-viewer__bar">
       <el-radio-group v-model="activeFile" size="small" @change="switchFile">
-        <el-radio-button data-test="file-chat" value="chat">ai-chat.log</el-radio-button>
-        <el-radio-button data-test="file-serve" value="serve">oc-serve.log</el-radio-button>
+        <el-radio-button
+          v-for="opt in ADMIN_LOG_OPTIONS"
+          :key="opt.value"
+          :data-test="`file-${opt.value}`"
+          :value="opt.value"
+        >{{ opt.label }}</el-radio-button>
       </el-radio-group>
       <!-- data-test 必须挂在包裹层：ElInput 的 $attrs 会落到内部 <input>，
            [data-test="filter-input"] input 这类后代选择器需要外层宿主。 -->
@@ -36,10 +40,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue'
 import { ElButton, ElInput, ElRadioButton, ElRadioGroup, ElSwitch } from 'element-plus'
-import { fetchLogTail } from '@/api/adminLogs'
+import { ADMIN_LOG_OPTIONS, fetchLogTail, type AdminLogFile } from '@/api/adminLogs'
 
 /**
  * 运行日志跟尾页（2026-10-14 spec §5）：1.5s 增量轮询 + 暂停/自动滚动/筛选。
+ * 文件清单来自 ADMIN_LOG_OPTIONS（与后端 LOG_FILES 白名单两侧同步）。
  * 两个常量与轮询契约对齐 spec §4/§5，改动需两侧同步。
  */
 const POLL_MS = 1500
@@ -49,7 +54,7 @@ const DEFAULT_LIMIT = 300
 
 interface LogEntry { kind: 'line' | 'marker'; text: string }
 
-const activeFile = ref<'chat' | 'serve'>('chat')
+const activeFile = ref<AdminLogFile>('chat')
 const entries = ref<LogEntry[]>([])
 const offsetRef = ref(-1)
 const paused = ref(false)

@@ -153,7 +153,7 @@
     </el-dialog>
 
     <!-- 子任务性能报告（2026-10-15）：最新 attempt 的性能分解 + 工具/推理 Top +
-         失败/重复清单；与技能拟合优化页共用同一报告组件 -->
+         失败/重复清单；与性能优化页共用同一报告组件 -->
     <SubtaskPerfReport v-if="perfOpen && detail"
                        :batch-id="detail.batch.batchId" :sid="perfSid"
                        :title="`子任务性能报告：${perfName}`"

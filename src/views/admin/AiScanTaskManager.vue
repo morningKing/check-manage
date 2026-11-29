@@ -2,7 +2,7 @@
   <div class="scan-mgr">
     <el-card class="list-card" v-loading="store.loading">
       <template #header>
-        <div class="hd"><span>AI 定时任务</span>
+        <div class="hd"><span>定时任务</span>
           <el-button type="primary" size="small" @click="openCreate">新建任务</el-button></div>
       </template>
       <el-empty v-if="store.tasks.length === 0" description="暂无任务" :image-size="80" />

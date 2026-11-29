@@ -1,7 +1,7 @@
 <template>
   <div class="skillopt">
     <div class="skillopt__header">
-      <span class="skillopt__title">SkillOpt — 技能优化</span>
+      <span class="skillopt__title">SkillOpt — 性能优化</span>
       <ElTag v-if="sourceSummary" size="small" type="info">
         共 {{ sourceSummary.skills }} 个技能 · {{ sourceSummary.invocations }} 次调用
       </ElTag>

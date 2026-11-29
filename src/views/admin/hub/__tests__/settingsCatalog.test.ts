@@ -144,10 +144,10 @@ describe('AI 组合并', () => {
     expect(tabIds('ai-settings')).toEqual(['model', 'runtime'])
     expect(tabIds('ai-execution')).toEqual(['batches', 'sessions', 'orchestrations'])
   })
-  it('技能广场并入运行时后，ai-skills 单页化为拟合优化', () => {
+  it('技能广场并入运行时后，ai-skills 单页化为性能优化', () => {
     const item = findSettingsItem('ai-skills')!
     expect(item.tabs).toBeUndefined()
-    expect(item.label).toBe('技能拟合优化')
+    expect(item.label).toBe('性能优化')
     expect(item.perm).toBe('admin.ai_chat_admin')
   })
   it('runtime hub tab perm 为 any-of（只有 ai_settings 的用户仍可达平台技能所在页）', () => {
