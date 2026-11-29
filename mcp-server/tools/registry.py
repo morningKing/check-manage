@@ -27,6 +27,7 @@ GROUPS = {
     'batch':      GroupDef('batch', '批任务观测', 5),
     'graph':      GroupDef('graph', '图谱查询', 6),
     'exec':       GroupDef('exec', '通用执行与产物', 7),
+    'dashboard':  GroupDef('dashboard', '仪表盘', 8),
 }
 
 # tool_name -> (group_id, access)

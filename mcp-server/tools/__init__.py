@@ -15,6 +15,7 @@ from tools import (
     ai_create_data_page, graph_neighbors, graph_traverse, batch_tool_audit,
     data_create_records, data_update_record, data_delete_record, data_attach_menu,
     batch_children_status, batch_child_changes, batch_children_search,
+    dashboard_list, dashboard_get, dashboard_preview_chart, dashboard_save_widget,
 )
 
 _TOOLS = {
@@ -45,6 +46,10 @@ _TOOLS = {
     batch_children_status.NAME: (batch_children_status.TOOL, batch_children_status.handle),
     batch_child_changes.NAME: (batch_child_changes.TOOL, batch_child_changes.handle),
     batch_children_search.NAME: (batch_children_search.TOOL, batch_children_search.handle),
+    dashboard_list.NAME: (dashboard_list.TOOL, dashboard_list.handle),
+    dashboard_get.NAME: (dashboard_get.TOOL, dashboard_get.handle),
+    dashboard_preview_chart.NAME: (dashboard_preview_chart.TOOL, dashboard_preview_chart.handle),
+    dashboard_save_widget.NAME: (dashboard_save_widget.TOOL, dashboard_save_widget.handle),
 }
 
 from .registry import validate_registry

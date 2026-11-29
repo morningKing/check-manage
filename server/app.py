@@ -60,6 +60,7 @@ from routes.ai_gate_internal import ai_gate_internal_bp, token_fingerprint
 from routes.ai_gate_policies import ai_gate_policies_bp
 from routes.ai_logs import ai_logs_bp
 from routes.ai_data_internal import ai_data_internal_bp
+from routes.ai_dashboard_internal import ai_dashboard_internal_bp
 from routes.ai_subagent_internal import ai_subagent_internal_bp
 from routes.ai_orchestrations import ai_orchestrations_bp
 from routes.ai_approvals import ai_approvals_bp
@@ -888,6 +889,7 @@ app.register_blueprint(ai_gate_policies_bp)
 app.register_blueprint(ai_logs_bp)
 app.register_blueprint(ai_subagent_internal_bp)
 app.register_blueprint(ai_data_internal_bp)
+app.register_blueprint(ai_dashboard_internal_bp)
 app.register_blueprint(ai_orchestrations_bp)
 app.register_blueprint(ai_approvals_bp)
 app.register_blueprint(artifacts_bp)
