@@ -1994,3 +1994,32 @@ def test_registry_routes_v2_session_to_client_v2():
     with patch('utils.runtime.registry.session_runtime_kind',
                return_value='v1'):
         assert isinstance(registry.client_for_session('s'), OpenCodeClient)
+
+
+def test_send_message_auto_titles_default_session(setup):
+    """首条用户输入落库时，仍叫「新会话」的普通会话应自动改名（用户改过则不动，
+    条件写在 SQL WHERE 里）。"""
+    client, cursor, _oc, dev_h, *_ = setup
+    cursor.fetchone.return_value = ('sess_x', 'user-1', 'oc_sess_42', 'active', '/tmp/ws')
+    resp = client.post(
+        '/ai/chat/sessions/sess_x/messages',
+        json={'content': '  批量导出\n巡检记录  '},
+        headers=dev_h,
+    )
+    assert resp.status_code == 202
+    updates = [
+        c.args for c in cursor.execute.call_args_list
+        if 'UPDATE ai_chat_sessions SET title' in c.args[0]
+    ]
+    assert updates, 'default-title session should get an auto title update'
+    # 单行化后的首条输入 + 会话 id；是否真的覆盖由 SQL 的 title='新会话' 条件保证
+    assert updates[0][1] == ('批量导出 巡检记录', 'sess_x')
+
+
+def test_auto_session_title_helper_normalizes_and_falls_back():
+    from routes.ai_chat import _auto_session_title
+
+    assert _auto_session_title('  第一行\n第二行\t ') == '第一行 第二行'
+    assert len(_auto_session_title('x' * 800)) == 500
+    assert _auto_session_title('', ['/tmp/ws/uploads/需求.docx']) == '需求.docx'
+    assert _auto_session_title('', None) == ''

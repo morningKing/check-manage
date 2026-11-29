@@ -27,6 +27,7 @@ import { parseTodos, buildTodoTrace, type TodoTraceItem } from '@/utils/todos'
 import type { SubtaskTodoGroup } from '@/stores/aiChat'
 import ArtifactPreview, { type ArtifactVersion } from '@/components/ai-chat/ArtifactPreview.vue'
 import SessionRowActions from '@/components/ai-chat/SessionRowActions.vue'
+import SessionTitle from '@/components/ai-chat/SessionTitle.vue'
 import MessageBubble from '@/components/ai-chat/MessageBubble.vue'
 import CommandPalette, { type PaletteItem } from '@/components/ai-chat/CommandPalette.vue'
 import FileDiffView from '@/components/ai-chat/FileDiffView.vue'
@@ -1761,7 +1762,7 @@ function onKey(e: Event) {
                 @click="selectSession(s.id)"
               >
                 <ElIcon class="pinned-item__pin"><Top /></ElIcon>
-                <span class="session-item__title">{{ s.title || '新会话' }}</span>
+                <SessionTitle class="session-item__title" :text="s.title || '新会话'" />
                 <ElIcon v-if="store.isSessionRunning(s.id)" class="session-item__running is-loading" title="执行中"><Loading /></ElIcon>
                 <SessionRowActions
                   :s="{ id: s.id, title: s.title, status: s.status, pinned: true }"
@@ -1778,7 +1779,7 @@ function onKey(e: Event) {
                 class="session-item" :class="{ active: s.id === activeId, 'is-closed': s.status === 'closed' }"
                 @click="selectSession(s.id)"
               >
-                <span class="session-item__title">{{ s.title || '新会话' }}</span>
+                <SessionTitle class="session-item__title" :text="s.title || '新会话'" />
                 <ElIcon v-if="store.isSessionRunning(s.id)" class="session-item__running is-loading" title="执行中"><Loading /></ElIcon>
                 <SessionRowActions
                   :s="{ id: s.id, title: s.title, status: s.status }"
@@ -1810,7 +1811,7 @@ function onKey(e: Event) {
                   :class="{ active: s.id === activeId, 'is-closed': s.status === 'closed' }"
                   @click="selectSession(s.id)"
                 >
-                  <span class="session-item__title">{{ s.title || '新会话' }}</span>
+                  <SessionTitle class="session-item__title" :text="s.title || '新会话'" />
                   <ElIcon v-if="store.isSessionRunning(s.id)" class="session-item__running is-loading" title="执行中"><Loading /></ElIcon>
                   <SessionRowActions
                     :s="{ id: s.id, title: s.title, status: s.status }"

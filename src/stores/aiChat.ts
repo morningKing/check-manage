@@ -934,6 +934,14 @@ export const useAiChatStore = defineStore('aiChat', {
       const known = new Set(this.subagents.map((a) => a.name))
       const agentMentions = parseAgentMentions(content, known)
       const { messageId } = await sendMessage(sid, content, paths, model, agent, agentMentions)
+      // 会话仍用默认标题时，后端在首条消息落库时已把它改成首条用户输入；
+      // 本地同步一次，侧栏无需等下一次列表刷新才显示（用户改过标题则不覆盖）。
+      const s = this.sessions.find(x => x.id === sid)
+      if (s && (!s.title || s.title === '新会话')) {
+        const text = content.replace(/\s+/g, ' ').trim()
+          || (paths[0] ? paths[0].split('/').pop() || '' : '')
+        if (text) s.title = text.slice(0, 500)
+      }
       // 新回合提交成功 → 撤销/重做窗口关闭（服务端已在提交点清撤销态）
       this.revertState[sid] = null
       // adopt the real DB id so Edit/Retry can target this row server-side

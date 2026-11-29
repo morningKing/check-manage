@@ -722,6 +722,18 @@ try:
 except Exception as _e:
     logging.warning('memory backend migration on boot failed: %s', _e)
 
+# 普通会话默认标题回填（2026-11-29）：标题仍为「新会话」的交互会话取首条
+# 用户输入作为标题。随启动幂等执行（已命名的行不再命中）。
+try:
+    _mp25 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         'migrations', '2026_11_29_session_auto_title.py')
+    _spec25 = _ilu.spec_from_file_location('_session_auto_title_boot', _mp25)
+    _m25 = _ilu.module_from_spec(_spec25)
+    _spec25.loader.exec_module(_m25)
+    _m25.run()
+except Exception as _e:
+    logging.warning('session auto title migration on boot failed: %s', _e)
+
 # 工具级耗时采集列（2026-10-10）：agent_tool_calls 加 started_at/duration_ms
 # + root/manifest 聚合索引（SkillOpt 性能分析二期，spec §7）。随启动幂等执行。
 try:

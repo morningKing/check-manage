@@ -363,6 +363,18 @@ def _session_title(stored_title, batch_id, batch_input_file):
     return '新会话'
 
 
+def _auto_session_title(content, attachments=None):
+    """首条用户消息 → 默认会话标题（仅用于仍叫「新会话」的普通会话）。
+
+    单行化并截断到 500（title VARCHAR(500)）：前端悬停时横向滚动展示这段
+    文本，因此这里保存用户原话而不是 AI 摘要。纯附件消息回退首个附件名。
+    """
+    text = ' '.join((content or '').split()).strip()
+    if not text and attachments:
+        text = os.path.basename(str(attachments[0]))
+    return text[:500]
+
+
 def _ilike_pattern(q: str) -> str:
     """Build a safe ILIKE pattern: literal % and _ are escaped so user input
     never acts as a wildcard (use together with `ESCAPE '\\'`)."""
@@ -1171,6 +1183,17 @@ def send_message(sid):
             "VALUES (%s, %s, 'user', %s)",
             (msg_id, sid, json.dumps(stored_parts or [{'type': 'text', 'text': ''}])),
         )
+        # 会话标题：仍为默认「新会话」时，用首条用户输入自动命名（用户改过
+        # 标题后不再覆盖；批任务/巡检/轨迹分析会话不参与）。
+        auto_title = _auto_session_title(content, attachments)
+        if auto_title:
+            cur.execute(
+                "UPDATE ai_chat_sessions SET title = %s WHERE id = %s "
+                "AND batch_id IS NULL AND scan_task_id IS NULL "
+                "AND COALESCE(kind, 'chat') = 'chat' "
+                "AND (title IS NULL OR btrim(title) = '' OR title = '新会话')",
+                (auto_title, sid),
+            )
 
     # undo-redo spec §2.2d：rebuild 撤销后首次发送 → 用既有恢复机制把被保留
     # 的历史重放给新 OC 会话（与 _recover_session_and_resend 同一格式）。
