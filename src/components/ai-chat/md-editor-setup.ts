@@ -9,6 +9,10 @@ import mermaid from 'mermaid'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import * as echarts from 'echarts'
+// 注册 GL 全家桶（bar3D/scatter3D/line3D/surface/map3D…）：AI 会话里的
+// ```echarts 代码块自此可渲染 3D 图表（WebGL）。与上方全量 echarts 同一
+// 离线策略；依赖已在 package.json（仪表盘 ChartRenderer 复用同一份安装）。
+import 'echarts-gl'
 
 config({
   editorExtensions: {

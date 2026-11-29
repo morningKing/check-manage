@@ -5,6 +5,7 @@ import { ElIcon, ElInput, ElMessage } from 'element-plus'
 import { CopyDocument, Download, Link } from '@element-plus/icons-vue'
 import 'md-editor-v3/lib/preview.css'
 import './md-editor-setup' // register bundled mermaid/echarts (side effect)
+import HtmlPreview from './HtmlPreview.vue'
 import { copyText } from '@/utils/clipboard'
 import { useDarkMode } from '@/composables/useDarkMode'
 import { getPlantumlServer, plantumlSvgUrl, setPlantumlServer } from './plantuml'
@@ -29,7 +30,8 @@ const mdTheme = computed(() => (isDark.value ? 'dark' : 'light'))
 interface MdSeg { type: 'md'; text: string }
 interface SvgSeg { type: 'svg'; src: string; raw: string }
 interface PumlSeg { type: 'puml'; code: string }
-type Seg = MdSeg | SvgSeg | PumlSeg
+interface HtmlSeg { type: 'html'; code: string }
+type Seg = MdSeg | SvgSeg | PumlSeg | HtmlSeg
 
 // Models routinely emit "Add & Norm" or "X & Y" in <text> nodes — a bare `&`
 // is invalid XML and the browser refuses to render the whole SVG
@@ -51,7 +53,7 @@ const segments = computed<Seg[]>(() => {
   const src = props.text
   // \b keeps compound labels (svgbob, plantuml2…) out of the diagram branches —
   // they are not renderable and stay as ordinary code blocks.
-  const fence = /```(svg|plantuml|puml)\b[^\n]*\n([\s\S]*?)```/gi
+  const fence = /```(svg|plantuml|puml|html)\b[^\n]*\n([\s\S]*?)```/gi
   const out: Seg[] = []
   let last = 0
   let m: RegExpExecArray | null
@@ -60,11 +62,15 @@ const segments = computed<Seg[]>(() => {
     if (m.index > last) out.push({ type: 'md', text: src.slice(last, m.index) })
     const body = m[2].replace(/\n+$/, '').trim()
     if (body) {
-      if (m[1].toLowerCase() === 'svg') {
+      const lang = m[1].toLowerCase()
+      if (lang === 'svg') {
         const safe = sanitizeSvgEntities(body)
         out.push({ type: 'svg', src: svgToDataUrl(body), raw: safe })
-      } else {
+      } else if (lang === 'puml') {
         out.push({ type: 'puml', code: body })
+      } else {
+        // html：沙箱 iframe 内联运行（小游戏/交互 demo；纯标记同样预览渲染）
+        out.push({ type: 'html', code: body })
       }
     }
     last = m.index + m[0].length
@@ -132,6 +138,7 @@ async function copyPuml(code: string) {
           </a>
         </div>
       </div>
+      <HtmlPreview v-else-if="seg.type === 'html'" :code="seg.code" />
       <div v-else-if="seg.type === 'puml'" class="markdown-view__svg-wrap markdown-view__puml-wrap">
         <template v-if="!pumlErrors.has(seg.code)">
           <img
