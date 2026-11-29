@@ -72,6 +72,41 @@
             </div>
           </el-form-item>
 
+          <el-divider content-position="left">彩蛋音乐</el-divider>
+          <el-form-item label="音乐文件">
+            <div class="music-admin">
+              <div class="music-admin__actions">
+                <el-upload
+                  :show-file-list="false"
+                  accept=".mp3,.m4a,.aac,.ogg,.oga,.wav,.flac"
+                  :http-request="onMusicUpload"
+                >
+                  <el-button type="primary" size="small" :loading="musicUploading"
+                             data-test="music-upload">上传音乐</el-button>
+                </el-upload>
+                <div class="form-tip">
+                  支持 mp3 / m4a / aac / ogg / wav / flac（≤50MB）。隐藏彩蛋面板
+                  （任意页面按 ↑↑↓↓ 唤出）的「音乐」页签可顺序或随机播放，对所有
+                  登录用户生效。
+                </div>
+              </div>
+              <div v-if="musicTracks.length" class="music-admin__list" data-test="music-admin-list">
+                <div v-for="t in musicTracks" :key="t.name" class="music-admin__item"
+                     data-test="music-admin-item">
+                  <span class="music-admin__name" :title="t.name">{{ t.name }}</span>
+                  <span class="music-admin__size">{{ formatTrackSize(t.size) }}</span>
+                  <el-button text type="danger" size="small"
+                             :loading="musicDeleting === t.name"
+                             data-test="music-admin-delete"
+                             @click="onMusicDelete(t.name)">删除</el-button>
+                </div>
+              </div>
+              <div v-else class="form-tip" data-test="music-admin-empty">
+                {{ musicLoading ? '加载中…' : '暂无音乐' }}
+              </div>
+            </div>
+          </el-form-item>
+
           <el-divider content-position="left">登录页文案</el-divider>
           <el-form-item label="登录页标题">
             <el-input
@@ -174,7 +209,9 @@ import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Check } from '@element-plus/icons-vue'
 import { useSystemConfigStore } from '@/stores'
-import { uploadBackground, deleteBackground } from '@/api/systemConfig'
+import { uploadBackground, deleteBackground,
+  listEasterEggMusic, uploadEasterEggMusic, deleteEasterEggMusic,
+  type MusicTrack } from '@/api/systemConfig'
 import WidgetEditDialog from './components/WidgetEditDialog.vue'
 import HomeLayoutEditor from '@/components/admin/HomeLayoutEditor.vue'
 import HomeBlockPalette from '@/components/admin/HomeBlockPalette.vue'
@@ -242,6 +279,78 @@ async function onBgClear() {
     ElMessage.error(err?.message || '清除失败')
   } finally {
     bgClearing.value = false
+  }
+}
+
+// ==================== 彩蛋音乐 ====================
+
+const MUSIC_EXTS = ['mp3', 'm4a', 'aac', 'ogg', 'oga', 'wav', 'flac']
+const MUSIC_MAX_MB = 50
+const musicTracks = ref<MusicTrack[]>([])
+const musicLoading = ref(false)
+const musicUploading = ref(false)
+const musicDeleting = ref<string | null>(null)
+
+async function loadMusicTracks() {
+  musicLoading.value = true
+  try {
+    const resp = await listEasterEggMusic()
+    musicTracks.value = resp.tracks || []
+  } catch {
+    // 列表加载失败不打断设置页主流程（全局拦截器已提示）
+    musicTracks.value = []
+  } finally {
+    musicLoading.value = false
+  }
+}
+
+function formatTrackSize(n: number): string {
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`
+  return `${n} B`
+}
+
+async function onMusicUpload(option: { file: File }) {
+  const ext = (option.file.name.split('.').pop() || '').toLowerCase()
+  if (!MUSIC_EXTS.includes(ext)) {
+    ElMessage.warning('仅支持 mp3 / m4a / aac / ogg / wav / flac 音频')
+    return
+  }
+  if (option.file.size > MUSIC_MAX_MB * 1024 * 1024) {
+    ElMessage.warning(`音频过大（上限 ${MUSIC_MAX_MB} MB）`)
+    return
+  }
+  musicUploading.value = true
+  try {
+    await uploadEasterEggMusic(option.file)
+    await loadMusicTracks()
+    ElMessage.success('已上传，彩蛋面板「音乐」页签可播放')
+  } catch (err: any) {
+    ElMessage.error(err?.message || '上传失败')
+  } finally {
+    musicUploading.value = false
+  }
+}
+
+async function onMusicDelete(name: string) {
+  try {
+    await ElMessageBox.confirm(`确定删除音乐「${name}」？`, '删除音乐', {
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
+  } catch {
+    return
+  }
+  musicDeleting.value = name
+  try {
+    await deleteEasterEggMusic(name)
+    await loadMusicTracks()
+    ElMessage.success('已删除')
+  } catch (err: any) {
+    ElMessage.error(err?.message || '删除失败')
+  } finally {
+    musicDeleting.value = null
   }
 }
 
@@ -454,6 +563,8 @@ onMounted(async () => {
     loading.value = false
     widgetsLoading.value = false
   }
+  // 彩蛋音乐列表：独立加载，失败不影响设置页主流程
+  void loadMusicTracks()
 })
 </script>
 
@@ -547,5 +658,53 @@ onMounted(async () => {
     color: var(--el-text-color-secondary);
     line-height: 1.5;
   }
+}
+
+/* 彩蛋音乐管理 */
+.music-admin {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+.music-admin__actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.music-admin__list {
+  width: 100%;
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+}
+
+.music-admin__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px;
+  font-size: 13px;
+
+  & + & {
+    border-top: 1px solid var(--el-border-color-extra-light);
+  }
+}
+
+.music-admin__name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.music-admin__size {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  flex-shrink: 0;
 }
 </style>

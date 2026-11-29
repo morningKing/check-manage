@@ -36,6 +36,8 @@ export const STORAGE_KEYS = {
   AI_CHAT_PLANTUML_SERVER: 'check-manage:ai-chat:plantumlServer',
   /** 四季彩蛋（Konami ↑↑↓↓ 唤出）：季节/颜色/透明度 */
   SEASON_EFFECTS: 'check-manage:seasonEffects',
+  /** 彩蛋音乐：播放模式（顺序/随机）+ 音量 */
+  EASTER_EGG_MUSIC: 'check-manage:easterEggMusic',
 } as const
 
 /**
