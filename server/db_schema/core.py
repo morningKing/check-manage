@@ -178,6 +178,10 @@ ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS mcp_internal_enabled BOOLEAN NO
 -- 批任务子会话个数上限：每个输入文件对应一个子会话，管理员可在 AI 配置页
 -- 调整（utils/batch_repo.get_max_files_per_batch 读取，缺省/非法回落 50）。
 ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS max_batch_sessions INTEGER NOT NULL DEFAULT 50;
+-- 记忆后端选择（双轨并行 2026-11-29）：'mem0'=mem0 语义记忆（依赖 AI 端点的
+-- chat/completions + embeddings），'local'=轻量本地关键词记忆（零外部依赖）。
+-- 管理页「记忆管理」切换；非法值由 utils/memory_registry fail-closed 钳回 mem0。
+ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS memory_backend VARCHAR(10) NOT NULL DEFAULT 'mem0';
 
 -- External MCP servers registered by an admin and merged into every AI-chat
 -- session's opencode.json (alongside the platform's own MCP). `name` is the key

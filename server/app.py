@@ -707,6 +707,18 @@ try:
 except Exception as _e:
     logging.warning('run diagnoses fk cascade migration on boot failed: %s', _e)
 
+# 记忆后端双轨并行（2026-11-29）：ai_settings.memory_backend 列 + 轻量本地
+# 记忆表 ai_local_memories。随启动幂等执行。
+try:
+    _mp24 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         'migrations', '2026_11_29_memory_backend.py')
+    _spec24 = _ilu.spec_from_file_location('_memory_backend_boot', _mp24)
+    _m24 = _ilu.module_from_spec(_spec24)
+    _spec24.loader.exec_module(_m24)
+    _m24.run()
+except Exception as _e:
+    logging.warning('memory backend migration on boot failed: %s', _e)
+
 # 工具级耗时采集列（2026-10-10）：agent_tool_calls 加 started_at/duration_ms
 # + root/manifest 聚合索引（SkillOpt 性能分析二期，spec §7）。随启动幂等执行。
 try:

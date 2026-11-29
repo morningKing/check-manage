@@ -12,9 +12,10 @@ from db import get_db
 from auth import login_required, require_permission
 from utils.ai_query import nl_to_mongo_filter, get_ai_settings, update_ai_settings
 from utils.operation_log import log_operation
-from utils.memory import (
-    reset_memory_singleton, list_memories, delete_memory, add_memory_text, get_memory,
+from utils.memory_registry import (
+    unavailable_reason, list_memories, delete_memory, add_memory_text,
 )
+from utils.memory import reset_memory_singleton   # AI 配置页保存后重建 mem0 单例
 from utils.mongo_query import translate as mongo_translate, remap_labels, MongoQueryError
 from utils.mcp_servers import (
     list_servers, get_server, create_server, update_server, delete_server,
@@ -141,7 +142,9 @@ def put_settings():
                                   max_batch_sessions=max_batch_sessions,
                                   embedding_provider=embedding_provider,
                                   embedding_ollama_url=embedding_ollama_url,
-                                  embedding_dims=embedding_dims)
+                                  embedding_dims=embedding_dims,
+                                  # 记忆后端属记忆页管辖：模型页保存不得改写（回填当前值）
+                                  memory_backend=current.get('memoryBackend') or 'mem0')
     reset_memory_singleton()
     # Mask before returning
     key = settings.get('apiKey', '')
@@ -171,8 +174,9 @@ def add_my_memory():
         return jsonify({'error': '内容不能为空'}), 400
     if len(text) > 2000:
         return jsonify({'error': '内容过长（上限 2000 字符）'}), 400
-    if get_memory() is None:
-        return jsonify({'error': '记忆功能未配置（缺少 API Key 或未启用底层）',
+    reason = unavailable_reason()
+    if reason:
+        return jsonify({'error': reason,
                         'code': 'MEMORY_UNAVAILABLE'}), 409
     if not add_memory_text(user['userId'], text, infer=not verbatim):
         return jsonify({'error': '写入失败'}), 500

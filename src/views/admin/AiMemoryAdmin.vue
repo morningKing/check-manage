@@ -1,20 +1,33 @@
 <template>
   <div class="memory-admin">
-    <el-alert v-if="!config?.mem0Enabled" type="info" show-icon :closable="false"
+    <el-alert v-if="config && config.memoryBackend === 'mem0' && !config.mem0Enabled"
+              type="info" show-icon :closable="false"
               class="memory-admin__banner"
-              title="长期记忆（mem0）当前未启用——启用后 AI 会话将自动形成并按用户注入长期记忆" />
+              title="长期记忆（mem0）当前未启用——启用后 AI 会话将自动形成并按用户注入长期记忆；生产 AI 端点不可用时也可切换到「轻量本地」后端" />
 
     <el-tabs v-model="activeTab">
       <!-- ── 配置 ─────────────────────────────────────────────── -->
       <el-tab-pane label="配置" name="config">
         <div v-loading="loadingConfig" class="memory-admin__config">
           <el-form label-width="160px" style="max-width: 720px">
-            <el-form-item label="长期记忆 (mem0)">
+            <el-form-item label="记忆后端">
+              <el-radio-group v-model="form.memoryBackend" data-test="backend-radio">
+                <el-radio-button value="mem0">mem0 语义记忆</el-radio-button>
+                <el-radio-button value="local">轻量本地</el-radio-button>
+              </el-radio-group>
+              <span class="hint" style="margin-left:8px">
+                mem0=自动提炼语义记忆（依赖 AI 端点的 chat/completions + embeddings）；
+                轻量本地=关键词记忆（零外部依赖，生产 AI 端点不可用时可用）。
+                两套数据各自保留、互不迁移，随时切回
+              </span>
+            </el-form-item>
+
+            <el-form-item label="长期记忆 (mem0)" v-if="form.memoryBackend === 'mem0'">
               <el-switch v-model="form.mem0Enabled" data-test="mem0-switch" />
               <span class="hint">开启后，AI 会话将自动形成并调用按用户的长期记忆</span>
             </el-form-item>
 
-            <template v-if="form.mem0Enabled">
+            <template v-if="form.memoryBackend === 'mem0' && form.mem0Enabled">
               <el-form-item label="Embedding 提供方">
                 <el-radio-group v-model="form.embeddingProvider">
                   <el-radio-button value="api">API 端点</el-radio-button>
@@ -48,16 +61,26 @@
           </el-form>
 
           <el-descriptions title="运行状态" :column="1" border size="small" style="max-width: 720px">
-            <el-descriptions-item label="底层就绪">
+            <el-descriptions-item label="当前后端">
+              <el-tag size="small" :type="form.memoryBackend === 'local' ? 'success' : 'primary'">
+                {{ form.memoryBackend === 'local' ? '轻量本地（关键词记忆）' : 'mem0（语义记忆）' }}
+              </el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item label="mem0 底层就绪" v-if="form.memoryBackend === 'mem0'">
               <el-tag v-if="config?.status?.ready" size="small" type="success">已就绪</el-tag>
               <el-tag v-else size="small" type="info">未就绪（未启用或初始化失败）</el-tag>
             </el-descriptions-item>
-            <el-descriptions-item label="数据目录">
+            <el-descriptions-item label="mem0 数据目录" v-if="form.memoryBackend === 'mem0'">
               <code>{{ config?.status?.storePath }}</code>
               <el-tag v-if="config?.status && !config.status.storeExists" size="small" type="warning"
                       style="margin-left:8px">目录尚未创建</el-tag>
             </el-descriptions-item>
-            <el-descriptions-item label="摘要模型">
+            <el-descriptions-item label="轻量本地" v-if="form.memoryBackend === 'local'">
+              <el-tag v-if="config?.local?.ready" size="small" type="success">已就绪</el-tag>
+              <el-tag v-else size="small" type="danger">数据库异常</el-tag>
+              <span class="hint" style="margin-left:8px">共 {{ config?.local?.count ?? 0 }} 条记忆（PG 表 ai_local_memories）</span>
+            </el-descriptions-item>
+            <el-descriptions-item label="摘要模型" v-if="form.memoryBackend === 'mem0'">
               {{ config?.model || '—' }}（复用 AI 配置的主 API 端点）
             </el-descriptions-item>
           </el-descriptions>
@@ -155,7 +178,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   getMemoryConfig, updateMemoryConfig, searchMemoryUsers,
   listMemoryEntries, deleteMemoryEntry, testMemorySearch, testMemoryAdd,
-  type MemoryConfig, type MemoryEntry, type MemoryUser,
+  type MemoryBackend, type MemoryConfig, type MemoryEntry, type MemoryUser,
   type MemoryTestSearchResult,
 } from '@/api/aiMemoryAdmin'
 
@@ -166,6 +189,7 @@ const loadingConfig = ref(false)
 const savingConfig = ref(false)
 const config = ref<MemoryConfig | null>(null)
 const form = reactive({
+  memoryBackend: 'mem0' as MemoryBackend,
   mem0Enabled: false,
   embeddingProvider: 'api' as 'api' | 'ollama',
   embeddingModel: 'text-embedding-v3',
@@ -177,6 +201,7 @@ async function loadConfig() {
   loadingConfig.value = true
   try {
     config.value = await getMemoryConfig()
+    form.memoryBackend = config.value.memoryBackend
     form.mem0Enabled = config.value.mem0Enabled
     form.embeddingProvider = config.value.embeddingProvider
     form.embeddingModel = config.value.embeddingModel

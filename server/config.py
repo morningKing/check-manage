@@ -155,6 +155,14 @@ AI_OC_RUNTIME_DEFAULT = (os.getenv('AI_OC_RUNTIME_DEFAULT', 'v1').strip().lower(
 if AI_OC_RUNTIME_DEFAULT not in ('v1', 'v2'):
     AI_OC_RUNTIME_DEFAULT = 'v1'
 
+# 记忆后端双轨并行（2026-11-29）：'mem0'=mem0 语义记忆（依赖 AI 端点的
+# chat/completions + embeddings），'local'=轻量本地关键词记忆（零外部依赖）。
+# 仅作 DB（ai_settings.memory_backend）读取失败时的兜底默认——实际生效值以
+# 管理页「记忆管理」的 DB 设置为准；非法值由 utils/memory_registry 钳回 mem0。
+MEMORY_BACKEND = os.getenv('MEMORY_BACKEND', 'mem0').strip().lower()
+if MEMORY_BACKEND not in ('mem0', 'local'):
+    MEMORY_BACKEND = 'mem0'
+
 
 def get_default_chat_model() -> str:
     """Get the default chat model, preferring the database setting over env var.

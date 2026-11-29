@@ -80,7 +80,8 @@ from utils.data_export import (
 )
 from utils.py_runner import run_python_in_workspace
 from utils.skill_upload import extract_skill_zip, SkillUploadError
-from utils.memory import search_memory, render_memory_block
+from utils.memory import render_memory_block
+from utils.memory_registry import search_memory
 from utils.operation_log import log_operation
 from config import (
     AI_WORKSPACE_ROOT, OPENCODE_BASE_URL, MCP_SERVER_URL,
@@ -183,6 +184,9 @@ _AGENT_DIRECTIVE = (
     "拉取远端代码时用 `git clone <url> <子目录>/` 克隆到子目录（保留其 .git），"
     "切勿在工作区根目录执行 git init/clone/reset/checkout 或替换根 .git（会破坏变更跟踪、"
     "导致所有文件被误报删除）。"
+    "若用户在对话中透露值得长期记住的个人偏好、事实或约定（如称呼、偏好、常用信息），"
+    "或明确要求你记住某事，调用 memory_add 工具保存一条简明人称陈述句记忆；"
+    "回答前若可能与用户历史有关，可先用 memory_search 工具检索长期记忆。"
     "直接给最终结果，简洁作答，不要复述本规则、不要输出你的思考或计划过程。\n\n"
 )
 

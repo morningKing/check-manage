@@ -317,6 +317,7 @@ def test_test_search_empty_query_400(client, admin_headers):
 def test_test_add_passes_verbatim_and_source(client, admin_headers):
     with patch('routes.ai_memory_admin._owner_row',
                return_value=('u-x', 'alice')), \
+         patch('routes.ai_memory_admin.unavailable_reason', return_value=None), \
          patch('routes.ai_memory_admin.get_memory', return_value=object()), \
          patch('routes.ai_memory_admin.add_memory_text', return_value=True) as am, \
          patch('routes.ai_memory_admin.list_memories', return_value=[]):

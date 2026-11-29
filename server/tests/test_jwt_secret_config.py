@@ -21,11 +21,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 
 def _reload_config(monkeypatch, secret):
-    """在指定的 JWT_SECRET 环境下重新导入 config。"""
+    """在指定的 JWT_SECRET 环境下重新导入 config。
+
+    密封性：同时禁用 dotenv 文件加载——部署 .env 一旦写入 JWT_SECRET（正常
+    配置态），"未配置走默认值"的用例若仍读 .env 就永远测不到默认分支。"""
     if secret is None:
         monkeypatch.delenv('JWT_SECRET', raising=False)
     else:
         monkeypatch.setenv('JWT_SECRET', secret)
+    monkeypatch.setattr('dotenv.load_dotenv', lambda *a, **kw: False)
     import config
     return importlib.reload(config)
 

@@ -15,9 +15,10 @@ from flask import Blueprint, jsonify, request
 from auth import require_permission
 from db import get_db
 from utils.ai_query import get_ai_settings, update_ai_settings
-from utils.memory import (MEM0_STORE_ROOT, add_memory_text, delete_memory,
-                          get_memory, list_memories, render_memory_block,
-                          reset_memory_singleton, search_memory)
+from utils.memory import (MEM0_STORE_ROOT, get_memory, render_memory_block,
+                          reset_memory_singleton)
+from utils.memory_registry import (add_memory_text, backend_status, delete_memory,
+                                   list_memories, search_memory, unavailable_reason)
 from utils.operation_log import log_operation
 
 ai_memory_admin_bp = Blueprint('ai_memory_admin', __name__,
@@ -34,6 +35,7 @@ def _no_store(resp):
 
 DEFAULT_EMBEDDING_MODEL = 'text-embedding-v3'
 DEFAULT_OLLAMA_URL = 'http://localhost:11434'
+MEMORY_BACKENDS = ('mem0', 'local')
 
 
 def _mask_key(key: str) -> str:
@@ -61,9 +63,11 @@ def _resolve_owner_or_404(owner: str):
 @require_permission('admin.ai_settings')
 def get_config():
     cfg = get_ai_settings()
+    status = backend_status()
     mem = get_memory()   # 一次性懒初始化探测；未启用/失败为 None
     return jsonify({
         'mem0Enabled': bool(cfg.get('mem0Enabled')),
+        'memoryBackend': status['backend'],
         'embeddingProvider': cfg.get('embeddingProvider') or 'api',
         'embeddingModel': cfg.get('embeddingModel') or DEFAULT_EMBEDDING_MODEL,
         'embeddingOllamaUrl': cfg.get('embeddingOllamaUrl') or DEFAULT_OLLAMA_URL,
@@ -76,6 +80,7 @@ def get_config():
             'storePath': MEM0_STORE_ROOT,
             'storeExists': os.path.isdir(MEM0_STORE_ROOT),
         },
+        'local': status['local'],
     })
 
 
@@ -102,6 +107,10 @@ def put_config():
     model = (body.get('embeddingModel') or current.get('embeddingModel')
              or DEFAULT_EMBEDDING_MODEL).strip()
     mem0_enabled = bool(body.get('mem0Enabled', current.get('mem0Enabled', False)))
+    memory_backend = (body.get('memoryBackend') or current.get('memoryBackend')
+                      or 'mem0').strip()
+    if memory_backend not in MEMORY_BACKENDS:
+        return jsonify({'error': "memoryBackend 只能是 'mem0' 或 'local'"}), 400
 
     settings = update_ai_settings(
         enabled=current.get('enabled', False),
@@ -116,10 +125,12 @@ def put_config():
         max_batch_sessions=current.get('maxBatchSessions', 50),
         embedding_provider=provider,
         embedding_ollama_url=ollama_url,
-        embedding_dims=dims)
+        embedding_dims=dims,
+        memory_backend=memory_backend)
     reset_memory_singleton()
     log_operation('update', 'ai_settings', 'ai-settings', 'AI 配置',
-                  f'记忆管理页更新 mem0 配置(enabled={mem0_enabled}, '
+                  f'记忆管理页更新记忆配置(backend={memory_backend}, '
+                  f'enabled={mem0_enabled}, '
                   f'provider={provider}, model={model}, dims={dims})')
     out = dict(settings)
     out['apiKey'] = _mask_key(out.get('apiKey') or '')
@@ -220,12 +231,13 @@ def test_add():
         return jsonify({'error': '用户不存在', 'code': 'OWNER_NOT_FOUND'}), 404
     user_id, username = row
     verbatim = bool(body.get('verbatim'))
-    if get_memory() is None:
-        return jsonify({'error': '记忆功能未配置（缺少 API Key 或未启用底层）',
+    reason = unavailable_reason()
+    if reason:
+        return jsonify({'error': reason,
                         'code': 'MEMORY_UNAVAILABLE'}), 409
     if not add_memory_text(user_id, text, infer=not verbatim, source='manual'):
-        # add_memory_text False = mem0 不可用/降级（utils.memory docstring 口径），
-        # 与上面 get_memory None 同一契约，不当作 500
+        # add_memory_text False = 当前底层不可用/降级（registry docstring 口径），
+        # 与不可用同一契约，不当作 500
         return jsonify({'error': '记忆功能未配置（缺少 API Key 或未启用底层）',
                         'code': 'MEMORY_UNAVAILABLE'}), 409
     log_operation('create', 'ai_memory', None, username,

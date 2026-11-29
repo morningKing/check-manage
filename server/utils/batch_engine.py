@@ -1628,7 +1628,8 @@ class BatchWorker:
             # 用户原文（大纲/接管页聊天流落库口径）：hint 是派发期组装物，
             # 不属于"用户说的话"——落库与记忆检索都用原文。
             user_prompt_plain = prompt
-            from utils.memory import search_memory, render_memory_block
+            from utils.memory_registry import search_memory
+            from utils.memory import render_memory_block
             mem_block = render_memory_block(search_memory(user_id, prompt, limit=5))
             # 无人值守指令只进发给模型的 prompt（最前、最显眼的位置）：记忆检索
             # 与存档仍围绕用户原文 —— 指令是每条子任务都一样的样板，混进长期
@@ -2397,7 +2398,7 @@ class BatchWorker:
             assistant_text = message_text(final_msg)
             if not assistant_text:
                 return
-            from utils.memory import add_memory
+            from utils.memory_registry import add_memory
             messages = [{'role': 'user', 'content': user_text},
                        {'role': 'assistant', 'content': assistant_text}]
             threading.Thread(target=add_memory, args=(user_id, messages), daemon=True).start()

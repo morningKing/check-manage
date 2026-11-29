@@ -748,7 +748,7 @@ def _run_listener(sid, opencode_session_id, event_source, directory='',
                          sig, sid, len(state.get('part_order', [])))
             if sig == 'idle':
                 try:
-                    from utils.memory import extract_from_turn
+                    from utils.memory_registry import extract_from_turn
                     extract_from_turn(sid, state)
                 except Exception as e:
                     logger.warning('memory extract_from_turn failed session=%s: %s', sid, e)

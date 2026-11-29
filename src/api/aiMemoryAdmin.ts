@@ -1,6 +1,14 @@
 import { get, put, post, del } from '@/utils/request'
 
-/** 记忆管理（mem0 长期记忆）管理面 API —— /ai/chat/admin/memory/* */
+/** 记忆管理（双轨：mem0 语义记忆 / 轻量本地关键词记忆）管理面 API */
+
+/** 记忆后端：mem0=语义记忆（依赖 AI 端点）；local=轻量本地（零外部依赖） */
+export type MemoryBackend = 'mem0' | 'local'
+
+export interface LocalMemoryStatus {
+  ready: boolean
+  count: number
+}
 
 export interface MemoryStatus {
   /** mem0 单例是否初始化成功（未启用/初始化失败为 false） */
@@ -11,6 +19,8 @@ export interface MemoryStatus {
 
 export interface MemoryConfig {
   mem0Enabled: boolean
+  /** 当前生效的记忆后端（管理页可切换；两套数据各自保留） */
+  memoryBackend: MemoryBackend
   embeddingProvider: 'api' | 'ollama'
   embeddingModel: string
   embeddingOllamaUrl: string
@@ -20,10 +30,13 @@ export interface MemoryConfig {
   model: string
   apiKey: string
   status: MemoryStatus
+  /** 轻量本地后端状态（恒可用；仅条数有意义） */
+  local: LocalMemoryStatus
 }
 
 export interface MemoryUpdatePayload {
   mem0Enabled?: boolean
+  memoryBackend?: MemoryBackend
   embeddingProvider?: 'api' | 'ollama'
   embeddingModel?: string
   embeddingOllamaUrl?: string

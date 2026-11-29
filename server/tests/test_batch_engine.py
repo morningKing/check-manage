@@ -582,9 +582,10 @@ def test_run_one_injects_and_records_memory(user_id, db_conn, monkeypatch, tmp_p
     called = threading.Event()
     captured = {}
 
-    def _fake_add_memory(user_id, messages):
+    def _fake_add_memory(user_id, messages, source='conversation'):
         captured['user_id'] = user_id
         captured['messages'] = messages
+        captured['source'] = source
         called.set()
     monkeypatch.setattr(mem, 'add_memory', _fake_add_memory)
 
