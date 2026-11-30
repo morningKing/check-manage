@@ -739,6 +739,30 @@ try:
 except Exception as _e:
     logging.warning('session auto title migration on boot failed: %s', _e)
 
+# 服务端大文件导入（2026-11-29/30，M1+M2）：import_jobs / import_groups。
+# 漏注册则存量库（含生产「拉代码+重启」路径）缺表，导入端点 500、worker
+# 每 tick 报 UndefinedTable。DDL 与主 init_db 共用 db_schema/import_jobs.py，
+# 幂等。两个迁移同一份 DDL，重复执行无副作用。
+try:
+    _mp26 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         'migrations', '2026_11_29_bulk_import.py')
+    _spec26 = _ilu.spec_from_file_location('_bulk_import_boot', _mp26)
+    _m26 = _ilu.module_from_spec(_spec26)
+    _spec26.loader.exec_module(_m26)
+    _m26.run()
+except Exception as _e:
+    logging.warning('bulk import migration on boot failed: %s', _e)
+
+try:
+    _mp27 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         'migrations', '2026_11_30_bulk_import_groups.py')
+    _spec27 = _ilu.spec_from_file_location('_bulk_import_groups_boot', _mp27)
+    _m27 = _ilu.module_from_spec(_spec27)
+    _spec27.loader.exec_module(_m27)
+    _m27.run()
+except Exception as _e:
+    logging.warning('bulk import groups migration on boot failed: %s', _e)
+
 # 工具级耗时采集列（2026-10-10）：agent_tool_calls 加 started_at/duration_ms
 # + root/manifest 聚合索引（SkillOpt 性能分析二期，spec §7）。随启动幂等执行。
 try:
