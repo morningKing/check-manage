@@ -69,6 +69,12 @@ vi.mock('@/stores', () => ({
   useSystemConfigStore: () => ({
     initialize: vi.fn().mockResolvedValue(undefined),
   }),
+  useImportLockStore: () => ({
+    systemLocked: false,
+    hasAnyLock: false,
+    start: vi.fn(),
+    stop: vi.fn(),
+  }),
 }))
 
 import AppLayout from '../AppLayout.vue'

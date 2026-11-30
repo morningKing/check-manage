@@ -33,7 +33,7 @@ describe('SettingsSideMenu', () => {
     const w = mountMenu()
     expect(w.findAll('.settings-menu__group-label')).toHaveLength(7)
     // 返回工作区是 <button>（非 RouterLink），不计入 'a' 选择器；条目链接即总数。
-    expect(w.findAll('a')).toHaveLength(25)
+    expect(w.findAll('a')).toHaveLength(26)
   })
 
   it('每个条目链接都带一个图标', () => {
