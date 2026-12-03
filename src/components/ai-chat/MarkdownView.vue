@@ -2,9 +2,10 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { MdPreview } from 'md-editor-v3'
 import { ElIcon, ElInput, ElMessage } from 'element-plus'
-import { CopyDocument, Download, Link } from '@element-plus/icons-vue'
+import { CopyDocument, Download, FullScreen, Link } from '@element-plus/icons-vue'
 import 'md-editor-v3/lib/preview.css'
 import './md-editor-setup' // register bundled mermaid/echarts (side effect)
+import DiagramViewer from './DiagramViewer.vue'
 import HtmlPreview from './HtmlPreview.vue'
 import { copyText } from '@/utils/clipboard'
 import { useDarkMode } from '@/composables/useDarkMode'
@@ -103,6 +104,56 @@ function pumlUrl(code: string): string {
   return plantumlSvgUrl(code)
 }
 
+// ---- 图表放大：mermaid（md-editor 异步渲染）、```svg```/PlantUML（自己
+// 渲染的 <img>）统一走 DiagramViewer 全屏查看，缩放/拖拽/旋转由
+// ElImageViewer 提供。点击入口用根节点事件委托：mermaid 的 DOM 由 md-editor
+// 在挂载后续异步插入，逐节点绑监听会被重新渲染冲掉。
+const viewerVisible = ref(false)
+const viewerSrc = ref('')
+
+function openViewer(src: string) {
+  if (!src) return
+  viewerSrc.value = src
+  viewerVisible.value = true
+}
+
+/** md-editor 渲染出的 mermaid <svg> 序列化成 data URL：查看器只吃图片 URL，
+ *  <img> 载入的 SVG 不执行脚本（与 ```svg``` 分支同一 XSS 面）。
+ *  md-editor 会删掉内联 svg 的 height 属性，这里用 viewBox 补回固有尺寸，
+ *  否则 <img> 没有内在宽高，查看器里会按视口拉伸。 */
+function mermaidSvgDataUrl(svg: SVGSVGElement): string {
+  const clone = svg.cloneNode(true) as SVGSVGElement
+  if (!clone.getAttribute('xmlns')) clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
+  if (!clone.getAttribute('xmlns:xlink')) clone.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink')
+  const vb = (clone.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number)
+  if (vb.length === 4 && vb.every((n) => Number.isFinite(n)) && vb[2] > 0 && vb[3] > 0) {
+    clone.setAttribute('width', String(Math.round(vb[2])))
+    clone.setAttribute('height', String(Math.round(vb[3])))
+    clone.style.maxWidth = ''
+  }
+  return svgToDataUrl(new XMLSerializer().serializeToString(clone))
+}
+
+function onRootClick(e: MouseEvent) {
+  const target = e.target as HTMLElement | null
+  if (!target) return
+  // 图上的复制/下载/外链按钮有自己的动作，不当作「放大」入口
+  if (target.closest('.markdown-view__svg-btn')) return
+  const img = target.closest('img.markdown-view__svg') as HTMLImageElement | null
+  if (img) {
+    openViewer(img.src)
+    return
+  }
+  if (target.closest('.md-editor-mermaid-action')) return
+  const mermaidHost = target.closest('.md-editor-mermaid') as HTMLElement | null
+  // 只认 md-editor 渲染成功的图（data-processed 由上游在 replaceMermaid 成功
+  // 后打上）。未渲染/渲染失败时容器里只有源码文本和复制/缩放图标——直接子
+  // 选择器同时排除掉这些 24×24 的图标 <svg>，避免把图标当成图放大。
+  if (!mermaidHost?.hasAttribute('data-processed')) return
+  const svg = mermaidHost.querySelector(':scope > svg') as SVGSVGElement | null
+  if (svg) openViewer(mermaidSvgDataUrl(svg))
+}
+
 async function copySvg(raw: string) {
   if (await copyText(raw)) ElMessage.success('已复制 SVG 源码')
   else ElMessage.error('复制失败')
@@ -117,11 +168,18 @@ async function copyPuml(code: string) {
 <template>
   <!-- wrapper so :deep can reach the MdPreview root (.md-editor); codeFoldable
        =false keeps long code blocks fully visible in the artifact preview. -->
-  <div class="markdown-view">
+  <div class="markdown-view" @click="onRootClick">
     <template v-for="(seg, i) in segments" :key="i">
       <div v-if="seg.type === 'svg'" class="markdown-view__svg-wrap">
-        <img class="markdown-view__svg" :src="seg.src" alt="inline svg" />
+        <img class="markdown-view__svg" :src="seg.src" alt="inline svg" title="点击放大" />
         <div class="markdown-view__svg-actions">
+          <button
+            class="markdown-view__svg-btn" type="button"
+            title="放大查看" aria-label="放大查看"
+            @click="openViewer(seg.src)"
+          >
+            <ElIcon><FullScreen /></ElIcon>
+          </button>
           <button
             class="markdown-view__svg-btn" type="button"
             title="复制 SVG 源码" aria-label="复制 SVG 源码"
@@ -146,10 +204,18 @@ async function copyPuml(code: string) {
             class="markdown-view__svg markdown-view__puml-img"
             :src="pumlUrl(seg.code)"
             alt="PlantUML 图"
+            title="点击放大"
             loading="lazy"
             @error="markPumlError(seg.code)"
           />
           <div class="markdown-view__svg-actions">
+            <button
+              class="markdown-view__svg-btn" type="button"
+              title="放大查看" aria-label="放大查看"
+              @click="openViewer(pumlUrl(seg.code))"
+            >
+              <ElIcon><FullScreen /></ElIcon>
+            </button>
             <button
               class="markdown-view__svg-btn" type="button"
               title="复制 PlantUML 源码" aria-label="复制 PlantUML 源码"
@@ -184,6 +250,7 @@ async function copyPuml(code: string) {
       </div>
       <MdPreview v-else :modelValue="seg.text" :theme="mdTheme" :code-foldable="false" />
     </template>
+    <DiagramViewer v-model="viewerVisible" :src="viewerSrc" />
   </div>
 </template>
 
@@ -230,6 +297,14 @@ html.dark .markdown-view :deep(.md-editor-dark) {
   border: 1px solid var(--el-border-color);
   border-radius: 6px;
   background: #fff;
+  cursor: zoom-in;      /* 点击 → DiagramViewer 全屏放大（根节点事件委托） */
+}
+/* mermaid 由 md-editor 渲染，结构由上游创建，只能靠 CSS 提示可点击放大 */
+.markdown-view :deep(.md-editor-mermaid) {
+  cursor: zoom-in;
+}
+.markdown-view :deep(.md-editor-mermaid-action) {
+  cursor: default;
 }
 .markdown-view__svg-actions {
   position: absolute;
