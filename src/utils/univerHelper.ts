@@ -203,6 +203,310 @@ export function buildWorkbookData(
   return workbookData
 }
 
+// ==================== Excel 视图格式状态（服务端持久化） ====================
+
+/** 筛选插件的资源名（@univerjs/sheets-filter 的 SHEET_FILTER_SNAPSHOT_ID） */
+const SHEET_FILTER_PLUGIN = 'SHEET_FILTER_PLUGIN'
+
+/** 单元格/行列的样式引用：样式表 id 或内联样式对象（Univer 两种都合法） */
+export type ExcelStyleRef = string | Record<string, any>
+
+/**
+ * Excel 视图的「格式叠加层」——只含格式，不含数据值。
+ *
+ * 服务端按 (用户, 页面) 存这份小对象；进入视图时用最新数据 buildWorkbookData
+ * 后 applyFormatState 叠加，因此数据永远是新的，格式跨设备/跨会话保留。
+ */
+export interface ExcelFormatState {
+  version: 1
+  /** 被引用的样式定义（已裁剪掉 Univer 累积的孤儿样式） */
+  styles: Record<string, Record<string, any>>
+  /** 每单元格的样式引用（行/列均为 Univer 0 基坐标，键为字符串便于 JSON） */
+  cells?: Record<string, Record<string, ExcelStyleRef>>
+  /** 列宽/隐藏/列样式（整条替换语义，见 applyFormatState） */
+  columns?: Record<string, { w?: number; hd?: boolean; s?: ExcelStyleRef }>
+  /** 行高/隐藏/自动行高/行样式 */
+  rows?: Record<string, { h?: number; hd?: boolean; ah?: number; s?: ExcelStyleRef }>
+  /** 冻结窗格 */
+  freeze?: {
+    xSplit?: number
+    ySplit?: number
+    startRow?: number
+    startColumn?: number
+  }
+  /** 合并区域 */
+  merges?: any[]
+  /** 筛选插件资源（原样保存 data 字符串） */
+  filter?: { name: string; data: string } | null
+}
+
+function collectStyleRef(ref: ExcelStyleRef | null | undefined,
+                          referenced: Set<string>): void {
+  if (typeof ref === 'string' && ref) referenced.add(ref)
+}
+
+/**
+ * 从 workbook.save() 快照提取格式叠加层。
+ *
+ * 只取第一个 sheet（ExcelView 固定单 sheet），丢弃所有单元格 `v` 值；
+ * 样式表按「被单元格/行列引用」裁剪。快照结构异常时返回 null。
+ * 注意：必须用 FWorkbook.save()（含 resources，筛选状态在里面），
+ * 其内部的 getSnapshot() 不含 resources。
+ */
+export function extractFormatState(
+  snapshot: Partial<IWorkbookData> | null | undefined
+): ExcelFormatState | null {
+  if (!snapshot || !Array.isArray(snapshot.sheetOrder) || !snapshot.sheetOrder.length) {
+    return null
+  }
+  const sheetId = snapshot.sheetOrder[0]
+  const sheet = snapshot.sheets?.[sheetId]
+  if (!sheet) return null
+
+  const referenced = new Set<string>()
+  const cells: Record<string, Record<string, ExcelStyleRef>> = {}
+
+  const cellData = (sheet.cellData || {}) as Record<string, Record<string, any>>
+  for (const rowKey of Object.keys(cellData)) {
+    const row = cellData[rowKey]
+    if (!row) continue
+    for (const colKey of Object.keys(row)) {
+      const styleRef = row[colKey]?.s
+      if (styleRef == null) continue
+      if (!cells[rowKey]) cells[rowKey] = {}
+      cells[rowKey][colKey] = styleRef
+      collectStyleRef(styleRef, referenced)
+    }
+  }
+
+  // 行列条目：保留 key 本身（空对象表示「宽/高回到默认」——Univer 会把
+  // 等于默认值的 w/h 从快照里删掉，key 存在即用户动过这一列/行）
+  const columns: NonNullable<ExcelFormatState['columns']> = {}
+  const columnData = (sheet.columnData || {}) as Record<string, any>
+  for (const key of Object.keys(columnData)) {
+    const c = columnData[key] || {}
+    const entry: { w?: number; hd?: boolean; s?: ExcelStyleRef } = {}
+    if (typeof c.w === 'number') entry.w = c.w
+    if (typeof c.hd === 'boolean') entry.hd = c.hd
+    if (c.s != null) {
+      entry.s = c.s
+      collectStyleRef(c.s, referenced)
+    }
+    columns[key] = entry
+  }
+
+  const rows: NonNullable<ExcelFormatState['rows']> = {}
+  const rowData = (sheet.rowData || {}) as Record<string, any>
+  for (const key of Object.keys(rowData)) {
+    const r = rowData[key] || {}
+    const entry: { h?: number; hd?: boolean; ah?: number; s?: ExcelStyleRef } = {}
+    if (typeof r.h === 'number') entry.h = r.h
+    if (typeof r.hd === 'boolean') entry.hd = r.hd
+    if (typeof r.ah === 'number') entry.ah = r.ah
+    if (r.s != null) {
+      entry.s = r.s
+      collectStyleRef(r.s, referenced)
+    }
+    rows[key] = entry
+  }
+
+  // 裁掉孤儿样式（Univer 每次改样式都会新增 id，旧 id 可能残留）
+  const styles: Record<string, Record<string, any>> = {}
+  for (const key of referenced) {
+    const def = snapshot.styles?.[key]
+    if (def != null) styles[key] = def
+  }
+
+  const resource = Array.isArray(snapshot.resources)
+    ? snapshot.resources.find(r => r?.name === SHEET_FILTER_PLUGIN
+                                     && typeof r?.data === 'string')
+    : undefined
+
+  return {
+    version: 1,
+    styles,
+    cells,
+    columns,
+    rows,
+    freeze: sheet.freeze ? { ...sheet.freeze } : undefined,
+    merges: Array.isArray(sheet.mergeData) && sheet.mergeData.length
+      ? sheet.mergeData.map(m => ({ ...m }))
+      : undefined,
+    filter: resource
+      ? { name: SHEET_FILTER_PLUGIN, data: resource.data as string }
+      : null
+  }
+}
+
+/**
+ * 把格式叠加层盖到刚构建的 workbook 数据上（原地修改并返回）。
+ *
+ * - 单元格只补 `s`，不碰 `v`（数据以本次新拉取为准）；
+ * - 列/行条目整条替换：快照里「等于默认宽/高」会缺 w/h，整条替换才能
+ *   正确表达「用户把宽度改回默认」；
+ * - 超出行/列数的格式条目忽略（不扩行数，避免出现幽灵空行）；
+ * - 筛选资源注入 resources，由 Univer 在 createWorkbook 时恢复。
+ */
+export function applyFormatState(
+  base: IWorkbookData,
+  state: ExcelFormatState | null | undefined
+): IWorkbookData {
+  if (!state || typeof state !== 'object') return base
+  const sheetId = base.sheetOrder?.[0]
+  const sheet = sheetId ? base.sheets?.[sheetId] : undefined
+  if (!sheet) return base
+
+  if (state.styles && typeof state.styles === 'object') {
+    base.styles = { ...(base.styles || {}), ...state.styles }
+  }
+
+  const cellData = (sheet.cellData || (sheet.cellData = {})) as
+    Record<string, Record<string, any>>
+  const rowLimit = typeof sheet.rowCount === 'number' ? sheet.rowCount : Infinity
+  const colLimit = typeof sheet.columnCount === 'number' ? sheet.columnCount : Infinity
+
+  for (const rowKey of Object.keys(state.cells || {})) {
+    const rowIndex = Number(rowKey)
+    if (!Number.isFinite(rowIndex) || rowIndex < 0 || rowIndex >= rowLimit) continue
+    const row = state.cells![rowKey]
+    if (!row) continue
+    if (!cellData[rowKey]) cellData[rowKey] = {}
+    for (const colKey of Object.keys(row)) {
+      const colIndex = Number(colKey)
+      if (!Number.isFinite(colIndex) || colIndex < 0 || colIndex >= colLimit) continue
+      cellData[rowKey][colKey] = { ...(cellData[rowKey][colKey] || {}), s: row[colKey] }
+    }
+  }
+
+  if (state.columns) {
+    const columns = (sheet.columnData || (sheet.columnData = {})) as Record<string, any>
+    for (const colKey of Object.keys(state.columns)) {
+      const colIndex = Number(colKey)
+      if (!Number.isFinite(colIndex) || colIndex < 0 || colIndex >= colLimit) continue
+      columns[colKey] = { ...state.columns[colKey] }
+    }
+  }
+
+  if (state.rows) {
+    const rows = (sheet.rowData || (sheet.rowData = {})) as Record<string, any>
+    for (const rowKey of Object.keys(state.rows)) {
+      const rowIndex = Number(rowKey)
+      if (!Number.isFinite(rowIndex) || rowIndex < 0 || rowIndex >= rowLimit) continue
+      rows[rowKey] = { ...state.rows[rowKey] }
+    }
+  }
+
+  if (state.freeze) {
+    sheet.freeze = { ...state.freeze } as any
+  }
+  if (Array.isArray(state.merges)) {
+    sheet.mergeData = state.merges.map(m => ({ ...m }))
+  }
+  if (state.filter && state.filter.name === SHEET_FILTER_PLUGIN
+      && typeof state.filter.data === 'string') {
+    base.resources = [{ name: SHEET_FILTER_PLUGIN, data: state.filter.data }]
+  }
+
+  return base
+}
+
+/** 格式叠加层里带样式的单元格数（供 data 属性标记/测试断言） */
+export function countStyledCells(state: ExcelFormatState | null | undefined): number {
+  if (!state?.cells) return 0
+  let count = 0
+  for (const rowKey of Object.keys(state.cells)) {
+    count += Object.keys(state.cells[rowKey] || {}).length
+  }
+  return count
+}
+
+/**
+ * 把「刚提取的格式」合并回已有格式层（用于数据刷新/重载时的捕获）。
+ *
+ * 场景：ExcelView 首帧可能在数据还没加载完时先建了一个空 workbook，
+ * 随后数据到达触发重建。若直接用空 workbook 的提取结果覆盖，服务端
+ * 已保存的、落在当前数据范围之外的样式/列宽会被误删。因此：
+ * - 以 fresh 为准（范围内缺失 = 用户主动清除格式）；
+ * - 历史格式中超出当前 workbook 行/列范围的条目保留（数据尚未到位，
+ *   不代表用户删除了格式）。
+ *
+ * @param bounds - 生成 fresh 的 workbook 当时的行/列数（含表头/序号列）
+ */
+export function mergeFormatStates(
+  base: ExcelFormatState | null,
+  fresh: ExcelFormatState,
+  bounds: { rowCount: number; columnCount: number }
+): ExcelFormatState {
+  if (!base) return fresh
+  const rowLimit = Math.max(0, bounds.rowCount)
+  const colLimit = Math.max(0, bounds.columnCount)
+
+  const inRange = (key: string, limit: number) => {
+    const idx = Number(key)
+    return Number.isFinite(idx) && idx >= 0 && idx < limit
+  }
+
+  const cells: NonNullable<ExcelFormatState['cells']> = {}
+  const rowKeys = new Set([
+    ...Object.keys(base.cells || {}),
+    ...Object.keys(fresh.cells || {}),
+  ])
+  for (const rowKey of rowKeys) {
+    if (!/^\d+$/.test(rowKey)) continue
+    if (!inRange(rowKey, rowLimit)) {
+      if (base.cells?.[rowKey]) cells[rowKey] = { ...base.cells[rowKey] }
+      continue
+    }
+    const row: Record<string, ExcelStyleRef> = {}
+    const colKeys = new Set([
+      ...Object.keys(base.cells?.[rowKey] || {}),
+      ...Object.keys(fresh.cells?.[rowKey] || {}),
+    ])
+    for (const colKey of colKeys) {
+      if (!/^\d+$/.test(colKey)) continue
+      const freshRef = fresh.cells?.[rowKey]?.[colKey]
+      if (freshRef != null) {
+        row[colKey] = freshRef
+      } else if (!inRange(colKey, colLimit) && base.cells?.[rowKey]?.[colKey] != null) {
+        // 列不在当前 workbook 里：保留历史格式
+        row[colKey] = base.cells[rowKey][colKey]
+      }
+      // 范围内且 fresh 无该单元格 → 用户清了格式，丢弃
+    }
+    if (Object.keys(row).length) cells[rowKey] = row
+  }
+
+  const columns: NonNullable<ExcelFormatState['columns']> = {
+    ...(fresh.columns || {}),
+  }
+  for (const [key, entry] of Object.entries(base.columns || {})) {
+    if (columns[key] === undefined && !inRange(key, colLimit)) {
+      columns[key] = { ...entry }
+    }
+  }
+
+  const rows: NonNullable<ExcelFormatState['rows']> = {
+    ...(fresh.rows || {}),
+  }
+  for (const [key, entry] of Object.entries(base.rows || {})) {
+    if (rows[key] === undefined && !inRange(key, rowLimit)) {
+      rows[key] = { ...entry }
+    }
+  }
+
+  return {
+    version: 1,
+    styles: { ...base.styles, ...fresh.styles },
+    cells,
+    columns,
+    rows,
+    freeze: fresh.freeze ?? base.freeze,
+    // 合并/筛选以 fresh 为准（用户可能主动取消），不做跨范围保留
+    merges: fresh.merges,
+    filter: fresh.filter,
+  }
+}
+
 // ==================== Excel 单元格编辑回写（TD-A18b） ====================
 
 /**

@@ -3,13 +3,13 @@
  *
  * 测试基于 Univer 的 Excel 视图组件核心功能。
  */
-import { describe, it, expect, vi, afterEach } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
 import type { FieldConfig } from '@/types'
 
 // Mock Univer libraries (they require Canvas/Path2D unavailable in jsdom)
 const mockCreateWorkbook = vi.fn()
-const mockGetActiveWorkbook = vi.fn(() => null)
+const mockGetActiveWorkbook = vi.fn((): any => null)
 const mockDisposeUnit = vi.fn()
 const mockAddEvent = vi.fn()
 
@@ -43,15 +43,42 @@ vi.mock('@univerjs/preset-sheets-core/lib/index.css', () => ({}))
 vi.mock('@univerjs/preset-sheets-filter/lib/index.css', () => ({}))
 vi.mock('@univerjs/design/lib/index.css', () => ({}))
 
-// Mock helper（保留实际实现——parseCellEdit / cellToTarget 等纯函数直接测真实导出，
-// 仅替换组件内用到的 buildWorkbookData 以做隔离）
+// Mock helper（保留实际实现——parseCellEdit / cellToTarget / 格式叠加层等纯函数
+// 直接测真实导出，仅替换组件内用到的 buildWorkbookData 以做隔离）
 vi.mock('@/utils/univerHelper', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/utils/univerHelper')>()
   return {
     ...actual,
-    buildWorkbookData: vi.fn(() => ({ sheets: {} })),
+    buildWorkbookData: vi.fn(() => ({
+      id: 'excel-view-workbook',
+      name: '数据视图',
+      appVersion: '0.16.1',
+      locale: 'zh-CN',
+      styles: { header: { bl: 1, bg: { rgb: '#F5F5F5' } } },
+      sheetOrder: ['sheet-1'],
+      sheets: {
+        'sheet-1': {
+          id: 'sheet-1',
+          name: 'Sheet1',
+          rowCount: 3,
+          columnCount: 3,
+          cellData: {},
+          columnData: {},
+        },
+      },
+    })),
   }
 })
+
+// 服务端格式状态 API mock（组件挂载即 GET；保存走 PUT）
+const { mockGetExcelViewState, mockSaveExcelViewState } = vi.hoisted(() => ({
+  mockGetExcelViewState: vi.fn(),
+  mockSaveExcelViewState: vi.fn(),
+}))
+vi.mock('@/api/excelViewState', () => ({
+  getExcelViewState: mockGetExcelViewState,
+  saveExcelViewState: mockSaveExcelViewState,
+}))
 
 // Must import after mocks
 import ExcelView from '../ExcelView.vue'
@@ -242,5 +269,89 @@ describe('cellToTarget — 单元格坐标到记录/字段的映射', () => {
 
   it('行越界 → null', () => {
     expect(cellToTarget(3, 1, fields, records)).toBeNull()
+  })
+})
+
+describe('ExcelView — 服务端格式状态', () => {
+  beforeEach(() => {
+    sessionStorage.clear()
+    mockGetExcelViewState.mockReset()
+    mockGetExcelViewState.mockResolvedValue({ state: null, updatedAt: null })
+    mockSaveExcelViewState.mockReset()
+    mockSaveExcelViewState.mockResolvedValue({
+      success: true,
+      updatedAt: '2026-12-03T10:00:00.000Z',
+    })
+    mockGetActiveWorkbook.mockReset()
+    mockGetActiveWorkbook.mockReturnValue(null)
+    mockCreateWorkbook.mockClear()
+  })
+
+  it('挂载时按 collectionId 拉取服务端格式并叠加到新建 workbook', async () => {
+    mockGetExcelViewState.mockResolvedValue({
+      state: {
+        version: 1,
+        styles: { s1: { bg: { rgb: '#ff0000' } } },
+        cells: { '1': { '1': 's1' } },
+        columns: { '1': { w: 210 } },
+      },
+      updatedAt: '2026-12-03T10:00:00.000Z',
+    })
+
+    const wrapper = mount(ExcelView, {
+      props: {
+        data: [{ id: '1', name: 'A' }],
+        fields: [makeField()],
+        collectionId: 'page-demo',
+      },
+      global: { stubs: commonStubs },
+    })
+    await flushPromises()
+
+    expect(mockGetExcelViewState).toHaveBeenCalledWith('page-demo')
+    expect(mockCreateWorkbook).toHaveBeenCalled()
+    const wb = mockCreateWorkbook.mock.calls[0][0]
+    expect(wb.styles.s1).toEqual({ bg: { rgb: '#ff0000' } })
+    expect(wb.sheets['sheet-1'].cellData['1']['1'].s).toBe('s1')
+    expect(wb.sheets['sheet-1'].columnData['1']).toEqual({ w: 210 })
+    expect(wrapper.attributes('data-format-applied')).toBe('1')
+  })
+
+  it('saveSnapshot 提取格式层（不含数据值）并推服务端', async () => {
+    const savedSnapshot = {
+      sheetOrder: ['sheet-1'],
+      styles: { s1: { bg: { rgb: '#00ff00' } } },
+      sheets: {
+        'sheet-1': {
+          cellData: { '2': { '1': { v: 'A', s: 's1' } } },
+        },
+      },
+      resources: [],
+    }
+    mockGetActiveWorkbook.mockReturnValue({
+      save: () => savedSnapshot,
+      getId: () => 'wb-1',
+    })
+
+    const wrapper = mount(ExcelView, {
+      props: {
+        data: [{ id: '1', name: 'A' }],
+        fields: [makeField()],
+        collectionId: 'page-demo',
+      },
+      global: { stubs: commonStubs },
+    })
+    await flushPromises()
+    mockSaveExcelViewState.mockClear()
+
+    ;(wrapper.vm as any).saveSnapshot()
+    await flushPromises()
+
+    expect(mockSaveExcelViewState).toHaveBeenCalledTimes(1)
+    const [pageId, state] = mockSaveExcelViewState.mock.calls[0]
+    expect(pageId).toBe('page-demo')
+    expect(state.cells['2']['1']).toBe('s1')
+    expect(state.styles.s1).toBeTruthy()
+    expect((state.cells['2']['1'] as any).v).toBeUndefined()
   })
 })

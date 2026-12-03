@@ -44,6 +44,7 @@ from routes.menu_export import menu_export_bp
 from routes.system_config import system_config_bp
 from routes.home_widgets import home_widgets_bp
 from routes.column_views import column_views_bp
+from routes.excel_view_states import excel_view_states_bp
 from routes.ai_chat import ai_chat_bp
 from routes.ai_chat_prompt_templates import ai_chat_prompt_templates_bp
 from routes.ai_chat_batches import ai_chat_batches_bp
@@ -136,6 +137,7 @@ app.register_blueprint(menu_export_bp)
 app.register_blueprint(system_config_bp)
 app.register_blueprint(home_widgets_bp)
 app.register_blueprint(column_views_bp)
+app.register_blueprint(excel_view_states_bp)
 app.register_blueprint(ai_chat_bp)
 app.register_blueprint(ai_chat_prompt_templates_bp)
 app.register_blueprint(ai_chat_batches_bp)
@@ -899,6 +901,19 @@ try:
     _m_cf.run()
 except Exception as _e:
     logging.warning('batch continue_files migration on boot failed: %s', _e)
+
+# 数据页 Excel 视图按用户格式状态表（2026-12-03，格式叠加层）。新迁移必须
+# 在此显式注册（init_db 自动扫描只覆盖全新库，见护栏测试）。
+try:
+    import importlib.util as _ilu_evs
+    _mp_evs = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           'migrations', '2026_12_03_excel_view_states.py')
+    _spec_evs = _ilu_evs.spec_from_file_location('_excel_view_states_boot', _mp_evs)
+    _m_evs = _ilu_evs.module_from_spec(_spec_evs)
+    _spec_evs.loader.exec_module(_m_evs)
+    _m_evs.run()
+except Exception as _e:
+    logging.warning('excel_view_states migration on boot failed: %s', _e)
 
 # 内置技能种子(仓库 skills/ → 全局技能,只插缺不覆盖):部署拉代码重启即自带
 try:
