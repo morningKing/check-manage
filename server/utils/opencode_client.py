@@ -83,7 +83,8 @@ class OpenCodeClient:
 
     def send_prompt_async(self, opencode_session_id: str, content: str,
                           model: str = "", directory: str = "", agent: str = "",
-                          agent_parts=None, image_parts=None) -> None:
+                          agent_parts=None, image_parts=None,
+                          variant: str = "") -> None:
         """Send a prompt. `model` ("<providerID>/<modelID>") is passed explicitly
         because OpenCode does NOT honor the per-directory opencode.json `model`
         field for prompt selection — without it the server falls back to its
@@ -104,6 +105,10 @@ class OpenCodeClient:
         OpenCode file part {type:'file', mime, url} appended after the text part
         (before agent parts). `url` is a data: URL (IMAGE_PART_MODE='dataurl',
         see routes/ai_chat.py) or a file:// path fallback.
+
+        `variant` (optional): reasoning-effort variant name from the model's
+        /provider `variants` map (e.g. low/high/max). Sent as the top-level
+        prompt_async field; empty keeps the model default.
         """
         parts = [{"type": "text", "text": content}]
         for img in (image_parts or []):
@@ -124,10 +129,14 @@ class OpenCodeClient:
             body["model"] = {"providerID": provider_id, "modelID": model_id}
         if agent:
             body["agent"] = agent
+        if variant:
+            body["variant"] = variant
         params = {"directory": directory} if directory else None
         t0 = time.monotonic()
-        logger.info('opencode send_prompt_async -> session=%s model=%s agent=%s parts=%d len=%d',
-                    opencode_session_id, model or 'default', agent or 'default',
+        logger.info('opencode send_prompt_async -> session=%s model=%s variant=%s '
+                    'agent=%s parts=%d len=%d',
+                    opencode_session_id, model or 'default',
+                    variant or 'default', agent or 'default',
                     len(parts), len(content))
         try:
             resp = requests.post(
@@ -340,6 +349,39 @@ class OpenCodeClient:
     def revert_clear(self, opencode_session_id: str,
                      directory: str = "") -> None:
         self.unrevert_session(opencode_session_id, directory=directory)
+
+    # ---- 会话分叉（2026-12-01 fork design §2.6；v1.19.3 活体实测）----
+    def fork_session(self, opencode_session_id: str, message_id: str | None = None,
+                     directory: str = "") -> dict:
+        """从某条消息复制前缀到新会话（E1/E2）。
+
+        `message_id` 给定时只复制**严格早于**该消息的内容；None 则整会话
+        克隆。返回新会话对象（['id'] 为 ses* 新 id；同 directory、parentID
+        为空、标题追加 (fork #N)）。复制出的消息 id 全部重建，parts 与
+        time.created 保真。"""
+        params = {"directory": directory} if directory else None
+        body = {"messageID": message_id} if message_id else {}
+        resp = requests.post(
+            self._url(f"/session/{opencode_session_id}/fork"),
+            params=params, json=body, timeout=max(self.timeout, 60))
+        resp.raise_for_status()
+        return resp.json()
+
+    def move_session(self, opencode_session_id: str, directory: str) -> None:
+        """把会话迁到另一个项目目录（E3，experimental 面，204）。
+
+        分叉出的 OC 会话出生于源工作区；平台把新会话工作区独立复制后，
+        必须把 OC 会话迁过去，否则会话 directory 指向源工作区（权限/工具
+        cwd/快照全部错位）。moveChanges=False：本地未提交改动不随迁——
+        新工作区已经是源工作区的完整副本。"""
+        resp = requests.post(
+            self._url("/experimental/control-plane/move-session"),
+            json={"sessionID": opencode_session_id,
+                  "destination": {"directory": directory},
+                  "moveChanges": False},
+            timeout=self.timeout)
+        if resp.status_code not in (200, 204):
+            resp.raise_for_status()
 
     def list_mcp(self, directory: str = "") -> dict:
         """Return configured MCP servers + connection status for `directory`, e.g.

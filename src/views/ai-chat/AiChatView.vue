@@ -14,7 +14,7 @@ import {
   Expand, Fold,
   DataAnalysis, FolderAdd,
   Folder, FolderOpened, Collection, Timer, Monitor, DataLine, Files, Aim,
-  Lock, Unlock,
+  Lock, Unlock, Share,
 } from '@element-plus/icons-vue'
 import { Thinking } from 'vue-element-plus-x'
 import 'vue-element-plus-x/styles/index.css'
@@ -44,7 +44,7 @@ import BatchGroup from '@/components/ai-chat/BatchGroup.vue'
 import CreateBatchDialog from '@/components/ai-chat/CreateBatchDialog.vue'
 import PromptTemplateManager from '@/components/ai-chat/PromptTemplateManager.vue'
 import MemoryManager from '@/components/ai-chat/MemoryManager.vue'
-import { downloadFileUrl, runScript, listModels, listAgents, getFileDiff, getFilePreview, expandChangeDir, getSubtaskMessages, searchSessions, getBatchOfSession, undoPreview, type AiMessage, type ChangedFile, type ModelInfo, type AgentInfo, type FileDiff, type AiSessionSearchHit, type AiFile, type SessionTurn } from '@/api/aiChat'
+import { downloadFileUrl, runScript, listModels, listAgents, getFileDiff, getFilePreview, expandChangeDir, getSubtaskMessages, searchSessions, getBatchOfSession, undoPreview, type AiMessage, type AiContentPart, type ChangedFile, type ModelInfo, type AgentInfo, type FileDiff, type AiSessionSearchHit, type AiFile, type SessionTurn } from '@/api/aiChat'
 import SessionOutlinePanel from '@/components/ai-chat/SessionOutlinePanel.vue'
 import { nearestUserTurnSeq, previewOfParts, lastUserTurnSeq } from '@/components/ai-chat/outlineUtils'
 import { previewKind } from '@/utils/filePreview'
@@ -135,6 +135,12 @@ const composerModel = computed<string>({
   get: () => (activeId.value ? store.modelBySession[activeId.value] || '' : ''),
   set: (v) => { if (activeId.value) store.setSessionModel(activeId.value, v) },
 })
+// 推理档位（reasoning effort）选择：跟随当前生效模型（会话选择 > 默认模型）
+// 的 variants；空串=模型默认档位。持久化语义与模型一致（按会话 localStorage）。
+const composerVariant = computed<string>({
+  get: () => (activeId.value ? store.variantBySession[activeId.value] || '' : ''),
+  set: (v) => { if (activeId.value) store.setSessionVariant(activeId.value, v) },
+})
 
 // Composer agent picker: list from OpenCode's /agent via backend; selection is
 // per-session and persisted via the store's setSessionAgent / hydrateSessionAgent.
@@ -159,6 +165,7 @@ const composerAgent = computed<string>({
 const activeUsage = computed(() => store.activeUsage)
 const effectiveModel = computed(() => composerModel.value || defaultModel.value)
 const modelInfo = computed(() => models.value.find((m) => m.id === effectiveModel.value))
+const modelVariants = computed(() => modelInfo.value?.variants ?? [])
 const contextLimit = computed(() => modelInfo.value?.contextLimit ?? null)
 // 批子会话（多模型分配,2026-10-27）：显示该子任务实际执行的模型快照——
 // 否则状态条永远是聊天输入框选的模型,页面上无法核对多模型派发结果
@@ -166,13 +173,31 @@ const childModel = computed(() =>
   batches.activeSessions.find((s) => s.id === activeId.value)?.model || '')
 const modelLabel = computed(() => {
   const shown = childModel.value || effectiveModel.value
-  return models.value.find((m) => m.id === shown)?.label
+  const label = models.value.find((m) => m.id === shown)?.label
     || (shown ? shown.split('/').pop() || shown : '默认')
+  const variant = childModel.value ? '' : composerVariant.value
+  return variant ? `${label} · ${variant}` : label
 })
 
 
 const input = ref('')
 const cursorPos = ref(0)
+// 会话级输入草稿（切换会话/刷新不丢）。切换时同步保存旧会话、恢复新会话；
+// 输入过程中 300ms 防抖落盘（关闭页面前最后一次编辑也不丢）。
+const DRAFT_KEY = (sid: string) => `check-manage:ai-chat:draft:${sid}`
+function readDraft(sid: string): string {
+  try { return localStorage.getItem(DRAFT_KEY(sid)) || '' } catch { return '' }
+}
+function writeDraft(sid: string, text: string) {
+  try {
+    if (text.trim()) localStorage.setItem(DRAFT_KEY(sid), text)
+    else localStorage.removeItem(DRAFT_KEY(sid))
+  } catch { /* private mode etc. */ }
+}
+let _draftTimer: ReturnType<typeof setTimeout> | null = null
+// 输入框当前所属会话。用它而不是 activeId.value 落盘：切换会话时输入 watch
+// 与 activeId watch 的 flush 顺序不应成为草稿串会话的隐患。
+let _inputSessionId: string | null = null
 const composerInputEl = ref<InstanceType<typeof ElInput> | null>(null)
 function syncCursor(e: Event) {
   const el = e.target as HTMLTextAreaElement
@@ -204,6 +229,15 @@ const {
 
 const sessions = computed(() => store.sessions)
 const activeId = computed(() => store.activeSessionId)
+
+// 模型切换（或模型列表后到）时，若已存档位不属于新模型则清掉——避免把
+// 上一个模型的档位发给不支持它的模型。必须放在 activeId 定义之后：watch
+// 创建时会立即求值 source，composerModel 又依赖 activeId，提前定义会踩 TDZ。
+watch([composerModel, modelInfo], () => {
+  if (!modelInfo.value) return
+  const v = composerVariant.value
+  if (v && !modelVariants.value.includes(v)) composerVariant.value = ''
+})
 
 // ---- 加载更早消息（大数据量优化 §1.1）：服务端分页窗口 + before 游标向前翻页 ----
 const olderLoading = ref(false)
@@ -658,6 +692,66 @@ const analysisTargetSid = computed(() => {
   return m ? m[1] : null
 })
 const streaming = computed(() => store.isStreaming)
+// 分叉血缘（fork design §2.1）：侧栏列表已带 parentSessionId/parentTitle。
+const forkLineage = computed(() => {
+  if (!activeId.value) return null
+  const meta = store.sessions.find((s) => s.id === activeId.value)
+  if (!meta?.parentSessionId) return null
+  return { parentSessionId: meta.parentSessionId, parentTitle: meta.parentTitle }
+})
+// 分叉作业进度（复制工作区可能数秒~分钟，composer 上方给阶段提示）。
+const forkJob = computed(() => {
+  const sid = activeId.value
+  return sid ? store.forkJobs[sid] ?? null : null
+})
+const forkPhaseText = computed(() => {
+  const phase = forkJob.value?.phase
+  if (phase === 'copying') return '正在复制工作区…'
+  if (phase === 'forking') return '正在创建 OpenCode 分叉会话…'
+  if (phase === 'finalizing') return '正在复制对话记录…'
+  return '正在准备分叉…'
+})
+async function openForkParent(parentSid: string) {
+  try {
+    await store.openSession(parentSid)
+  } catch {
+    ElMessage.error('打开源会话失败（可能已被删除）')
+  }
+}
+/** 从某条消息分叉：assistant 保留到该回答结束；user 只保留该提问之前。 */
+async function forkFromMessage(m: { id: string; role: string }) {
+  const sid = activeId.value
+  if (!sid || streaming.value) return
+  if (store.forkJobs[sid]) {
+    ElMessage.info('该会话已有分叉任务进行中')
+    return
+  }
+  const scope = m.role === 'assistant'
+    ? '保留到此条回答结束（含）'
+    : '保留到此条提问之前（不含这条提问）'
+  const isFirstUser = m.role === 'user'
+    && store.activeMessages[0]?.id === m.id
+  if (isFirstUser) {
+    ElMessage.info('该消息之前没有对话，无需分叉')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `将在新会话中${scope}，并复制一份当前工作区文件（源会话不受影响）。`,
+      '从这里分叉',
+      { type: 'info', confirmButtonText: '创建分叉', cancelButtonText: '取消' },
+    )
+  } catch { return }
+  try {
+    const res = await store.forkSession(sid, m.id)
+    ElMessage.success(res.mode === 'replay'
+      ? '已创建分叉会话（上下文为近似重放，不含工具细节）'
+      : '已创建分叉会话')
+  } catch (e: any) {
+    // 拦截器已 toast 服务端 message；这里只兜底非 HTTP 错误
+    if (!e?.response && e?.message) ElMessage.error(e.message)
+  }
+}
 // P0 §8.2：发送失败错误卡（保留原始输入，一键重试）。
 const turnFailure = computed(() => store.activeTurnFailure)
 const attachments = computed(() => store.activeAttachments)
@@ -1088,10 +1182,26 @@ const streamDeltaKey = computed(() => {
 watch(streamDeltaKey, () => onChatStreamDelta())
 watch(reasoning, () => onChatStreamDelta())
 // 切换会话：恢复贴底并滚到最新（消息异步加载后由长度 watch 再次跟随）
-watch(activeId, () => {
+watch(activeId, (newId, oldId) => {
   void pinToBottom()
-  // 切换会话时清空输入框——输入草稿不跨会话共享
-  input.value = ''
+  // 草稿按会话隔离：离开旧会话前同步落盘，进入新会话恢复它自己的草稿。
+  // welcome 屏（无会话）里已输入的文字带到刚创建的会话，不静默丢失。
+  const carry = oldId ? '' : input.value
+  if (oldId) writeDraft(oldId, input.value)
+  if (_draftTimer) { clearTimeout(_draftTimer); _draftTimer = null }
+  input.value = carry || (newId ? readDraft(newId) : '')
+  cursorPos.value = input.value.length
+  _inputSessionId = newId || null
+})
+// 输入防抖落盘（watch 必须在 activeId 定义之后：回调读取会话归属）。
+watch(input, (v) => {
+  const sid = _inputSessionId
+  if (!sid) return
+  if (_draftTimer) clearTimeout(_draftTimer)
+  _draftTimer = setTimeout(() => {
+    _draftTimer = null
+    writeDraft(sid, v)
+  }, 300)
 })
 
 // Live view for a running batch child: SSE drives token-level live rendering
@@ -1159,6 +1269,9 @@ onMounted(async () => {
   runningPollTimer = setInterval(() => { store.refreshRunningSessions() }, 5000)
 })
 onUnmounted(() => {
+  // 离开页面前把当前输入落盘（防抖计时器可能还没触发）。
+  if (_inputSessionId) writeDraft(_inputSessionId, input.value)
+  if (_draftTimer) clearTimeout(_draftTimer)
   batches.stopListPolling()
   stopRunningPoll()
   if (_sessionSearchTimer) clearTimeout(_sessionSearchTimer)
@@ -1170,6 +1283,7 @@ async function newSession() {
 async function selectSession(id: string) {
   if (id !== activeId.value) await store.openSession(id)
   store.hydrateSessionModel(id)
+  store.hydrateSessionVariant(id)
   store.hydrateSessionAgent(id)
 }
 // Batch children are worker-driven, but since OpenCode ≥1.15 streams token
@@ -1191,6 +1305,7 @@ async function restoreFromQuery() {
     if (querySessionId && sessions.value.some((s: any) => s.id === querySessionId)) {
       await store.openSession(querySessionId)
       store.hydrateSessionModel(querySessionId)
+      store.hydrateSessionVariant(querySessionId)
       store.hydrateSessionAgent(querySessionId)
       return
     }
@@ -1207,11 +1322,13 @@ async function restoreFromQuery() {
       try {
         await store.openSession(querySessionId)
         store.hydrateSessionModel(querySessionId)
+        store.hydrateSessionVariant(querySessionId)
         store.hydrateSessionAgent(querySessionId)
       } catch {
         if (sessions.value.length) {
           await store.openSession(sessions.value[0].id)
           store.hydrateSessionModel(sessions.value[0].id)
+          store.hydrateSessionVariant(sessions.value[0].id)
           store.hydrateSessionAgent(sessions.value[0].id)
         }
       }
@@ -1250,6 +1367,7 @@ async function deleteSessionItem(id: string) {
       type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消',
     })
     await store.deleteSession(id)
+    writeDraft(id, '')  // 会话已删除，草稿一并清理
     ElMessage.success('已删除')
   } catch (e: unknown) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error('删除会话失败')
@@ -1261,6 +1379,8 @@ async function clearSessionItem(id: string) {
       type: 'warning', confirmButtonText: '清空', cancelButtonText: '取消',
     })
     await store.clearSession(id)
+    writeDraft(id, '')  // 上下文整体重置，草稿不再有意义
+    if (activeId.value === id) input.value = ''
     ElMessage.success('已清空')
   } catch (e: unknown) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error('清空会话失败')
@@ -1271,55 +1391,42 @@ function pickFiles() { fileInputEl.value?.click() }
 async function onFilesPicked(e: Event) {
   const files = (e.target as HTMLInputElement).files
   if (!files) return
-  if (!activeId.value) await newSession()
-  for (const f of Array.from(files)) {
-    try { await store.uploadAttachment(f) } catch { ElMessage.error(`上传失败：${f.name}`) }
-  }
+  await uploadPickedFiles(Array.from(files))
   ;(e.target as HTMLInputElement).value = ''
 }
 
-// 图片输入三入口（粘贴/拖拽/选择器）中的粘贴与拖拽：与 onFilesPicked 共用
-// store.uploadAttachment 同一上传通路，不新造第二条。仅图片类型会被上传。
+// 附件三入口（粘贴/拖拽/选择器）共用同一上传通路：任意文件都上传为附件。
+// png/jpg/jpeg/webp/gif 由后端识别为图片内联给模型；其余文件按文本内容或
+// 工作区路径交给 agent。bmp/HEIC 等图片后端不内联，仍作为普通文件上传，
+// 但明确提示模型看不到图，避免用户误以为已识别。
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i
+const UNSUPPORTED_IMAGE_EXT_RE = /\.(bmp|heic|heif|tiff?|avif|ico)$/i
 
 function isImagePath(p: string) { return IMAGE_EXT_RE.test(p) }
 
-async function uploadImageFiles(files: (File | null)[]) {
-  // 只按扩展名分流（与后端 IMAGE_MIMES 同一契约：png/jpe?g/webp/gif），
-  // 不看 f.type——否则 photo.jpeg 显示图片芯片却落成普通 file part。
-  const usable: File[] = []
-  let rejected = 0
-  for (const f of files) {
-    if (!f) continue
-    if (isImagePath(f.name)) usable.push(f)
-    else rejected++
-  }
-  // 非契约图片类型（如 bmp/HEIC）：显式提示，不再静默丢弃。全部非契约 →
-  // 只提示、不建会话不上传；混合 → 上传契约项 + 同一提示（去重：一次调用
-  // 只提示一条）。
-  if (rejected > 0) {
-    ElMessage.warning('不支持的图片格式（支持 png/jpg/jpeg/webp/gif）')
-    if (usable.length === 0) return
-  }
+async function uploadPickedFiles(files: (File | null)[]) {
+  const usable = files.filter((f): f is File => !!f)
+  if (!usable.length) return
   // composer 在 welcome 屏也渲染：粘贴/拖拽可能先于任何会话发生，与选择器
-  // 路径（onFilesPicked）对齐——先兜底建会话，否则 uploadAttachment 抛
-  // 'no active session' 且无任何提示。
+  // 路径对齐——先兜底建会话，否则 uploadAttachment 抛 'no active session'。
   if (!activeId.value) await newSession()
   for (const f of usable) {
     try {
       await store.uploadAttachment(f)   // 内部自取 activeSessionId，落 attachments + loadFiles
-    } catch { ElMessage.error('图片上传失败') }
+    } catch { ElMessage.error(`上传失败：${f.name}`) }
+  }
+  if (usable.some((f) => UNSUPPORTED_IMAGE_EXT_RE.test(f.name))) {
+    ElMessage.warning('这些图片格式不支持内联识别，已作为普通文件上传')
   }
 }
 
 function onPaste(e: ClipboardEvent) {
   const files = Array.from(e.clipboardData?.items || [])
     .filter(i => i.kind === 'file').map(i => i.getAsFile())
-  // 有文件项就拦（契约图走上传；全非契约图 preventDefault + 同一 warning，
-  // 否则浏览器可能自行处理/跳转）；纯文本粘贴无文件项，不受影响。
+  // 有文件项就拦（任意文件都走上传；纯文本粘贴无文件项，不受影响）。
   if (!files.some(f => !!f)) return
   e.preventDefault()
-  void uploadImageFiles(files)
+  void uploadPickedFiles(files)
 }
 
 function onDrop(e: DragEvent) {
@@ -1328,11 +1435,11 @@ function onDrop(e: DragEvent) {
   // 会把「拖选中文本进输入框」的默认插入一并取消（评审确认回归）。
   if (!e.dataTransfer?.types?.includes('Files')) return
   // 文件拖放无条件先拦：否则浏览器把拖入的文件当导航，整个页面被文件覆盖
-  // （终审 Minor #4）。非图片文件交给 uploadImageFiles 走同一 warning。
+  // （终审 Minor #4）。任意文件都走同一上传通路（图片内联，其余按文件）。
   e.preventDefault()
   const files = Array.from(e.dataTransfer?.files || [])
   if (files.length === 0) return
-  void uploadImageFiles(files)
+  void uploadPickedFiles(files)
 }
 
 const skillInput = ref<HTMLInputElement | null>(null)
@@ -1486,6 +1593,33 @@ async function editMessage(m: AiMessage) {
     return
   }
   input.value = text
+}
+
+/** 排队消息里的文件 part（编辑回填时把附件一起放回待发送区）。 */
+function queuedMessageFiles(m: AiMessage): { name: string; path: string }[] {
+  return m.content
+    .filter((p): p is Extract<AiContentPart, { type: 'file' }> => p.type === 'file')
+    .map(p => ({ name: p.name, path: p.path }))
+}
+
+/** 撤回一条尚未发出的排队插话（纯删除，不回到输入框）。 */
+function cancelQueuedMessage(m: AiMessage) {
+  const sid = activeId.value
+  if (!sid) return
+  if (store.cancelQueuedMessage(sid, m.id)) ElMessage.success('已撤回排队消息')
+}
+
+/** 编辑排队插话：撤回 + 文本/附件回填输入框，用户可改完再发。 */
+function editQueuedMessage(m: AiMessage) {
+  const sid = activeId.value
+  if (!sid) return
+  const item = store.cancelQueuedMessage(sid, m.id)
+  if (!item) return
+  const files = queuedMessageFiles(m)
+  if (files.length) store.restoreAttachments(sid, files)
+  input.value = item.content
+  cursorPos.value = input.value.length
+  void nextTick(() => composerInputEl.value?.focus())
 }
 
 async function retryMessage(m: AiMessage) {
@@ -1909,6 +2043,12 @@ function onKey(e: Event) {
         <ElLink type="primary" @click="copyText(analysisTargetSid).then(() => ElMessage.success('已复制原会话 ID'))">复制</ElLink>
         <ElLink type="primary" href="/admin/ai-sessions" target="_blank">在会话管理中查看</ElLink>
       </div>
+      <!-- 分叉血缘（fork design §2.7）：从哪条会话分叉而来，可一键跳回 -->
+      <div v-if="forkLineage" class="ai-chat__analysis-banner" data-test="fork-lineage">
+        <ElIcon><Share /></ElIcon>
+        分叉自：{{ forkLineage.parentTitle || forkLineage.parentSessionId }}
+        <ElLink type="primary" @click="openForkParent(forkLineage.parentSessionId)">打开源会话</ElLink>
+      </div>
       <div v-if="activeId && store.activeStreamStatus === 'reconnecting'" class="ai-chat__reconnect">
         <ElIcon class="spin"><Loading /></ElIcon> 与服务端连接断开，正在重连…
       </div>
@@ -1959,6 +2099,9 @@ function onKey(e: Event) {
                 :on-mention-preview="onMentionPreview" :on-copy="copyMessage"
                 :on-edit="editMessage" :on-retry-user="retryMessage"
                 :on-retry-assistant="retryAssistantMessage" :on-feedback="onFeedback"
+                :on-fork="forkFromMessage"
+                :on-cancel-queued="cancelQueuedMessage"
+                :on-edit-queued="editQueuedMessage"
               />
             </div>
 
@@ -2212,6 +2355,12 @@ function onKey(e: Event) {
         <CommandPalette :items="activePalette" :active-index="activeIndex" :prefix="mentionToken ? '@' : '/'" @select="acceptItem" />
         <div class="composer-inner">
           <div class="composer-card" @dragover.prevent @drop="onDrop">
+            <!-- 分叉作业进行中（异步复制工作区/建 OC 会话）：阶段提示 -->
+            <div v-if="forkJob" class="composer-revert" data-test="fork-banner">
+              <span class="composer-revert__text">
+                <ElIcon class="spin"><Loading /></ElIcon> {{ forkPhaseText }}（完成后自动打开新会话）
+              </span>
+            </div>
             <div v-if="revertBanner && !bannerDismissed" class="composer-revert"
                  data-test="revert-banner">
               <span class="composer-revert__text">已撤销 {{ revertBanner.messageCount }}
@@ -2336,6 +2485,22 @@ function onKey(e: Event) {
                   <ElOption
                     v-for="m in models" :key="m.id"
                     :value="m.id" :label="m.label"
+                  />
+                </ElSelect>
+                <ElSelect
+                  v-if="activeId && modelVariants.length"
+                  v-model="composerVariant"
+                  class="composer-variant"
+                  data-test="composer-variant"
+                  size="small"
+                  placeholder="默认档位"
+                  title="推理档位（reasoning effort）"
+                  aria-label="推理档位"
+                >
+                  <ElOption value="" label="默认档位" />
+                  <ElOption
+                    v-for="v in modelVariants" :key="v"
+                    :value="v" :label="v"
                   />
                 </ElSelect>
                 <ElButton
@@ -3032,6 +3197,19 @@ function onKey(e: Event) {
 .composer-agent { width: 120px; }
 .composer-model {
   width: 170px;
+  :deep(.el-input__wrapper) {
+    box-shadow: none;
+    padding-left: 4px;
+    padding-right: 4px;
+  }
+  :deep(.el-input__inner) {
+    font-size: 12px;
+    color: var(--el-text-color-secondary);
+    text-align: right;
+  }
+}
+.composer-variant {
+  width: 96px;
   :deep(.el-input__wrapper) {
     box-shadow: none;
     padding-left: 4px;

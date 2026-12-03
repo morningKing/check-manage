@@ -554,6 +554,35 @@ CREATE INDEX IF NOT EXISTS idx_chat_session_files_sess ON ai_chat_session_files(
 -- 松引用即可（值始终是 data_files.id 或 NULL）。
 ALTER TABLE ai_chat_session_files ADD COLUMN IF NOT EXISTS data_file_id VARCHAR(100);
 
+-- ==================== 会话分叉（作业 + 血缘，2026-12-01 fork design §2.1）====
+-- 一张表两个职责：running 作业状态（异步复制工作区 / OC fork 的进度）与
+-- done 后的会话血缘。部分唯一索引 uq_forks_running 防同源并发分叉。
+CREATE TABLE IF NOT EXISTS ai_chat_session_forks (
+    id                     VARCHAR(100) PRIMARY KEY,
+    source_session_id      VARCHAR(100) NOT NULL
+                           REFERENCES ai_chat_sessions(id) ON DELETE CASCADE,
+    user_id                VARCHAR(100) NOT NULL,
+    forked_from_message_id VARCHAR(100),
+    fork_seq               BIGINT,
+    mode                   VARCHAR(20),
+    copy_workspace         BOOLEAN NOT NULL DEFAULT TRUE,
+    status                 VARCHAR(20) NOT NULL DEFAULT 'running'
+                           CHECK (status IN ('running','done','failed')),
+    phase                  VARCHAR(20),
+    new_session_id         VARCHAR(100),
+    error_code             VARCHAR(50),
+    error_message          TEXT,
+    created_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    completed_at           TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_forks_source
+  ON ai_chat_session_forks(source_session_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_forks_new_session
+  ON ai_chat_session_forks(new_session_id) WHERE new_session_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_forks_running
+  ON ai_chat_session_forks(source_session_id) WHERE status = 'running';
+
 -- ==================== 智能客服：实例表 + 会话增列 ====================
 CREATE TABLE IF NOT EXISTS kefu_instances (
   id               VARCHAR(100) PRIMARY KEY,

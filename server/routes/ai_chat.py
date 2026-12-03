@@ -69,6 +69,7 @@ from utils.mcp_servers import enabled_mcp_config, internal_mcp_enabled, \
 from utils import agent_ledger
 from utils import ai_revert
 from utils import session_event_bus
+from utils import session_fork
 from utils.chat_persist import (
     ensure_listener, stop_listener, new_state, apply_event, persist_turn, event_session_id,
     has_listener, live_listener_sids,
@@ -265,6 +266,27 @@ def create_session():
     }), 201
 
 
+def _model_variants(mdef: dict) -> list:
+    """Normalize OpenCode model variants to a sorted string list.
+
+    V1 `/provider` exposes `variants` as {name: settings}; V2 exposes a list
+    of variant objects (or plain strings). The composer only needs the names.
+    """
+    raw = (mdef or {}).get('variants') or {}
+    names = []
+    if isinstance(raw, dict):
+        names = list(raw.keys())
+    elif isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                name = item.get('id') or item.get('name')
+            else:
+                name = item
+            if name:
+                names.append(name)
+    return sorted({str(n) for n in names if str(n).strip()})
+
+
 @ai_chat_bp.route('/models', methods=['GET'])
 @login_required
 def list_models():
@@ -273,7 +295,8 @@ def list_models():
     Flattens OpenCode's /provider response into:
       { "models": [{ "id": "<providerID>/<modelID>", "label": "<provider> / <model>",
                      "providerID": "...", "modelID": "...", "connected": bool,
-                     "contextLimit": int|null }],
+                     "contextLimit": int|null,
+                     "variants": ["low", "high", ...] }],
         "default": "<configured_default>" or empty string,
         "openCodeDefaults": { providerID: modelID } }
     Only connected providers are surfaced. `default` is the server-side
@@ -311,6 +334,8 @@ def list_models():
                 # context window size, for the chat's 上下文水位线 (F1);
                 # None when the provider doesn't declare a limit.
                 'contextLimit': (mdef.get('limit') or {}).get('context'),
+                # 推理档位（reasoning effort）变体，见 _model_variants。
+                'variants': _model_variants(mdef),
             })
     # stable ordering for the UI: provider name then model name
     models.sort(key=lambda m: (m['label'].lower(), m['id']))
@@ -625,13 +650,19 @@ def list_sessions():
         cur = conn.cursor()
         _maybe_bucket_legacy_sessions(cur, user['userId'])
         cur.execute(
-            "SELECT id, title, last_active_at, batch_id, batch_input_file, "
-            "       status, group_id, pinned_at, permission_mode "
-            "FROM ai_chat_sessions "
-            "WHERE user_id = %s "
-            "  AND status IN ('active', 'closed') "
-            "  AND COALESCE(kind, 'chat') <> 'trace_analysis' "
-            "ORDER BY pinned_at DESC NULLS LAST, last_active_at DESC NULLS LAST, id DESC",
+            "SELECT s.id, s.title, s.last_active_at, s.batch_id, "
+            "       s.batch_input_file, s.status, s.group_id, s.pinned_at, "
+            "       s.permission_mode, f.source_session_id, p.title, "
+            "       f.forked_from_message_id "
+            "FROM ai_chat_sessions s "
+            "LEFT JOIN ai_chat_session_forks f "
+            "  ON f.new_session_id = s.id AND f.status = 'done' "
+            "LEFT JOIN ai_chat_sessions p ON p.id = f.source_session_id "
+            "WHERE s.user_id = %s "
+            "  AND s.status IN ('active', 'closed') "
+            "  AND COALESCE(s.kind, 'chat') <> 'trace_analysis' "
+            "ORDER BY s.pinned_at DESC NULLS LAST, "
+            "         s.last_active_at DESC NULLS LAST, s.id DESC",
             (user['userId'],),
         )
         rows = cur.fetchall()
@@ -672,7 +703,12 @@ def list_sessions():
              # 会话级权限模式（bypass spec §2.4）：前端 store 据此恢复开关钮
              # 状态与 bypass 自动放行 chip 流；列 DEFAULT 'ask' 不应为 NULL，
              # 兜底 'ask' 防 NULL 穿透到前端类型。
-             'permissionMode': r[8] or 'ask'}
+             'permissionMode': r[8] or 'ask',
+             # 分叉血缘（fork design §2.1）：仅 done 作业可 JOIN 出父会话；
+             # 源会话被删则 parentSessionId/parentTitle 自然为空。
+             'parentSessionId': r[9],
+             'parentTitle': r[10],
+             'forkedFromMessageId': r[11]}
             for r in rows
         ],
         'groups': groups,
@@ -1105,6 +1141,16 @@ def send_message(sid):
     if not content and not attachments:
         return jsonify({'error': 'content required', 'code': 'CONTENT_REQUIRED'}), 400
 
+    # 推理档位（模型变体）：OC 1.19.3 的 prompt_async 支持顶层 `variant`
+    # （取值来自 /provider 的 model.variants，如 low/high/max）。只接受保守
+    # 字符集，避免把任意串透传给运行时；空串=使用模型默认档位。
+    requested_variant = str(body.get('variant') or '').strip()
+    if requested_variant and (
+            len(requested_variant) > 64
+            or not re.fullmatch(r'[A-Za-z0-9._:-]+', requested_variant)):
+        return jsonify({'error': 'invalid model variant',
+                        'code': 'VARIANT_INVALID'}), 400
+
     workspace_path = sess[4]
     # Stored message keeps the user's text + file chips; the agent gets an
     # augmented prompt with the uploaded files' text content inlined (reliable
@@ -1218,15 +1264,18 @@ def send_message(sid):
     requested_model = (body.get('model') or '').strip()
     effective_model = requested_model or get_default_chat_model()
     requested_agent = (body.get('agent') or '').strip()
+    # requested_variant 已在入口校验；空串=模型默认档位（不覆盖）。
     agent_mentions = body.get('agentMentions')
     if not isinstance(agent_mentions, list):
         agent_mentions = []
     import requests as _requests
     client = _oc_client(sid)
     oc_sid = sess[2]
-    logger.info('send_message session=%s oc=%s user=%s model=%s agent=%s attachments=%d',
+    logger.info('send_message session=%s oc=%s user=%s model=%s variant=%s '
+                'agent=%s attachments=%d',
                 sid, oc_sid, user['userId'], effective_model or 'default',
-                requested_agent or 'default', len(attachments))
+                requested_variant or 'default', requested_agent or 'default',
+                len(attachments))
 
     # Execution audit (execution-audit Spec §9.1): record the attempt at the
     # dispatch boundary — requested vs effective agent/model, prompt hashes,
@@ -1256,6 +1305,7 @@ def send_message(sid):
             ],
             'mentioned_agents': _mentions,
             'export_fallback': bool(is_export_intent(content)),
+            'model_variant': requested_variant or None,
         },
         workspace_path=sess[4],
     )
@@ -1279,6 +1329,7 @@ def send_message(sid):
             oc_sid, prompt.strip(), model=effective_model, directory=sess[4],
             agent=requested_agent, agent_parts=agent_mentions,
             image_parts=_build_image_parts(workspace_path, image_atts) if image_atts else None,
+            variant=requested_variant,
         )
         if audit_attempt_id:
             execution_audit.record_event(
@@ -1296,6 +1347,7 @@ def send_message(sid):
                 client, sid, sess[4], msg_id, prompt.strip(),
                 effective_model, requested_agent, agent_mentions,
                 image_parts=_build_image_parts(workspace_path, image_atts) if image_atts else None,
+                variant=requested_variant,
             )
         except _requests.RequestException as e2:
             # P0 spec §8.1: a dispatch failure must converge the turn to a
@@ -1331,6 +1383,7 @@ def send_message(sid):
     return jsonify({
         'messageId': msg_id,
         'model': effective_model or None,
+        'variant': requested_variant or None,
         'agent': requested_agent or None,
     }), 202
 
@@ -1397,7 +1450,8 @@ def _build_image_parts(workspace_path, images):
 
 
 def _recover_session_and_resend(client, sid, workspace_path, current_msg_id,
-                                prompt, model, agent, agent_parts, image_parts=None):
+                                prompt, model, agent, agent_parts, image_parts=None,
+                                variant=''):
     """OpenCode session 失效时：新建 session + 注入历史 + 更新绑定 + 重发。返回新的 opencode_session_id。"""
     new_oc = client.create_session(directory=workspace_path, title='恢复会话')
     history = render_history_block(sid, exclude_msg_id=current_msg_id)
@@ -1406,7 +1460,7 @@ def _recover_session_and_resend(client, sid, workspace_path, current_msg_id,
         cur.execute("UPDATE ai_chat_sessions SET opencode_session_id=%s WHERE id=%s", (new_oc, sid))
     client.send_prompt_async(new_oc, (history + prompt).strip(), model=model,
                              directory=workspace_path, agent=agent, agent_parts=agent_parts,
-                             image_parts=image_parts)
+                             image_parts=image_parts, variant=variant)
     return new_oc
 
 
@@ -1535,6 +1589,68 @@ def redo_session_route(sid):
     log_operation('update', 'ai_chat_session', sid, sid,
                   f"重做（恢复 {result['deleted']} 条）")
     return jsonify(result)
+
+
+# ---------------- 会话分叉（2026-12-01 fork design §2.3）----------------
+def _fork_error_response(e: 'session_fork.ForkError'):
+    payload = {'code': e.code, 'message': e.message,
+               'retryable': e.retryable, 'operation': e.operation}
+    payload.update(e.extra or {})
+    return jsonify({'error': payload}), e.status
+
+
+@ai_chat_bp.route('/sessions/<sid>/fork', methods=['POST'])
+@write_required
+def fork_session_route(sid):
+    """从某条消息分叉出新会话（异步作业：复制工作区 + OC fork）。"""
+    user = flask_g.current_user
+    sess = _load_session_for_user(sid, user['userId'])
+    if not sess:
+        return jsonify({'error': 'session not found', 'code': 'SESSION_NOT_FOUND'}), 404
+    if sess[3] in ('deleted', 'archived', 'revoked'):
+        return jsonify({'error': {
+            'code': 'INVALID_STATUS', 'message': '该状态会话不可分叉',
+            'retryable': False, 'operation': 'fork',
+        }}), 409
+    if _execution_controlled(sess):
+        return jsonify({'error': {
+            'code': 'BATCH_SESSION_CONTROLLED',
+            'message': '批任务子会话正在由后台执行器控制，暂不能分叉',
+            'retryable': False, 'operation': 'fork',
+        }}), 409
+    body = request.get_json(silent=True) or {}
+    msg_id = (body.get('messageId') or '').strip()
+    if not msg_id:
+        return jsonify({'error': 'messageId required',
+                        'code': 'MESSAGE_REQUIRED'}), 400
+    if has_listener(sid):
+        return jsonify({'error': {
+            'code': 'SESSION_BUSY',
+            'message': '回合进行中，请先停止当前回复再分叉',
+            'retryable': True, 'operation': 'fork',
+        }}), 409
+    try:
+        job = session_fork.start_fork(sid, msg_id, user['userId'])
+    except session_fork.ForkError as e:
+        return _fork_error_response(e)
+    log_operation('create', 'ai_chat_session', sid, sid,
+                  f'发起分叉（消息 {msg_id}，作业 {job["jobId"]}）')
+    return jsonify(job), 202
+
+
+@ai_chat_bp.route('/sessions/<sid>/fork-jobs/<job_id>', methods=['GET'])
+@login_required
+def fork_job_status(sid, job_id):
+    """分叉作业轮询：running/done/failed + 新会话 id（完成时）。"""
+    user = flask_g.current_user
+    sess = _load_session_for_user(sid, user['userId'])
+    if not sess:
+        return jsonify({'error': 'session not found', 'code': 'SESSION_NOT_FOUND'}), 404
+    view = session_fork.get_job_view(sid, job_id)
+    if view is None:
+        return jsonify({'error': 'fork job not found',
+                        'code': 'FORK_JOB_NOT_FOUND'}), 404
+    return jsonify(view)
 
 
 @ai_chat_bp.route('/sessions/<sid>/messages/<mid>/feedback', methods=['POST'])

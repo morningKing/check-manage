@@ -17,7 +17,7 @@
  */
 import { computed } from 'vue'
 import { ElIcon, ElImage } from 'element-plus'
-import { Clock, CopyDocument, EditPen, RefreshRight, WarningFilled } from '@element-plus/icons-vue'
+import { Clock, Close, CopyDocument, EditPen, RefreshRight, Share, WarningFilled } from '@element-plus/icons-vue'
 import { Bubble, Thinking } from 'vue-element-plus-x'
 import MarkdownView from './MarkdownView.vue'
 import ToolCallBubble from './ToolCallBubble.vue'
@@ -60,6 +60,12 @@ const props = defineProps<{
   onRetryUser: (m: AiMessage) => void
   onRetryAssistant: (m: AiMessage) => void
   onFeedback: (m: AiMessage, next: 1 | -1) => void
+  /** 从这里分叉出新会话（fork design §2.7） */
+  onFork: (m: AiMessage) => void
+  /** 撤回一条尚未发出的排队插话 */
+  onCancelQueued?: (m: AiMessage) => void
+  /** 编辑排队插话：撤回并把内容/附件回填输入区 */
+  onEditQueued?: (m: AiMessage) => void
 }>()
 
 const fileUrl = (path: string) => downloadFileUrl(props.sessionId, path)
@@ -215,11 +221,27 @@ const prepared = computed<PreparedPart[]>(() =>
       class="msg__action-btn" type="button" title="复制" aria-label="复制"
       @click="onCopy(message)"
     ><ElIcon><CopyDocument /></ElIcon></button>
+    <button
+      class="msg__action-btn" type="button" data-test="fork-msg"
+      title="从这里分叉（新会话继续，源会话不受影响）" aria-label="从这里分叉"
+      :disabled="streaming" @click="onFork(message)"
+    ><ElIcon><Share /></ElIcon></button>
     <template v-if="message.role === 'user'">
       <button
-        class="msg__action-btn" type="button" title="编辑并重发" aria-label="编辑并重发"
-        :disabled="streaming" @click="onEdit(message)"
+        class="msg__action-btn" type="button"
+        :title="message.queued ? '编辑排队消息' : '编辑并重发'"
+        :aria-label="message.queued ? '编辑排队消息' : '编辑并重发'"
+        :disabled="streaming && !message.queued"
+        data-test="edit-msg"
+        @click="message.queued ? onEditQueued?.(message) : onEdit(message)"
       ><ElIcon><EditPen /></ElIcon></button>
+      <button
+        v-if="message.queued && onCancelQueued"
+        class="msg__action-btn" type="button"
+        title="撤回排队消息" aria-label="撤回排队消息"
+        data-test="cancel-queued"
+        @click="onCancelQueued(message)"
+      ><ElIcon><Close /></ElIcon></button>
       <button
         class="msg__action-btn" type="button" title="重新生成" aria-label="重新生成"
         :disabled="streaming" @click="onRetryUser(message)"

@@ -232,7 +232,7 @@ class OpenCodeClientV2:
     def send_prompt_async(self, opencode_session_id: str, content: str,
                           model: str = "", directory: str = "",
                           agent: str = "", agent_parts=None,
-                          image_parts=None) -> None:
+                          image_parts=None, variant: str = "") -> None:
         """POST /api/session/:id/prompt（真机实测：响应 {data: inbox user}）。
 
         V1 parts 数组 → V2 PromptInput 字段：
@@ -241,7 +241,12 @@ class OpenCodeClientV2:
           data: URI 是否被 V2 接受）；
         - agent_parts {name, source{value,start,end}} → ``agents:[{name,
           mention:{start,end,text}}]``。
-        model "<p>/<m>" → {providerID, id}（真机实测接受）。"""
+        model "<p>/<m>" → {providerID, id}（真机实测接受）。
+
+        `variant`：V2 的 prompt payload 没有 variant 字段（OpenAPI PromptInput
+        只有 text/files/agents），档位属于会话级模型选择。带 variant 时先
+        POST /api/session/:id/model（ModelRef.variant，真机实测 204）切会话
+        模型档位，再发 prompt。无 model 时无法定位模型，忽略并告警。"""
         body = {'text': content}
         files = []
         for img in (image_parts or []):
@@ -263,17 +268,31 @@ class OpenCodeClientV2:
             body['files'] = files
         if agents:
             body['agents'] = agents
+        provider_id = model_id = ''
         if model and "/" in model:
             provider_id, model_id = model.split("/", 1)
             body['model'] = {'providerID': provider_id, 'id': model_id}
+        elif variant:
+            logger.warning('oc2 send_prompt ignores variant=%s without model '
+                           '(session=%s)', variant, opencode_session_id)
         if agent:
             body['agent'] = agent
         t0 = time.monotonic()
-        logger.info('oc2 send_prompt -> session=%s model=%s agent=%s '
+        logger.info('oc2 send_prompt -> session=%s model=%s variant=%s agent=%s '
                     'files=%d agents=%d len=%d',
                     opencode_session_id, model or 'default',
-                    agent or 'default', len(files), len(agents), len(content))
+                    variant or 'default', agent or 'default',
+                    len(files), len(agents), len(content))
         try:
+            if variant and provider_id and model_id:
+                # V2 的档位是会话级模型属性：prompt payload 没有 variant。
+                # 先切换（持久到会话），后续 turn 也会沿用该档位。
+                switch = requests.post(
+                    self._url(f"/api/session/{opencode_session_id}/model"),
+                    json={'model': {'providerID': provider_id,
+                                    'id': model_id, 'variant': variant}},
+                    timeout=self.timeout, headers=self._headers())
+                switch.raise_for_status()
             resp = requests.post(
                 self._url(f"/api/session/{opencode_session_id}/prompt"),
                 json=body, timeout=self.timeout, headers=self._headers())
@@ -587,6 +606,15 @@ class OpenCodeClientV2:
     def unrevert_session(self, opencode_session_id: str,
                          directory: str = "") -> None:
         self.revert_clear(opencode_session_id, directory=directory)
+
+    # ---- 会话分叉（2026-12-01 fork design §2.6）：V2 面暂无对应端点 ----
+    def fork_session(self, opencode_session_id: str, message_id: str | None = None,
+                     directory: str = "") -> dict:
+        """V2 无 fork 端点（OpenAPI /doc 实测）：会话分叉走 replay 降级。"""
+        raise NotImplementedError('session fork not supported by OpenCode v2')
+
+    def move_session(self, opencode_session_id: str, directory: str) -> None:
+        raise NotImplementedError('session move not supported by OpenCode v2')
 
     def get_project(self, directory: str = "") -> dict:
         """undo 文件能力分级输入（vcs/worktree 判定）。V2 合成：location

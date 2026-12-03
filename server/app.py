@@ -453,6 +453,23 @@ try:
 except Exception as _e:
     logging.warning('undo/redo migration on boot failed: %s', _e)
 
+# AI 会话分叉（2026-12-01 fork design §2.1）：作业/血缘表 + 崩溃残留收口
+try:
+    _mp_fork = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            'migrations', '2026_12_01_ai_chat_session_fork.py')
+    _spec_fork = _ilu.spec_from_file_location('_session_fork_boot', _mp_fork)
+    _m_fork = _ilu.module_from_spec(_spec_fork)
+    _spec_fork.loader.exec_module(_m_fork)
+    _m_fork.run()
+    # 进程崩溃留下的 running 作业：超 30 分钟置 failed（best-effort）。
+    # 部分唯一索引 uq_forks_running 会挡住同源新分叉，不先收口会永久 409。
+    from utils.session_fork import mark_stale_running
+    _stale = mark_stale_running(30)
+    if _stale:
+        logging.info('session fork stale jobs marked failed: %d', _stale)
+except Exception as _e:
+    logging.warning('session fork migration/stale hook on boot failed: %s', _e)
+
 # 会话置顶列（2026-09-19）：随启动幂等执行
 try:
     _mp5 = os.path.join(os.path.dirname(os.path.abspath(__file__)),

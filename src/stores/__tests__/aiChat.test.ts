@@ -125,8 +125,8 @@ describe('useAiChatStore', () => {
     await store.sendUserMessage('how are you')
 
     expect(store.messages['sess_1'][0].role).toBe('user')
-    // args: sessionId, content, attachments, model, agent, agentMentions
-    expect(api.sendMessage).toHaveBeenCalledWith('sess_1', 'how are you', [], '', '', [])
+    // args: sessionId, content, attachments, model, agent, agentMentions, variant
+    expect(api.sendMessage).toHaveBeenCalledWith('sess_1', 'how are you', [], '', '', [], '')
     expect(store.streaming['sess_1']).toBe(true)
   })
 
@@ -147,7 +147,7 @@ describe('useAiChatStore', () => {
     release({ id: 'sess_new', title: '新会话', workspacePath: '/ws' })
     await creating
     await sending
-    expect(api.sendMessage).toHaveBeenCalledWith('sess_new', 'hi', [], '', '', [])
+    expect(api.sendMessage).toHaveBeenCalledWith('sess_new', 'hi', [], '', '', [], '')
     expect(store.messages['sess_new'][0].role).toBe('user')
     expect(store.messages['old_session']).toEqual([])
   })

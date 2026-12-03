@@ -272,37 +272,61 @@ def _fetch_oc_messages(client, oc_sid, workspace_path):
 def _load_undo_context_or_raise(sid: str, msg_id: str) -> dict:
     with get_db() as conn:
         cur = conn.cursor()
+        # 分叉血缘（2026-12-01 fork design §2.9）：继承消息（created_at 早于
+        # fork 作业创建）的文件快照在源项目里，新工作区没有 → 撤销到它时
+        # 文件不可还原，能力分级显式降为 none（上下文回退仍原生）。
+        # LEFT JOIN 而不是第二条查询：旧调用方的 mock fetchone 序列保持兼容
+        # （行/元组按索引容错读取）。
         cur.execute(
-            "SELECT opencode_session_id, status, workspace_path "
-            "FROM ai_chat_sessions WHERE id = %s", (sid,))
+            "SELECT s.opencode_session_id, s.status, s.workspace_path, "
+            "       f.created_at "
+            "FROM ai_chat_sessions s "
+            "LEFT JOIN ai_chat_session_forks f "
+            "  ON f.new_session_id = s.id AND f.status = 'done' "
+            "WHERE s.id = %s "
+            "ORDER BY f.created_at DESC NULLS LAST LIMIT 1", (sid,))
         row = cur.fetchone()
         if row is None:
             raise UndoError('SESSION_NOT_FOUND', 'session not found', status=404,
                             operation='undo')
-        oc_sid, status, workspace_path = row
+        oc_sid, status, workspace_path = row[0], row[1], row[2]
+        fork_created = row[3] if len(row) > 3 else None
         if status != 'active':
             raise UndoError('INVALID_STATUS', '该状态会话不可撤销', operation='undo')
         cur.execute(
-            "SELECT seq FROM ai_chat_messages WHERE id = %s AND session_id = %s",
-            (msg_id, sid))
+            "SELECT seq, created_at FROM ai_chat_messages "
+            "WHERE id = %s AND session_id = %s", (msg_id, sid))
         trow = cur.fetchone()
         if trow is None:
             raise UndoError('MESSAGE_NOT_FOUND', 'message not found', status=404,
                             operation='undo')
         target_seq = trow[0]
+        target_created = trow[1] if len(trow) > 1 else None
+        inherited = bool(
+            fork_created and target_created
+            and target_created < fork_created)
         cur.execute(
             "SELECT id, role, seq FROM ai_chat_messages "
             "WHERE session_id = %s ORDER BY seq ASC", (sid,))
         rows = [{'id': r[0], 'role': r[1], 'seq': r[2]} for r in cur.fetchall()]
     return {'oc_sid': oc_sid, 'workspace_path': workspace_path,
             'target_seq': target_seq, 'rows': rows,
+            'inherited': inherited,
             'message_count': sum(1 for r in rows if r['seq'] >= target_seq)}
 
 
-def _finalize_plan(client, plan: dict, workspace_path: str, oc_messages) -> dict:
-    """补文件能力分级并把 stale 促销为 rebuild（spec §2.2a(5)）。"""
+def _finalize_plan(client, plan: dict, workspace_path: str, oc_messages,
+                   inherited: bool = False) -> dict:
+    """补文件能力分级并把 stale 促销为 rebuild（spec §2.2a(5)）。
+
+    `inherited`（2026-12-01 fork design §2.9）：撤销目标是从源会话分叉
+    继承来的消息——OC 快照在源项目，新工作区没有，文件能力直接判 none。"""
     if plan['mode'] != 'native' or not plan['oc_user_message_id']:
         plan['fileCapability'] = 'none'
+        return plan
+    if inherited:
+        plan['fileCapability'] = 'none'
+        plan['reason'] = 'fork-inherited-no-snapshot'
         return plan
     created_ms = 0
     for m in oc_messages:
@@ -328,7 +352,8 @@ def preview_undo(sid: str, msg_id: str) -> dict:
     client = _client_for(sid)
     oc_messages = _fetch_oc_messages(client, ctx['oc_sid'], ctx['workspace_path'])
     plan = resolve_undo_target(ctx['rows'], ctx['target_seq'], oc_messages)
-    plan = _finalize_plan(client, plan, ctx['workspace_path'], oc_messages)
+    plan = _finalize_plan(client, plan, ctx['workspace_path'], oc_messages,
+                          inherited=ctx.get('inherited', False))
     return {'messageCount': ctx['message_count'],
             'files': [_display_file_name(f) for f in plan['files']],
             'fileCapability': plan['fileCapability'], 'mode': plan['mode'],
@@ -478,7 +503,8 @@ def undo_from_message(sid: str, msg_id: str) -> dict:
     client = _client_for(sid)
     oc_messages = _fetch_oc_messages(client, ctx['oc_sid'], ctx['workspace_path'])
     plan = resolve_undo_target(ctx['rows'], ctx['target_seq'], oc_messages)
-    plan = _finalize_plan(client, plan, ctx['workspace_path'], oc_messages)
+    plan = _finalize_plan(client, plan, ctx['workspace_path'], oc_messages,
+                          inherited=ctx.get('inherited', False))
     if plan['mode'] == 'rebuild':
         state = _undo_rebuild(sid, ctx, plan, client)
     else:

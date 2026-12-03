@@ -175,6 +175,12 @@ export interface AiGroupedSessionSummary extends AiSessionSummary {
   pinnedAt?: string | null
   /** 会话级权限模式：ask=弹卡（默认）/ bypass=监听器自动放行 */
   permissionMode?: 'ask' | 'bypass'
+  /** 分叉血缘（fork design §2.1）：仅分叉会话有值；源会话被删则新会话
+   *  仍存在但 parentSessionId/parentTitle 为空 */
+  parentSessionId?: string | null
+  parentTitle?: string | null
+  /** 分叉点（源会话里的平台消息 id） */
+  forkedFromMessageId?: string | null
 }
 
 export function listSessions() {
@@ -183,6 +189,36 @@ export function listSessions() {
     groups: AiSessionGroup[]
     analysisSessions: AiAnalysisSessionSummary[]
   }>('/ai/chat/sessions')
+}
+
+// ── 会话分叉（2026-12-01 fork design）──────────────────────────────────
+export interface ForkStartResult {
+  jobId: string
+  status: 'running'
+  phase: string
+}
+
+export interface ForkJobStatus {
+  jobId: string
+  status: 'running' | 'done' | 'failed'
+  phase?: 'copying' | 'forking' | 'finalizing' | null
+  mode?: 'native' | 'replay' | null
+  newSessionId?: string | null
+  title?: string | null
+  error?: { code?: string; message?: string } | null
+}
+
+/** 从某条消息分叉（服务端异步作业：复制工作区 + OC fork，可能数秒~分钟）。 */
+export function forkSession(id: string, messageId: string) {
+  return post<ForkStartResult>(
+    `/ai/chat/sessions/${encodeURIComponent(id)}/fork`, { messageId })
+}
+
+/** 分叉作业轮询（store 每 1s 拉一次，直到 done/failed）。 */
+export function getForkJob(id: string, jobId: string) {
+  return get<ForkJobStatus>(
+    `/ai/chat/sessions/${encodeURIComponent(id)}/fork-jobs/${encodeURIComponent(jobId)}`,
+    undefined, { silent: true })
 }
 
 /** 侧边栏「执行中」批量指示：当前用户回合在跑（服务端 listener 活跃）的会话 id。 */
@@ -323,11 +359,16 @@ export interface AgentMention { name: string; value: string; start: number; end:
 
 export function sendMessage(
   id: string, content: string, attachments: string[] = [], model = '', agent = '',
-  agentMentions: AgentMention[] = [],
+  agentMentions: AgentMention[] = [], variant = '',
 ) {
-  return post<{ messageId: string; model: string | null; agent?: string | null }>(
+  return post<{
+    messageId: string
+    model: string | null
+    variant?: string | null
+    agent?: string | null
+  }>(
     `/ai/chat/sessions/${encodeURIComponent(id)}/messages`,
-    { content, attachments, model, agent, agentMentions },
+    { content, attachments, model, agent, agentMentions, variant },
   )
 }
 
@@ -339,6 +380,8 @@ export interface ModelInfo {
   connected: boolean
   /** 上下文窗口大小（tokens），供水位线计算；Provider 未声明时为空 */
   contextLimit?: number | null
+  /** 推理档位（reasoning effort）变体名；空数组=该模型无档位可选 */
+  variants?: string[]
 }
 
 export function listModels() {

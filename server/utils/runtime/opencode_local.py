@@ -16,7 +16,7 @@ class OpenCodeLocalRuntime(AgentRuntime):
 
     def capabilities(self) -> dict:
         return {'checkpoint': True, 'pause': True, 'abort': True,
-                'revert': True,
+                'revert': True, 'fork': True,
                 'network_isolation': False, 'process_tree_kill': False}
 
     def _client(self):

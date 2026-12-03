@@ -55,6 +55,31 @@ def test_send_prompt_async_includes_model_when_given():
     assert kwargs["json"]["parts"] == [{"type": "text", "text": "hi"}]
 
 
+def test_send_prompt_async_includes_variant_when_given():
+    """OC 1.19.3 prompt_async 支持顶层 `variant`（模型档位）。"""
+    fake_resp = MagicMock()
+    fake_resp.status_code = 204
+    fake_resp.raise_for_status = MagicMock()
+    with patch("utils.opencode_client.requests.post", return_value=fake_resp) as post:
+        from utils.opencode_client import OpenCodeClient
+        OpenCodeClient("http://127.0.0.1:4096").send_prompt_async(
+            "ses_42", "hi", model="p/m1", variant="high")
+    _, kwargs = post.call_args
+    assert kwargs["json"]["variant"] == "high"
+    assert kwargs["json"]["model"] == {"providerID": "p", "modelID": "m1"}
+
+
+def test_send_prompt_async_omits_variant_by_default():
+    fake_resp = MagicMock()
+    fake_resp.status_code = 204
+    fake_resp.raise_for_status = MagicMock()
+    with patch("utils.opencode_client.requests.post", return_value=fake_resp) as post:
+        from utils.opencode_client import OpenCodeClient
+        OpenCodeClient("http://127.0.0.1:4096").send_prompt_async("ses_42", "hi")
+    _, kwargs = post.call_args
+    assert "variant" not in kwargs["json"]
+
+
 def test_no_register_mcp_method():
     """MCP is wired via per-directory opencode.json, not an API call."""
     from utils.opencode_client import OpenCodeClient

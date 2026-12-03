@@ -57,6 +57,7 @@ function mountBubble(message: AiMessage, props: Record<string, unknown> = {}) {
       onRetryUser: vi.fn(),
       onRetryAssistant: vi.fn(),
       onFeedback: vi.fn(),
+      onFork: vi.fn(),
       ...props,
     },
     global: { stubs },
@@ -125,6 +126,25 @@ describe('MessageBubble.vue', () => {
     expect(onCopy).toHaveBeenCalledWith(expect.objectContaining({ id: 'm1' }))
     await w.find('[data-test="feedback-up"]').trigger('click')
     expect(onFeedback).toHaveBeenCalledWith(expect.anything(), 1)
+  })
+
+  it('排队消息：streaming 期间编辑仍可用，且提供撤回按钮', async () => {
+    const onEdit = vi.fn()
+    const onEditQueued = vi.fn()
+    const onCancelQueued = vi.fn()
+    const w = mountBubble(baseMsg({
+      id: 'local_1', role: 'user', queued: true,
+      content: [{ type: 'text', text: '排队中的提问' }],
+    }), { streaming: true, onEdit, onEditQueued, onCancelQueued })
+
+    const edit = w.find('[data-test="edit-msg"]')
+    expect(edit.attributes('disabled')).toBeUndefined()
+    await edit.trigger('click')
+    expect(onEditQueued).toHaveBeenCalledWith(expect.objectContaining({ id: 'local_1' }))
+    expect(onEdit).not.toHaveBeenCalled()
+
+    await w.find('[data-test="cancel-queued"]').trigger('click')
+    expect(onCancelQueued).toHaveBeenCalledWith(expect.objectContaining({ id: 'local_1' }))
   })
 
   it('streaming 期间编辑/重新生成禁用；user 消息无 AI 助手角色行', () => {

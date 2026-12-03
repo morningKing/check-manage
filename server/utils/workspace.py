@@ -175,6 +175,68 @@ def create_session_workspace(workspace_root: str, user_id: str, session_id: str)
     return str(p.resolve())
 
 
+class WorkspaceTooLarge(RuntimeError):
+    """源工作区超过分叉复制上限（env AI_FORK_WORKSPACE_MAX_MB）。"""
+
+    def __init__(self, size_mb: float, max_mb: int):
+        super().__init__(
+            f'workspace too large to fork: {size_mb:.1f}MB > {max_mb}MB')
+        self.size_mb = size_mb
+        self.max_mb = max_mb
+
+
+def _fork_copy_ignore(src_abs: str):
+    """复制过滤：只跳过**工作区根**的 opencode.json 与 .opencode/。
+
+    根 opencode.json 内嵌源会话的 MCP token（安全红线，新会话必须重签）；
+    根 .opencode/ 是 OpenCode 项目运行时目录（会触发 bootstrap npm 安装）。
+    嵌套目录里的同名文件是用户克隆进来的项目内容，原样保留。
+    """
+    src_norm = os.path.normcase(os.path.abspath(src_abs))
+
+    def _ignore(dirpath, names):
+        try:
+            at_root = os.path.normcase(os.path.abspath(dirpath)) == src_norm
+        except Exception:
+            at_root = False
+        if not at_root:
+            return set()
+        skipped = set()
+        for n in names:
+            if n == 'opencode.json' or n == '.opencode':
+                skipped.add(n)
+        return skipped
+
+    return _ignore
+
+
+def fork_workspace(src_workspace: str, dst_workspace: str, *,
+                   max_mb: int = 0) -> dict:
+    """把源会话工作区完整复制到新会话工作区（分叉用）。
+
+    - 复制前用 `_tree_size_mb` 预检；`max_mb > 0` 且超限抛
+      `WorkspaceTooLarge`（调用方映射为作业错误 FORK_WORKSPACE_TOO_LARGE）；
+    - 复制保留 uploads/outputs/代码/嵌套 .git/根 .git（「变更文件」面板与
+      后续 git 操作连续）；根 opencode.json 与根 .opencode/ 排除（见
+      `_fork_copy_ignore`）；
+    - 不做脚手架初始化——调用方随后仍调 `create_session_workspace` 补齐
+      uploads/outputs/.gitignore/AGENTS.md（已存在的缺失项才补，不覆盖）。
+    """
+    if not src_workspace or not os.path.isdir(src_workspace):
+        raise FileNotFoundError(f'source workspace missing: {src_workspace}')
+    size_mb = _tree_size_mb(src_workspace)
+    if max_mb and size_mb > max_mb:
+        raise WorkspaceTooLarge(size_mb, max_mb)
+    os.makedirs(dst_workspace, exist_ok=True)
+    shutil.copytree(src_workspace, dst_workspace, dirs_exist_ok=True,
+                    ignore=_fork_copy_ignore(src_workspace))
+    files = 0
+    for f in Path(dst_workspace).rglob('*'):
+        if f.is_file():
+            files += 1
+    return {'sizeMb': round(size_mb, 2), 'files': files}
+
+
 def reset_session_workspace(workspace_path: str) -> None:
     """清空并重新初始化会话工作区（批任务「重新执行」用，2026-09-29）。
 

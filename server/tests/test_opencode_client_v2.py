@@ -55,6 +55,32 @@ def test_send_prompt_body_uses_v2_promptinput_fields():
                                            'text': '@rev'}}]
 
 
+def test_send_prompt_with_variant_switches_session_model_first():
+    """V2 prompt payload 没有 variant：带档位时先 POST /model（ModelRef.variant）
+    持久到会话，再发 prompt。"""
+    with patch('utils.opencode_client_v2.requests.post',
+               side_effect=[_resp({}, 204), _resp({'data': {}})]) as post:
+        OpenCodeClientV2('http://127.0.0.1:4196').send_prompt_async(
+            'ses_42', 'hello', model='prov/m1', variant='high')
+    first, second = post.call_args_list
+    assert first.args[0].endswith('/api/session/ses_42/model')
+    assert first.kwargs['json'] == {
+        'model': {'providerID': 'prov', 'id': 'm1', 'variant': 'high'}}
+    assert second.args[0].endswith('/api/session/ses_42/prompt')
+    assert 'variant' not in second.kwargs['json']
+
+
+def test_send_prompt_without_model_ignores_variant():
+    """无 model 无法定位会话模型：不调 /model，也不会把 variant 塞进 prompt。"""
+    with patch('utils.opencode_client_v2.requests.post',
+               return_value=_resp({'data': {}})) as post:
+        OpenCodeClientV2('http://127.0.0.1:4196').send_prompt_async(
+            'ses_42', 'hello', variant='high')
+    assert post.call_count == 1
+    assert post.call_args.args[0].endswith('/api/session/ses_42/prompt')
+    assert 'variant' not in post.call_args.kwargs['json']
+
+
 def test_abort_maps_to_interrupt():
     with patch('utils.opencode_client_v2.requests.post',
                return_value=_resp({'interrupted': True})) as post:

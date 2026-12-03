@@ -221,6 +221,65 @@ def test_list_models_flattens_connected_providers(setup):
     assert p1m2['contextLimit'] is None
 
 
+def test_list_models_surfaces_reasoning_variants(setup):
+    """模型档位（/provider 的 variants）必须透传给前端：V1 是 {name: settings}
+    映射，V2 是对象/字符串列表；统一成排序后的字符串数组。"""
+    client, _, oc, dev_h, _, _ = setup
+    oc.list_providers.return_value = {
+        'all': [
+            {'id': 'p1', 'name': 'Provider One', 'models': {
+                'm1': {'name': 'Model 1', 'variants': {
+                    'high': {'reasoningEffort': 'high'},
+                    'low': {'reasoningEffort': 'low'},
+                }},
+                'm2': {'name': 'Model 2', 'variants': [{'id': 'max'}, 'minimal']},
+                'm3': {'name': 'Model 3'},
+            }},
+        ],
+        'default': {},
+        'connected': {'p1': True},
+    }
+    resp = client.get('/ai/chat/models', headers=dev_h)
+    assert resp.status_code == 200
+    by_id = {m['id']: m for m in resp.get_json()['models']}
+    assert by_id['p1/m1']['variants'] == ['high', 'low']
+    assert by_id['p1/m2']['variants'] == ['max', 'minimal']
+    assert by_id['p1/m3']['variants'] == []
+
+
+def test_send_message_passes_body_variant_to_opencode(setup):
+    """推理档位必须随消息透传到运行时（OC prompt_async 顶层 variant），
+    并在响应里回显，供前端核对。"""
+    client, cursor, oc, dev_h, _, _ = setup
+    cursor.fetchone.return_value = ('sess_x', 'user-1', 'oc_sess_42', 'active', '/tmp/ws')
+    resp = client.post(
+        '/ai/chat/sessions/sess_x/messages',
+        json={'content': 'hi', 'model': 'p1/m1', 'variant': 'high'},
+        headers=dev_h,
+    )
+    assert resp.status_code == 202
+    _, kwargs = oc.send_prompt_async.call_args
+    assert kwargs.get('variant') == 'high'
+    assert kwargs.get('model') == 'p1/m1'
+    assert resp.get_json().get('variant') == 'high'
+
+
+def test_send_message_rejects_malformed_variant(setup):
+    """variant 只接受保守字符集，非法值在落库/派发前 400。"""
+    client, cursor, oc, dev_h, _, _ = setup
+    cursor.fetchone.return_value = ('sess_x', 'user-1', 'oc_sess_42', 'active', '/tmp/ws')
+    resp = client.post(
+        '/ai/chat/sessions/sess_x/messages',
+        json={'content': 'hi', 'variant': 'high effort!'},
+        headers=dev_h,
+    )
+    assert resp.status_code == 400
+    assert resp.get_json()['code'] == 'VARIANT_INVALID'
+    oc.send_prompt_async.assert_not_called()
+    inserts = [c.args[0] for c in cursor.execute.call_args_list]
+    assert not any('INSERT INTO ai_chat_messages' in s for s in inserts)
+
+
 def test_get_messages_returns_history(setup):
     client, cursor, oc, dev_h, _, _ = setup
     # owner check：_load_session_for_user 现 SELECT 7 列（…, batch_id, orchestration_run_id）；
@@ -562,18 +621,22 @@ def test_delete_session_cleans_everything(setup):
 
 def test_list_sessions_returns_user_sessions(setup):
     """SQL selects (id, title, last_active_at, batch_id, batch_input_file,
-    status, group_id, pinned_at, permission_mode) so that batch-children get
-    synthesized "[批] <file>" titles. The mock row must match that 9-tuple
-    shape (the group query returns (id, name, icon, created_at, count) rows)."""
+    status, group_id, pinned_at, permission_mode, parent_session_id,
+    parent_title, forked_from_message_id) so that batch-children get
+    synthesized "[批] <file>" titles and forks expose lineage. The mock row
+    must match that 12-tuple shape (the group query returns
+    (id, name, icon, created_at, count) rows)."""
     from datetime import datetime
     client, cursor, oc, dev_h, _, _ = setup
     cursor.fetchall.side_effect = [
         # sessions: (id, title, last_active_at, batch_id, batch_input_file,
-        #            status, group_id, pinned_at, permission_mode)
+        #            status, group_id, pinned_at, permission_mode,
+        #            parent_session_id, parent_title, forked_from_message_id)
         [('sess_a', '会话A', datetime(2026, 9, 1, 10, 0, 0), None, None,
-          'active', None, None, 'ask'),                         # regular session
+          'active', None, None, 'ask', None, None, None),
          ('sess_b', None, datetime(2026, 9, 1, 9, 0, 0), 'batch-1',
-          'uploads/req-A.txt', 'active', None, None, 'ask')],   # batch child → synthesized title
+          'uploads/req-A.txt', 'active', None, None, 'ask',
+          None, None, None)],
         [],  # trace_analysis sessions
         [('g1', '历史会话', 'Folder', datetime(2026, 8, 1, 0, 0, 0), 0)],  # groups
     ]

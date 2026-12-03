@@ -118,6 +118,41 @@ class StubClient:
     def revert_clear(self, sid: str, directory: str = '') -> None:
         self.unrevert_session(sid, directory=directory)
 
+    # ---- 会话分叉（2026-12-01 fork design §2.6）：内存模拟 v1 fork/move ----
+    def fork_session(self, sid: str, message_id: str | None = None,
+                     directory: str = '') -> dict:
+        with self._lock:
+            s = self._sessions[sid]
+            if message_id is None:
+                prefix = list(s.messages)
+            else:
+                idx = next((i for i, m in enumerate(s.messages)
+                            if (m.get('info') or {}).get('id') == message_id),
+                           None)
+                if idx is None:
+                    raise KeyError(f'no such message: {message_id}')
+                prefix = s.messages[:idx]
+            new_sid = f'stub_{uuid.uuid4().hex}'
+            ns = _Session()
+            ns.directory = s.directory
+            for m in prefix:
+                info = dict(m.get('info') or {})
+                new_mid = f'msg_{uuid.uuid4().hex}'
+                info['id'] = new_mid
+                parts = []
+                for p in m.get('parts') or []:
+                    q = dict(p)
+                    q['messageID'] = new_mid
+                    q['id'] = f'prt_{uuid.uuid4().hex}'
+                    parts.append(q)
+                ns.messages.append({'info': info, 'parts': parts})
+            self._sessions[new_sid] = ns
+            return {'id': new_sid, 'directory': s.directory}
+
+    def move_session(self, sid: str, directory: str) -> None:
+        with self._lock:
+            self._sessions[sid].directory = directory
+
     def get_project(self, directory: str = '') -> dict:
         # stub 无 git 语义 → 文件能力恒 none（上下文回退仍有效）
         return {'vcs': None, 'worktree': ''}
