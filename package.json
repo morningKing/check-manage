@@ -67,6 +67,7 @@
     "echarts": "^6.0.0",
     "echarts-gl": "^2.0.9",
     "element-plus": "^2.6.1",
+    "exceljs": "^4.4.0",
     "force-graph": "^1.51.1",
     "grid-layout-plus": "^1.1.1",
     "katex": "^0.16.47",

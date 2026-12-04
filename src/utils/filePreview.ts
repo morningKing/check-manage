@@ -14,7 +14,7 @@ export type PreviewKind =
 export function previewKind(name?: string | null): PreviewKind {
   const e = (name || '').split('.').pop()?.toLowerCase() || ''
   if (e === 'docx') return 'docx'
-  if (['xlsx', 'xls'].includes(e)) return 'excel'
+  if (['xlsx', 'xls', 'xlsm'].includes(e)) return 'excel'
   if (e === 'pptx') return 'pptx'
   if (e === 'pdf') return 'pdf'
   if (['md', 'markdown'].includes(e)) return 'markdown'
@@ -31,7 +31,7 @@ export function isPreviewable(name?: string | null): boolean {
 /** 按文件类型给一个带色小图标，便于一眼识别文件类型。 */
 export function fileTypeIcon(name?: string | null): { icon: Component; color: string } {
   const e = (name || '').split('.').pop()?.toLowerCase() || ''
-  if (['xlsx', 'xls', 'csv'].includes(e)) return { icon: Grid, color: '#21a366' }       // Excel 绿
+  if (['xlsx', 'xls', 'xlsm', 'csv'].includes(e)) return { icon: Grid, color: '#21a366' }       // Excel 绿
   if (['docx', 'doc'].includes(e)) return { icon: Document, color: '#2b579a' }           // Word 蓝
   if (['pptx', 'ppt'].includes(e)) return { icon: Monitor, color: '#d24726' }            // PPT 橙红
   if (e === 'pdf') return { icon: Document, color: '#e53935' }                           // PDF 红
