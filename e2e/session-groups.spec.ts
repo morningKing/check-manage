@@ -57,6 +57,10 @@ async function gotoAiChat(page: import('@playwright/test').Page) {
   await aiBtn.click()
   const input = page.getByPlaceholder(/给 AI 助手发消息/)
   await input.waitFor({ state: 'visible', timeout: 30_000 })
+  // 侧栏进入视图默认隐藏：点左缘展开钮（与 session-history-archive 同口径）
+  const reveal = page.locator('[data-test="sidebar-reveal"]')
+  if (await reveal.isVisible().catch(() => false)) await reveal.click()
+  await page.locator('.ai-chat__sidebar').waitFor({ state: 'visible', timeout: 15_000 })
   await page.waitForTimeout(1200)
   return input
 }

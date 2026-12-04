@@ -181,6 +181,8 @@ export interface AiGroupedSessionSummary extends AiSessionSummary {
   parentTitle?: string | null
   /** 分叉点（源会话里的平台消息 id） */
   forkedFromMessageId?: string | null
+  /** 历史归档标记：非置顶且超过闲置阈值 → 侧栏「历史会话」折叠区 */
+  historical?: boolean
 }
 
 export function listSessions() {

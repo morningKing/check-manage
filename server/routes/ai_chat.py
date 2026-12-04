@@ -86,7 +86,7 @@ from utils.memory_registry import search_memory
 from utils.operation_log import log_operation
 from config import (
     AI_WORKSPACE_ROOT, OPENCODE_BASE_URL, MCP_SERVER_URL,
-    AI_MCP_TOKEN_TTL_HOURS, get_default_chat_model,
+    AI_MCP_TOKEN_TTL_HOURS, AI_SESSION_HISTORY_IDLE_DAYS, get_default_chat_model,
 )
 
 logger = logging.getLogger(__name__)
@@ -457,50 +457,23 @@ BATCH_CHILD_SEARCH_STATUSES = (
 # ── 会话自定义分组（sidebar grouping） ──────────────────────────────────
 # 轨迹分析（kind=trace_analysis）是系统分组，不入表、不可移动/删除。
 
-_LEGACY_BUCKET_MIN = 15  # 存量未分组普通会话达到该数才自动收纳（小库不武断）
-
-
-def _maybe_bucket_legacy_sessions(cur, user_id):
-    """惰性初始化：用户从未建过分组 && 存量未分组普通会话较多时，
-    自动建「历史会话」分组并全部收纳——存量会话即刻有归属，可重命名/
-    删除/再移动。幂等：一旦用户存在任意分组即不再触发。"""
-    cur.execute("SELECT 1 FROM ai_chat_session_groups WHERE user_id = %s LIMIT 1",
-                (user_id,))
-    if cur.fetchone():
-        return
-    cur.execute(
-        "SELECT count(*) FROM ai_chat_sessions "
-        "WHERE user_id = %s AND COALESCE(kind, 'chat') = 'chat' "
-        "  AND status IN ('active', 'closed') AND group_id IS NULL",
-        (user_id,))
-    row = cur.fetchone()
-    if ((row[0] if row else 0) or 0) < _LEGACY_BUCKET_MIN:
-        return
-    gid = 'sg_' + secrets.token_hex(6)
-    cur.execute(
-        "INSERT INTO ai_chat_session_groups (id, user_id, name) "
-        "VALUES (%s, %s, %s)",
-        (gid, user_id, '历史会话'))
-    cur.execute(
-        "UPDATE ai_chat_sessions SET group_id = %s "
-        "WHERE user_id = %s AND COALESCE(kind, 'chat') = 'chat' "
-        "  AND status IN ('active', 'closed') AND group_id IS NULL",
-        (gid, user_id))
-
-
 @ai_chat_bp.route('/session-groups', methods=['GET'])
 @login_required
 def list_session_groups():
     """本人的自定义分组 + 各组会话计数。"""
     user = flask_g.current_user
+    idle_days = _history_idle_days()
     with get_db() as conn:
         cur = conn.cursor()
         cur.execute(
             "SELECT g.id, g.name, g.icon, g.created_at, "
             "  (SELECT count(*) FROM ai_chat_sessions s "
-            "   WHERE s.group_id = g.id AND s.status IN ('active','closed')) "
+            "   WHERE s.group_id = g.id AND s.status IN ('active','closed') "
+            "     AND s.pinned_at IS NULL "
+            "     AND COALESCE(s.last_active_at, s.created_at) >= "
+            "         NOW() - (%s * INTERVAL '1 day')) "
             "FROM ai_chat_session_groups g WHERE g.user_id = %s "
-            "ORDER BY g.created_at", (user['userId'],))
+            "ORDER BY g.created_at", (idle_days, user['userId']))
         rows = cur.fetchall()
     return jsonify({'groups': [
         {'id': r[0], 'name': r[1], 'icon': r[2] or 'Folder',
@@ -635,6 +608,12 @@ def pin_session(sid):
     return jsonify({'ok': True, 'pinned': pinned})
 
 
+def _history_idle_days() -> int:
+    """历史会话归档阈值（天）。0/负值视为关闭（≈100 年，永不归档）。"""
+    days = AI_SESSION_HISTORY_IDLE_DAYS
+    return days if days > 0 else 36500
+
+
 @ai_chat_bp.route('/sessions', methods=['GET'])
 @login_required
 def list_sessions():
@@ -644,16 +623,24 @@ def list_sessions():
     sessions are intentionally excluded — they live inside their batch group
     (collapsible) in the unified sidebar and are managed there (a batch is
     hard-deleted as a unit), not as individually-closeable list items.
+
+    非置顶会话超过 AI_SESSION_HISTORY_IDLE_DAYS 天未活跃时标记 historical=true，
+    前端把它们收进「历史会话」系统折叠区（动态判定、不写库；重新打开会话会
+    刷新 last_active_at 并自动回到常用列表）。
     """
     user = flask_g.current_user
+    idle_days = _history_idle_days()
     with get_db() as conn:
         cur = conn.cursor()
-        _maybe_bucket_legacy_sessions(cur, user['userId'])
         cur.execute(
             "SELECT s.id, s.title, s.last_active_at, s.batch_id, "
             "       s.batch_input_file, s.status, s.group_id, s.pinned_at, "
             "       s.permission_mode, f.source_session_id, p.title, "
-            "       f.forked_from_message_id "
+            "       f.forked_from_message_id, "
+            "       CASE WHEN s.pinned_at IS NULL AND "
+            "                 COALESCE(s.last_active_at, s.created_at) < "
+            "                 NOW() - (%s * INTERVAL '1 day') "
+            "            THEN TRUE ELSE FALSE END AS historical "
             "FROM ai_chat_sessions s "
             "LEFT JOIN ai_chat_session_forks f "
             "  ON f.new_session_id = s.id AND f.status = 'done' "
@@ -663,7 +650,7 @@ def list_sessions():
             "  AND COALESCE(s.kind, 'chat') <> 'trace_analysis' "
             "ORDER BY s.pinned_at DESC NULLS LAST, "
             "         s.last_active_at DESC NULLS LAST, s.id DESC",
-            (user['userId'],),
+            (idle_days, user['userId']),
         )
         rows = cur.fetchall()
         # 轨迹分析会话单独分组返回（默认折叠展示，不与普通会话混排）
@@ -681,9 +668,12 @@ def list_sessions():
         cur.execute(
             "SELECT g.id, g.name, g.icon, g.created_at, "
             "  (SELECT count(*) FROM ai_chat_sessions s "
-            "   WHERE s.group_id = g.id AND s.status IN ('active','closed')) "
+            "   WHERE s.group_id = g.id AND s.status IN ('active','closed') "
+            "     AND s.pinned_at IS NULL "
+            "     AND COALESCE(s.last_active_at, s.created_at) >= "
+            "         NOW() - (%s * INTERVAL '1 day')) "
             "FROM ai_chat_session_groups g WHERE g.user_id = %s "
-            "ORDER BY g.created_at", (user['userId'],))
+            "ORDER BY g.created_at", (idle_days, user['userId']))
         group_rows = cur.fetchall()
 
     import re as _re
@@ -708,7 +698,9 @@ def list_sessions():
              # 源会话被删则 parentSessionId/parentTitle 自然为空。
              'parentSessionId': r[9],
              'parentTitle': r[10],
-             'forkedFromMessageId': r[11]}
+             'forkedFromMessageId': r[11],
+             # 历史归档标记：前端据此收进「历史会话」折叠区（置顶永远 false）
+             'historical': bool(r[12])}
             for r in rows
         ],
         'groups': groups,

@@ -87,6 +87,11 @@ AI_WORKSPACE_ROOT     = os.getenv(
 OPENCODE_BASE_URL     = os.getenv('OPENCODE_BASE_URL', 'http://127.0.0.1:4096')
 MCP_SERVER_URL        = os.getenv('MCP_SERVER_URL',    'http://127.0.0.1:3003')
 AI_SESSION_TTL_HOURS  = _to_int(os.getenv('AI_SESSION_TTL_HOURS'), 24)
+# 历史会话自动归档：非置顶会话超过该天数未使用，即归入侧栏「历史会话」系统
+# 折叠区（按 last_active_at 动态判定，不写库；重新打开会刷新活跃时间自动回到
+# 常用列表）。0/负值视为关闭（换算成约 100 年的超长阈值）。
+AI_SESSION_HISTORY_IDLE_DAYS = _to_int(
+    os.getenv('AI_SESSION_HISTORY_IDLE_DAYS'), 7)
 # MCP token 有效期（小时）——独立于 AI_SESSION_TTL_HOURS：后者 0 的语义是
 # 「会话/工作区永不回收」（编排回收器按 <=0 跳过），但对 token 却是
 # 「签发即过期」——2026-10-27 生产实锤：TTL=0 时批子会话的平台 MCP 工具

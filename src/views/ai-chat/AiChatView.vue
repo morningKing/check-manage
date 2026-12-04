@@ -564,6 +564,11 @@ const messages = computed(() => store.activeMessages)
 const analysisSessions = computed(() => store.analysisSessions)
 // 自定义分组：未分组会话 = group_id 为空的普通会话
 const ungroupedSessions = computed(() => store.groupedSessions(null))
+// 历史会话系统折叠区：非置顶且超过闲置阈值（服务端判定，默认收起、状态本地记忆）
+const historicalSessions = computed(() => store.historicalSessions)
+const historyCollapsed = ref(
+  getStorage('check-manage:ai-chat:history-collapsed', true))
+watch(historyCollapsed, v => setStorage('check-manage:ai-chat:history-collapsed', v))
 const customGroupCollapsed = ref<Record<string, boolean>>(
   getStorage('check-manage:ai-chat:cgroup-collapsed', {}))
 watch(customGroupCollapsed, v =>
@@ -1959,6 +1964,33 @@ function onKey(e: Event) {
             </div>
             <ElEmpty v-if="!sessions.length" description="暂无会话" :image-size="48" />
 
+            <!-- 历史会话：非置顶且超过闲置阈值（动态判定；重新使用会自动回到常用列表） -->
+            <div v-if="historicalSessions.length" class="history-group__head"
+                 data-test="history-group-head" @click="historyCollapsed = !historyCollapsed">
+              <ElIcon class="caret" :class="{ open: !historyCollapsed }"><ArrowRight /></ElIcon>
+              <ElIcon class="section-icon"><Clock /></ElIcon>
+              历史会话
+              <span class="history-group__count">{{ historicalSessions.length }}</span>
+            </div>
+            <!-- v-if（非 v-show）：历史量可能很大，默认折叠时完全不渲染 -->
+            <div v-if="!historyCollapsed && historicalSessions.length" class="history-group__body">
+              <div
+                v-for="s in historicalSessions" :key="s.id"
+                class="session-item history-item"
+                :class="{ active: s.id === activeId, 'is-closed': s.status === 'closed' }"
+                @click="selectSession(s.id)"
+              >
+                <SessionTitle class="session-item__title" :text="s.title || '新会话'" />
+                <ElIcon v-if="store.isSessionRunning(s.id)" class="session-item__running is-loading" title="执行中"><Loading /></ElIcon>
+                <SessionRowActions
+                  :s="{ id: s.id, title: s.title, status: s.status }"
+                  @pin="togglePin(s)" @rename="renameSession(s.id, s.title)"
+                  @close="closeSessionItem(s.id)" @reopen="reopenSessionItem(s.id)"
+                  @clear="clearSessionItem(s.id)" @delete="deleteSessionItem(s.id)" @export="exportSessionMarkdown(s)"
+                />
+              </div>
+            </div>
+
             <!-- 轨迹分析会话子分组（默认折叠，与普通会话分组展示） -->
             <div v-if="analysisSessions.length" class="analysis-group__head"
                  data-test="analysis-group-head" @click="analysisCollapsed = !analysisCollapsed">
@@ -2953,6 +2985,22 @@ function onKey(e: Event) {
   .session-item__title { color: var(--el-text-color-secondary); font-size: 12.5px; }
   &.active .session-item__title { color: var(--el-color-primary); font-weight: 600; }
 }
+
+/* 历史会话系统折叠区（非置顶且超过闲置阈值；默认收起、可记忆展开） */
+.history-group__head {
+  display: flex; align-items: center; gap: 6px; padding: 6px 8px 4px;
+  cursor: pointer; font-size: 12.5px; color: var(--el-text-color-secondary);
+  border-radius: 6px; user-select: none;
+  &:hover { background: var(--el-fill-color-light); }
+  .caret { transition: transform .15s; color: var(--el-text-color-secondary);
+           &.open { transform: rotate(90deg); } }
+  .section-icon { color: var(--el-text-color-secondary); }
+}
+.history-group__count {
+  font-size: 11px; padding: 0 6px; border-radius: 8px;
+  background: var(--el-fill-color); color: var(--el-text-color-secondary);
+}
+.history-item .session-item__title { color: var(--el-text-color-regular); }
 
 .ai-chat__analysis-banner {
   display: flex; align-items: center; gap: 8px;

@@ -96,6 +96,8 @@ interface State {
   sessionGroupId: Record<string, string | null>
   /** 会话置顶时间（ISO）；null/缺省=未置顶 */
   sessionPinnedAt: Record<string, string | null>
+  /** sessionId → 是否历史归档（非置顶且超过闲置阈值；服务端判定） */
+  sessionHistorical: Record<string, boolean>
   activeSessionId: string | null
   messages: Record<string, AiMessage[]>
   /** 会话历史是否还有更早消息未加载（服务端分页窗口之外，大数据量优化 §1.1） */
@@ -301,6 +303,7 @@ export const useAiChatStore = defineStore('aiChat', {
     groups: [],
     sessionGroupId: {},
     sessionPinnedAt: {},
+    sessionHistorical: {},
     activeSessionId: null,
     messages: {},
     hasMoreMessages: {} as Record<string, boolean>,
@@ -413,6 +416,11 @@ export const useAiChatStore = defineStore('aiChat', {
         .sort((a, b) =>
           (state.sessionPinnedAt[b.id] || '').localeCompare(state.sessionPinnedAt[a.id] || ''))
     },
+    /** 历史会话（非置顶且超过闲置阈值）；保持服务端顺序（last_active 倒序） */
+    historicalSessions(state) {
+      return state.sessions.filter(
+        s => state.sessionHistorical[s.id] && !state.sessionPinnedAt[s.id])
+    },
   },
 
   actions: {
@@ -428,6 +436,8 @@ export const useAiChatStore = defineStore('aiChat', {
         sessions.map(s => [s.id, s.groupId ?? null]))
       this.sessionPinnedAt = Object.fromEntries(
         sessions.map(s => [s.id, s.pinnedAt ?? null]))
+      this.sessionHistorical = Object.fromEntries(
+        sessions.map(s => [s.id, !!s.historical]))
       this.groups = groups || []
       this.analysisSessions = (analysisSessions || []).map(s => ({
         id: s.id, title: s.title, status: s.status,
@@ -456,7 +466,9 @@ export const useAiChatStore = defineStore('aiChat', {
     // 置顶会话不进未分组/分组列表（它们单独展示在侧栏置顶区）
     groupedSessions(groupId: string | null) {
       return this.sessions.filter(
-        s => (this.sessionGroupId[s.id] ?? null) === groupId && !this.sessionPinnedAt[s.id])
+        s => (this.sessionGroupId[s.id] ?? null) === groupId
+          && !this.sessionPinnedAt[s.id]
+          && !this.sessionHistorical[s.id])
     },
     async createGroup(name: string, icon?: string) {
       const g = await createSessionGroup(name, icon)
@@ -516,6 +528,9 @@ export const useAiChatStore = defineStore('aiChat', {
       this.streaming[id] = this.streaming[id] ?? false
       this._resetStreamState(id)
       const history = await getMessages(id, { limit: 200 })
+      // 打开会话会刷新服务端 last_active_at（_load_session_for_user）——
+      // 历史归档按活跃时间动态判定，这里同步清标记，侧栏立即回到常用列表。
+      this.sessionHistorical[id] = false
       this._adoptHistory(id, history)
       this._recomputeUsage(id)
       this.loadFiles(id)

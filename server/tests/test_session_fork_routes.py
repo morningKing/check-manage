@@ -27,7 +27,6 @@ def setup(mock_conn, mock_cursor):
         patch('utils.chat_persist.get_db', lambda: _fake_get_db(mock_conn)),
         patch('routes.ai_chat.has_listener', lambda sid: False),
         patch('routes.ai_chat.log_operation', MagicMock()),
-        patch('routes.ai_chat._maybe_bucket_legacy_sessions', MagicMock()),
     ]
     for p in patches:
         p.start()
@@ -160,11 +159,12 @@ def test_list_sessions_exposes_fork_lineage(setup):
     client, cur, dev_h = setup
     sessions = [
         # id, title, last_active, batch_id, batch_input_file, status,
-        # group_id, pinned_at, permission_mode, parent_id, parent_title, from_msg
+        # group_id, pinned_at, permission_mode, parent_id, parent_title, from_msg,
+        # historical
         ('sess_new', '源会话（分叉）', None, None, None, 'active', None, None,
-         'ask', 'sess_src', '源会话', 'msg_a2'),
+         'ask', 'sess_src', '源会话', 'msg_a2', False),
         ('sess_plain', '普通会话', None, None, None, 'active', None, None,
-         'ask', None, None, None),
+         'ask', None, None, None, False),
     ]
     cur.fetchall.side_effect = [sessions, [], []]
     resp = client.get('/ai/chat/sessions', headers=dev_h)

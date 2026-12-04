@@ -217,11 +217,15 @@ def test_list_excludes_batch_children():
 def test_list_includes_closed():
     import routes.ai_chat as ac
     conn = MagicMock(); cur = MagicMock()
-    # 9-tuple: (id, title, last_active_at, batch_id, batch_input_file,
-    #           status, group_id, pinned_at, permission_mode) — matches list_sessions SELECT
+    # 13-tuple: (id, title, last_active_at, batch_id, batch_input_file,
+    #            status, group_id, pinned_at, permission_mode,
+    #            parent_session_id, parent_title, forked_from_message_id,
+    #            historical) — matches list_sessions SELECT
     cur.fetchall.return_value = [
-        ('s1', '会话1', None, None, None, 'active', None, None, 'ask'),
-        ('s2', '会话2', None, None, None, 'closed', None, None, 'ask'),
+        ('s1', '会话1', None, None, None, 'active', None, None, 'ask',
+         None, None, None, False),
+        ('s2', '会话2', None, None, None, 'closed', None, None, 'ask',
+         None, None, None, True),
     ]
     conn.cursor.return_value = cur
 

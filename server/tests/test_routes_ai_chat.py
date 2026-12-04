@@ -622,21 +622,23 @@ def test_delete_session_cleans_everything(setup):
 def test_list_sessions_returns_user_sessions(setup):
     """SQL selects (id, title, last_active_at, batch_id, batch_input_file,
     status, group_id, pinned_at, permission_mode, parent_session_id,
-    parent_title, forked_from_message_id) so that batch-children get
-    synthesized "[批] <file>" titles and forks expose lineage. The mock row
-    must match that 12-tuple shape (the group query returns
+    parent_title, forked_from_message_id, historical) so that batch-children
+    get synthesized "[批] <file>" titles, forks expose lineage and old
+    non-pinned sessions are marked historical for the sidebar archive section.
+    The mock row must match that 13-tuple shape (the group query returns
     (id, name, icon, created_at, count) rows)."""
     from datetime import datetime
     client, cursor, oc, dev_h, _, _ = setup
     cursor.fetchall.side_effect = [
         # sessions: (id, title, last_active_at, batch_id, batch_input_file,
         #            status, group_id, pinned_at, permission_mode,
-        #            parent_session_id, parent_title, forked_from_message_id)
+        #            parent_session_id, parent_title, forked_from_message_id,
+        #            historical)
         [('sess_a', '会话A', datetime(2026, 9, 1, 10, 0, 0), None, None,
-          'active', None, None, 'ask', None, None, None),
+          'active', None, None, 'ask', None, None, None, False),
          ('sess_b', None, datetime(2026, 9, 1, 9, 0, 0), 'batch-1',
           'uploads/req-A.txt', 'active', None, None, 'ask',
-          None, None, None)],
+          None, None, None, True)],
         [],  # trace_analysis sessions
         [('g1', '历史会话', 'Folder', datetime(2026, 8, 1, 0, 0, 0), 0)],  # groups
     ]
@@ -649,6 +651,8 @@ def test_list_sessions_returns_user_sessions(setup):
     assert body['sessions'][0]['status'] == 'active'
     assert body['sessions'][0]['lastActiveAt'] == '2026-09-01T10:00:00'
     assert body['sessions'][0]['permissionMode'] == 'ask'
+    assert body['sessions'][0]['historical'] is False
+    assert body['sessions'][1]['historical'] is True
     assert body['groups'][0]['name'] == '历史会话'
 
 
