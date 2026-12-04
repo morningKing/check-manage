@@ -34,6 +34,7 @@ export default defineConfig({
       ignored: [
         '**/server/*.log',
         '**/server/logs/**',
+        '**/mcp-server/*.log',
         '**/.dev-ai-workspaces/**',
         '**/test-results/**',
         '**/playwright-report/**',

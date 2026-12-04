@@ -49,7 +49,9 @@ def publish_definition():
             timeout_policy=body.get('timeout_policy'),
             budget_policy=body.get('budget_policy'),
             approval_policy=body.get('approval_policy'),
-            compensation_policy=body.get('compensation_policy'))
+            compensation_policy=body.get('compensation_policy'),
+            # 传 definitionId 即同 id 发布新版本（定义不可变；旧版本保留可取）
+            def_id=(body.get('definitionId') or body.get('definition_id') or '').strip() or None)
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
     return jsonify(out), 201

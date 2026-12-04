@@ -14,7 +14,7 @@ def test_every_registered_tool_has_meta():
     from tools import _TOOLS
     from tools.registry import validate_registry
     validate_registry(set(_TOOLS))          # 不抛 = 全集一致
-    assert len(_TOOLS) == 31                 # 29 模块，memory 出 3 个（spec §5.1）
+    assert len(_TOOLS) == 70                 # 68 模块，memory 出 3 个（spec §5.1）
 
 
 def test_register_meta_rejects_bad_group():
