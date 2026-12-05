@@ -70,6 +70,40 @@ summary: {"spawned": true, "running_after_spawn": true, "final": true,
           "final_text": "\n\nSPAWNED\nFINAL:BG_PREP_DONE"}
 ```
 
+## 追加：3 子代理串行依赖 + 并行预热（2026-12-05）
+
+场景：A（主链，sleep 15）→ B（依赖 A，sleep 8 prep）→ C（依赖 B，sleep 8 prep）。
+父会话第 1 轮同时开 3 个 background task；B/C prep 先完成（父会话回
+`PREP_READY`），A 完成后用 `task_id=B_ID` 把 `A_RESULT=42` 追加给 B；B 完成
+后用 `task_id=C_ID` 把 `B_RESULT=84` 追加给 C；C 完成后父会话输出
+`FINAL_CHAIN:C_RESULT=168`。
+
+通过判据：
+
+- 父会话出现 5 个 background task part：`A work / B prep / C prep /
+  B continue / C continue`。
+- B/C 的 prep 完成时间早于 A（并行预热，sleep 8 vs 15）。
+- B 的后续输出含 `PREP_B_DONE` + `B_RESULT=84`；C 含 `PREP_C_DONE` +
+  `C_RESULT=168`（串行依赖通过 task_id 追加传递）。
+- 父会话最终含 `FINAL_CHAIN:C_RESULT=168`。
+- batch `completed`；无 `premature_finish / background_timeout /
+  background_lost`。
+
+2026-12-05 实测摘要：
+
+```text
+{"status":"completed",
+ "background_tasks":["A work","B continue","B prep","C continue","C prep"],
+ "A":true,"B_prep":true,"C_prep":true,"B_continue":true,"C_continue":true,
+ "final":true,"parallel_prep":true,"bad_events":[],
+ "times":{"A":1796471197033,"B_prep":1796471190169,"C_prep":1796471191795},
+ "final_tail":"SPAWNED ... PREP_READY PREP_READY FORWARDED_B FORWARDED_C
+               FINAL_CHAIN:C_RESULT=168"}
+```
+
+B/C prep 比 A 早约 5–7 秒完成；父会话跨 5 个后台 job、多轮回合保持
+`running`，最后才 `completed`——完成门没有提前收口。
+
 ## 清理
 
 探针结束后 `DELETE /ai/chat/batches/<id>`，终止后端与 OC serve，删除临时
