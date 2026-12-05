@@ -48,9 +48,10 @@ def _msg(mid, *, finished=True, finish='stop', content=None, running_tool=False)
             'content': content or [], 'error': None}
 
 
-def _injection(state='completed', job=JOB):
+def _injection(state='completed', job=JOB, desc='B prep'):
+    label = 'completed' if state == 'completed' else 'failed'
     return (f'<task id="{job}" state="{state}">\n'
-            f'<summary>Background task completed</summary>\n'
+            f'<summary>Background task {label}: {desc}</summary>\n'
             f'<task_result>BG_DONE</task_result>\n</task>')
 
 
@@ -58,12 +59,13 @@ def _injection(state='completed', job=JOB):
 # _background_job_state：真实回注 fixture
 # ---------------------------------------------------------------------------
 
-def _raw_bg_part(job=JOB, child=CHILD, status='completed'):
+def _raw_bg_part(job=JOB, child=CHILD, status='completed', desc='B prep'):
     return {'info': {'role': 'assistant'}, 'parts': [
         {'type': 'tool', 'tool': 'task', 'state': {
             'status': status,
             'metadata': {'background': True, 'jobId': job,
-                         'sessionId': child}}},
+                         'sessionId': child},
+            'input': {'description': desc}}},
         {'type': 'text', 'text': 'SPAWNED'}]}
 
 
@@ -115,6 +117,59 @@ def test_background_state_ignores_plain_task():
             'status': 'completed', 'metadata': {'sessionId': CHILD}}}]}]
     assert eng._background_job_state(raw) == {
         'jobs': {}, 'pending': {}, 'awaiting_reply': False}
+
+
+def test_background_state_reused_job_after_old_terminal_injection():
+    """复用 task_id 续跑：旧 prep 的完成回注不能关闭新起的 continue 实例。"""
+    raw = [
+        {'info': {'role': 'user'}, 'parts': [{'type': 'text', 'text': 'go'}]},
+        _raw_bg_part(desc='B prep'),   # B prep 启动
+        {'info': {'role': 'user'},
+         'parts': [{'type': 'text', 'text': _injection(desc='B prep')}]},
+        _raw_bg_part(desc='B continue'),   # B continue 用同一 job id 启动
+    ]
+    st = eng._background_job_state(raw)
+    assert JOB in st['pending']
+
+    raw2 = raw + [{'info': {'role': 'user'},
+                   'parts': [{'type': 'text',
+                              'text': _injection(desc='B continue')}]}]
+    st2 = eng._background_job_state(raw2)
+    assert st2['pending'] == {}
+
+
+def test_background_state_old_injection_arrives_after_new_instance():
+    """真实乱序：父会话先起 B continue，B prep 的完成回注随后才到。
+
+    旧回注 id 与新 job 相同，只能用 summary 里的 description 归属；
+    否则新 continue 会被误判成已完成（真实案例的根因）。
+    """
+    raw = [
+        {'info': {'role': 'user'}, 'parts': [{'type': 'text', 'text': 'go'}]},
+        _raw_bg_part(desc='B prep'),        # idx1
+        _raw_bg_part(desc='B continue'),    # idx2：B prep 回注还没到就续跑
+        {'info': {'role': 'user'},
+         'parts': [{'type': 'text',
+                    'text': _injection(desc='B prep')}]},   # idx3 旧回注晚到
+    ]
+    assert JOB in eng._background_job_state(raw)['pending']
+
+    raw2 = raw + [{'info': {'role': 'user'},
+                   'parts': [{'type': 'text',
+                              'text': _injection(desc='B continue')}]}]
+    assert eng._background_job_state(raw2)['pending'] == {}
+
+
+def test_background_state_extend_same_job_closed_by_single_injection():
+    """extend 追加（同 job 两条 task part）只需一条终态回注即可收口。"""
+    raw = [
+        {'info': {'role': 'user'}, 'parts': [{'type': 'text', 'text': 'go'}]},
+        _raw_bg_part(),
+        _raw_bg_part(),
+        {'info': {'role': 'user'},
+         'parts': [{'type': 'text', 'text': _injection()}]},
+    ]
+    assert eng._background_job_state(raw)['pending'] == {}
 
 
 def test_raw_has_open_delegation_background():

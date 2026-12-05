@@ -104,6 +104,12 @@ summary: {"spawned": true, "running_after_spawn": true, "final": true,
 B/C prep 比 A 早约 5–7 秒完成；父会话跨 5 个后台 job、多轮回合保持
 `running`，最后才 `completed`——完成门没有提前收口。
 
+## 可复用案例
+
+- [health-endpoint-3-agent](./cases/health-endpoint-3-agent/README.md)：
+  真实小工程任务（A 实现代码、B 并行准备测试后续跑、C 并行准备文档后续跑），
+  含父/子代理完整提示词、输入规格、产物与实测轨迹。
+
 ## 清理
 
 探针结束后 `DELETE /ai/chat/batches/<id>`，终止后端与 OC serve，删除临时

@@ -164,8 +164,10 @@ B continue：
 
 ## 7. 写法细节
 
-1. **`description` 唯一且可识别**。完成回注带
-   `<summary>Background task completed: <description></summary>`，父会话靠它区分是谁完成。不要都写 "task"。
+1. **`description` 唯一且可识别（平台也依赖它）**。完成回注带
+   `<summary>Background task completed: <description></summary>`：父会话靠它区分是谁完成；
+   平台也靠它把回注归属到同一 `task_id` 的某一次 job 实例（prep 与 continue 必须不同，
+   且不要中途改）。不要都写 "task"。
 2. **让模型复制 `task_id`**。明确写"从返回的 `<task id="...">` 中复制"；不要让模型自己编 id。
 3. **prep prompt 里不能出现上游结果**。一旦依赖上游，提前跑就是白做。
 4. **明确"不要 sleep / 轮询 / 检查后台状态"**。OpenCode 会自动回注并唤醒父会话；轮询只会烧 token。
@@ -220,6 +222,8 @@ B continue：
 
 ## 11. 相关文档
 
+- 真实案例（health 端点 + 测试 + 文档，含提示词与产物）：
+  [health-endpoint-3-agent](../../../e2e/manual/background-subagents/cases/health-endpoint-3-agent/README.md)
 - 设计/接入细节：[后台子代理接入](../../design/ai/background-subagents.md)
 - 批任务使用：[AI 批任务](./batch-tasks.md)
 - 编排 DAG（复杂依赖优先用这个）：[AI 编排管理](./orchestration.md)

@@ -867,7 +867,7 @@ def _background_job_state(raw) -> dict:
     （完成门/对账/持久化短路），关闭时零影响。
     """
     jobs: dict = {}
-    for m in raw or []:
+    for idx, m in enumerate(raw or []):
         for p in (m.get('parts') or m.get('content') or []):
             if p.get('tool') != 'task':
                 continue
@@ -876,8 +876,24 @@ def _background_job_state(raw) -> dict:
                 continue
             child = str(meta.get('sessionId') or '')
             job = str(meta.get('jobId') or child or '')
-            if job:
-                jobs[job] = {'job': job, 'child_sid': child, 'state': 'running'}
+            if not job:
+                continue
+            info = jobs.setdefault(job, {
+                'job': job, 'child_sid': child, 'instances': []})
+            if child:
+                info['child_sid'] = child
+            # 每次 task 调用是一条独立实例：复用同一 task_id 续跑/追加时，
+            # 只有发生在它**之后**、且 summary 描述匹配的终态回注才能关闭它。
+            # 旧回注可能**晚于**新实例到达（真实案例：父会话在 B prep 回注
+            # 之前就用同一 task_id 起了 B continue，随后 B prep 的回注才到），
+            # 只看 id+顺序会把新 job 误判成已完成；description 是区分同一
+            # session 上多次 job 的唯一稳定标识。
+            inp = (p.get('state') or {}).get('input') or {}
+            info['instances'].append({
+                'start_idx': idx,
+                'state': 'running',
+                'description': str(inp.get('description') or ''),
+            })
     if not jobs:
         return {'jobs': {}, 'pending': {}, 'awaiting_reply': False}
     id_to_job: dict = {}
@@ -899,13 +915,28 @@ def _background_job_state(raw) -> dict:
             str(p.get('text') or '')
             for p in (m.get('parts') or m.get('content') or [])
             if p.get('type') == 'text')
+        sum_match = _BG_TASK_SUMMARY_RE.search(text)
+        inj_desc = (sum_match.group(1) or '').strip() if sum_match else ''
         for job_id, state in _BG_TASK_TAG_RE.findall(text):
             job = id_to_job.get(job_id)
             if not job:
                 continue
-            if state != 'running':
-                jobs[job]['state'] = state or 'completed'
-                last_terminal_idx = idx
+            if state == 'running':
+                continue
+            for inst in jobs[job]['instances']:
+                if inst['start_idx'] >= idx:
+                    continue
+                # 描述可用时按描述精确归属；任一侧为空则退回 id+顺序
+                # （兼容没有 summary 的旧 envelope/测试 fixture）。
+                if inj_desc and inst.get('description') \
+                        and inst['description'] != inj_desc:
+                    continue
+                inst['state'] = state or 'completed'
+            last_terminal_idx = idx
+    for info in jobs.values():
+        running = any(i['state'] == 'running' for i in info['instances'])
+        info['state'] = 'running' if running else (
+            info['instances'][-1]['state'] if info['instances'] else 'completed')
     pending = {job: info['child_sid'] for job, info in jobs.items()
                if info['state'] == 'running'}
     return {'jobs': jobs, 'pending': pending,
@@ -916,6 +947,12 @@ def _background_job_state(raw) -> dict:
 # 属性顺序固定，但用宽松匹配防未来小版本换序。
 _BG_TASK_TAG_RE = re.compile(
     r'<task\b[^>]*\bid="([^"]+)"[^>]*\bstate="([^"]+)"')
+
+# `<summary>Background task completed: B prep</summary>` —— 回注里的 description。
+# 同一子会话可能被 task_id 复用多次，id 相同而 description 不同；这是把回注
+# 归属到具体 job 实例的稳定标识。
+_BG_TASK_SUMMARY_RE = re.compile(
+    r'Background task (?:completed|failed):\s*(.*?)\s*</summary>', re.S)
 
 
 def _has_background_marker(msgs) -> bool:

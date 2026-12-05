@@ -41,8 +41,13 @@
 
 - assistant tool part：`state.metadata.background === true`，取
   `jobId`/`sessionId`（1.19.3 同值，两键都认）。
-- user 消息文本：`<task id="…" state="completed|error">` 为终态回注。
-- `pending`：有 job 但没有终态回注。
+- **每个 task part 是一条独立实例**（`start_idx` + `description`）：同一
+  `task_id` 会被 prep/continue 复用多次，id 相同而 description 不同；
+  终态回注只关闭「发生在它之前且 description 匹配」的实例。旧回注即使在
+  新实例启动之后才到达，也不会误关新 job。
+- user 消息文本：`<task id="…" state="completed|error">` 为终态回注；
+  其 `<summary>Background task completed: <description></summary>` 提供归属描述。
+- `pending`：有实例但没有匹配的终态回注。
 - `awaiting_reply`：最后一条终态回注出现在最后一条 assistant 之后
   （父会话还没回应）。
 
@@ -112,7 +117,11 @@ serve 重启导致 job 丢失，就由这条"无进展窗口 → lost → requeu
   前端也不会自动刷新；本期只覆盖批任务/编排 agent step。
 - **serve 重启**：后台 job 丢；平台按 lost 窗口重排，不能从中间恢复。
 - **识别格式**：依赖 OC 的 task part metadata 与合成回注 envelope；OC 改格式
-  时宁可超时也不误判（回注正则见 `_BG_TASK_TAG_RE`）。
+  时宁可超时也不误判（回注正则见 `_BG_TASK_TAG_RE` / `_BG_TASK_SUMMARY_RE`）。
+- **description 必须区分 prep/continue**：同一 `task_id` 的多次 job 仅靠
+  id 无法区分；平台用 `<summary>` 的 description 归属到 task part 实例。
+  若模型对 prep 和 continue 使用相同 description，旧回注可能误关新实例
+  （提示词指南已要求唯一 description）。
 
 ## 6. 关键代码
 
@@ -126,10 +135,12 @@ serve 重启导致 job 丢失，就由这条"无进展窗口 → lost → requeu
 
 ## 7. 验证
 
-- 单测：`pytest server/tests/test_batch_background_subagents.py -q`（16 例）
+- 单测：`pytest server/tests/test_batch_background_subagents.py -q`（19 例，
+  含同一 task_id 复用/旧回注乱序的归属回归）
 - 回归：`pytest server/tests/test_batch_finish_guarantee.py
   server/tests/test_batch_completion.py server/tests/test_batch_engine.py
   server/tests/test_batch_pause_and_guards.py
   server/tests/test_batch_lease_heartbeat.py
   server/tests/test_batch_stall_diagnosis.py -q`
-- 真链路：`e2e/manual/background-subagents/README.md`（需 dev 栈 + 真实模型）
+- 真链路：`e2e/manual/background-subagents/README.md`（需 dev 栈 + 真实模型）；
+  可复用案例：[cases/health-endpoint-3-agent](../../../e2e/manual/background-subagents/cases/health-endpoint-3-agent/README.md)
