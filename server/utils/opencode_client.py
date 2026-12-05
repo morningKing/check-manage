@@ -32,6 +32,19 @@ class OpenCodeClient:
     def _url(self, path: str) -> str:
         return f"{self.base_url}{path}"
 
+    @staticmethod
+    def _require_session_id(opencode_session_id) -> str:
+        """Reject empty/None ids before any HTTP call.
+
+        会话行在 OpenCode 创建失败/导入/DB 种子等场景下可能没有 oc id；此前
+        这类会话会被拼成 `/session/None/message` 发给 OpenCode，换回一个 500
+        与一整段 ERROR 栈（生产实测）。这里在客户端边界统一拦下，语义明确
+        且不发请求。"""
+        sid = opencode_session_id.strip() if isinstance(opencode_session_id, str) else ''
+        if not sid:
+            raise OpenCodeError('missing opencode session id')
+        return sid
+
     def create_session(self, *, directory: str, title: str = "") -> str:
         t0 = time.monotonic()
         try:
@@ -55,6 +68,7 @@ class OpenCodeClient:
         return oc_id
 
     def delete_session(self, opencode_session_id: str) -> None:
+        opencode_session_id = self._require_session_id(opencode_session_id)
         try:
             resp = requests.delete(
                 self._url(f"/session/{opencode_session_id}"),
@@ -72,6 +86,7 @@ class OpenCodeClient:
         and ``info.time.completed`` — a *deterministic* completion signal, unlike
         the one-shot ``session.idle`` event the batch worker used to race for.
         """
+        opencode_session_id = self._require_session_id(opencode_session_id)
         params = {"directory": directory} if directory else None
         resp = requests.get(
             self._url(f"/session/{opencode_session_id}/message"),
@@ -110,6 +125,7 @@ class OpenCodeClient:
         /provider `variants` map (e.g. low/high/max). Sent as the top-level
         prompt_async field; empty keeps the model default.
         """
+        opencode_session_id = self._require_session_id(opencode_session_id)
         parts = [{"type": "text", "text": content}]
         for img in (image_parts or []):
             parts.append({"type": "file", "mime": img.get("mime") or "image/png",
@@ -193,6 +209,7 @@ class OpenCodeClient:
 
     def run_command(self, opencode_session_id: str, command: str, arguments: str = "",
                     model: str = "", directory: str = "") -> None:
+        opencode_session_id = self._require_session_id(opencode_session_id)
         body = {"command": command, "arguments": arguments}
         # NOTE: unlike prompt_async (which wants {providerID, modelID}), the command
         # endpoint wants `model` as a "provider/model" STRING (verified live; object -> 400).
@@ -211,6 +228,7 @@ class OpenCodeClient:
     def abort_session(self, opencode_session_id: str, directory: str = "") -> None:
         """Abort the in-flight turn for this session. OpenCode then emits a
         session.idle on the SSE so the UI clears its "thinking" state."""
+        opencode_session_id = self._require_session_id(opencode_session_id)
         params = {"directory": directory} if directory else None
         resp = requests.post(
             self._url(f"/session/{opencode_session_id}/abort"),
@@ -227,6 +245,7 @@ class OpenCodeClient:
         timeout and no read timeout. Body is the {providerID, modelID} OBJECT
         form (verified live on opencode 1.2.26: {} → 400 invalid_type on both
         paths — unlike /command, which wants a "provider/model" string)."""
+        opencode_session_id = self._require_session_id(opencode_session_id)
         params = {"directory": directory} if directory else None
         resp = requests.post(
             self._url(f"/session/{opencode_session_id}/summarize"),
@@ -320,6 +339,7 @@ class OpenCodeClient:
         撤销态在 ['revert']（{messageID, partID, snapshot, diff}）。
         回合运行中 → 409 SessionBusyError（requests.HTTPError，E5）。
         不存在的 messageID → 200 且无 revert 态（E6，调用方必须校验）。"""
+        opencode_session_id = self._require_session_id(opencode_session_id)
         params = {"directory": directory} if directory else None
         resp = requests.post(
             self._url(f"/session/{opencode_session_id}/revert"),
@@ -332,6 +352,7 @@ class OpenCodeClient:
                          directory: str = "") -> None:
         """撤销重做（v1 API；OC2 迁移点：DELETE /api/session/:id/revert）。
         还原文件 + 清撤销标记；无撤销态时 no-op（E4）。"""
+        opencode_session_id = self._require_session_id(opencode_session_id)
         params = {"directory": directory} if directory else None
         resp = requests.post(
             self._url(f"/session/{opencode_session_id}/unrevert"),
@@ -359,6 +380,7 @@ class OpenCodeClient:
         克隆。返回新会话对象（['id'] 为 ses* 新 id；同 directory、parentID
         为空、标题追加 (fork #N)）。复制出的消息 id 全部重建，parts 与
         time.created 保真。"""
+        opencode_session_id = self._require_session_id(opencode_session_id)
         params = {"directory": directory} if directory else None
         body = {"messageID": message_id} if message_id else {}
         resp = requests.post(
@@ -374,6 +396,7 @@ class OpenCodeClient:
         必须把 OC 会话迁过去，否则会话 directory 指向源工作区（权限/工具
         cwd/快照全部错位）。moveChanges=False：本地未提交改动不随迁——
         新工作区已经是源工作区的完整副本。"""
+        opencode_session_id = self._require_session_id(opencode_session_id)
         resp = requests.post(
             self._url("/experimental/control-plane/move-session"),
             json={"sessionID": opencode_session_id,

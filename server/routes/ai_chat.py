@@ -247,7 +247,32 @@ def create_session():
     # 4) ask OpenCode to start a session bound to this workspace (directory query param)
     # OC2 适配：按刚落库的栈取 client（v2 时 create_session 打到 V2 serve）
     client = _oc_registry.runtime_for(_oc_kind).get_client()
-    opencode_session_id = client.create_session(directory=workspace_path, title='新会话')
+    try:
+        opencode_session_id = client.create_session(directory=workspace_path, title='新会话')
+    except Exception:
+        # 不留孤儿行：OC 创建失败（serve 未起/超时）时删掉刚落库的会话与工作区。
+        # 否则侧栏会留下 opencode_session_id=NULL 的 active 会话，用户点开时
+        # 辅助扫描会拿 None 拼 /session/None/message，换回 OC 500 + ERROR 栈。
+        logger.exception('create_session: opencode create failed session=%s', session_id)
+        try:
+            with get_db() as conn:
+                conn.cursor().execute(
+                    "DELETE FROM ai_chat_sessions WHERE id = %s AND user_id = %s",
+                    (session_id, user['userId']))
+        except Exception:
+            logger.warning('create_session: orphan row cleanup failed session=%s',
+                           session_id, exc_info=True)
+        try:
+            cleanup_session_workspace(AI_WORKSPACE_ROOT, user['userId'], session_id)
+        except Exception:
+            logger.warning('create_session: workspace cleanup failed session=%s',
+                           session_id, exc_info=True)
+        return jsonify({
+            'error': '创建 AI 会话失败，请稍后重试',
+            'code': 'OPENCODE_SESSION_CREATE_FAILED',
+            'retryable': True,
+            'operation': 'create_session',
+        }), 502
 
     # 5) persist opencode_session_id
     with get_db() as conn:
@@ -2012,6 +2037,10 @@ def _midturn_snapshot_events(client, opencode_session_id: str, directory: str) -
     的回合由持久化历史收敛，无需爆发。REST 失败静默跳过——爆发是增强，
     不是事件流的前提。爆发与实时订阅之间有一个亚秒窗口的事件不重发，
     part 快照本身是幂等 upsert，由后续快照/回合收敛兜底。"""
+    if not opencode_session_id:
+        # 尚未关联 OC 的会话（创建失败遗留/导入/种子）没有回合可取——直接跳过，
+        # 不能让 get_messages(None) 拼出 /session/None/message。
+        return []
     try:
         msgs = client.get_messages(opencode_session_id, directory=directory) or []
     except Exception:  # noqa: BLE001
@@ -2727,6 +2756,10 @@ def _child_session_agents(client, sess) -> dict:
     （agent 名）。取不到就返回空 dict（fail-closed：宁可让人等一下重开会话，
     也不把别的会话的请求当自家的放行）。"""
     out: dict = {}
+    if not sess[2]:
+        # 会话未关联 OC（创建失败遗留/导入/DB 种子）：没有消息流可扫，也不该
+        # 拿 None 拼 /session/None/message 打 OpenCode（会换回 500 + ERROR 栈）。
+        return out
     try:
         raw = client.get_messages(sess[2], directory=sess[4]) or []
     except Exception:

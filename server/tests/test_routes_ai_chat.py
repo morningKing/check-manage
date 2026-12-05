@@ -2090,3 +2090,49 @@ def test_auto_session_title_helper_normalizes_and_falls_back():
     assert len(_auto_session_title('x' * 800)) == 500
     assert _auto_session_title('', ['/tmp/ws/uploads/需求.docx']) == '需求.docx'
     assert _auto_session_title('', None) == ''
+
+
+def test_create_session_oc_failure_cleans_orphan_row_and_workspace(setup):
+    """OC 创建失败不得留下 opencode_session_id=NULL 的孤儿会话行。
+
+    生产现象：孤儿会话被点开时，pending-question/permission 的辅助扫描会拿
+    None 拼 /session/None/message，OC 回 500 + ERROR 栈。创建失败即回滚。"""
+    from utils.workspace import session_path
+    client, cursor, oc, dev_h, _, ws_root = setup
+    oc.create_session.side_effect = RuntimeError('oc serve down')
+
+    resp = client.post('/ai/chat/sessions', json={}, headers=dev_h)
+    assert resp.status_code == 502
+    body = resp.get_json()
+    assert body['code'] == 'OPENCODE_SESSION_CREATE_FAILED'
+    assert body['retryable'] is True
+
+    inserts = [c for c in cursor.execute.call_args_list
+               if 'INSERT INTO ai_chat_sessions' in str(c.args[0])]
+    assert inserts, '应先插入会话行再调 OC'
+    sid = inserts[0].args[1][0]
+    sqls = [str(c.args[0]) for c in cursor.execute.call_args_list]
+    assert any('DELETE FROM ai_chat_sessions' in s for s in sqls), '失败后应删除孤儿行'
+    assert not session_path(str(ws_root), 'user-1', sid).exists(), '工作区应被清理'
+
+
+def test_child_session_agents_skips_missing_opencode_id():
+    """无 OC id 的会话不发起 /session/None/message（生产 ERROR 的直接根因）。"""
+    from unittest.mock import MagicMock
+    from routes.ai_chat import _child_session_agents, _midturn_snapshot_events
+
+    c = MagicMock()
+    sess = ('sess_x', 'user-1', None, 'active', '/tmp/ws', None, None)
+    assert _child_session_agents(c, sess) == {}
+    c.get_messages.assert_not_called()
+
+    # 有 id 时照常读取（行为不回归）
+    c.get_messages.return_value = []
+    sess2 = ('sess_x', 'user-1', 'oc_1', 'active', '/tmp/ws', None, None)
+    assert _child_session_agents(c, sess2) == {}
+    c.get_messages.assert_called_once_with('oc_1', directory='/tmp/ws')
+
+    # 中途快照爆发同样跳过（SSE 打开无 OC 会话时不再打 None）
+    c.reset_mock()
+    assert _midturn_snapshot_events(c, None, '/tmp/ws') == []
+    c.get_messages.assert_not_called()

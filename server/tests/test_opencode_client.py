@@ -149,6 +149,30 @@ def test_send_prompt_async_omits_directory_when_empty():
     assert kwargs.get("params") is None
 
 
+def test_missing_session_id_rejected_before_http():
+    """空/None 的 oc id 必须在客户端边界拦下（不能拼 /session/None/...）。"""
+    from utils.opencode_client import OpenCodeClient, OpenCodeError
+
+    c = OpenCodeClient("http://127.0.0.1:4096")
+    with patch("utils.opencode_client.requests.get") as get, \
+         patch("utils.opencode_client.requests.post") as post, \
+         patch("utils.opencode_client.requests.delete") as delete:
+        calls = [
+            lambda: c.get_messages(None),
+            lambda: c.get_messages(""),
+            lambda: c.delete_session(None),
+            lambda: c.send_prompt_async(None, "x"),
+            lambda: c.abort_session(None),
+            lambda: c.summarize_session(None, "p", "m"),
+        ]
+        for call in calls:
+            with pytest.raises(OpenCodeError, match="missing opencode session id"):
+                call()
+        get.assert_not_called()
+        post.assert_not_called()
+        delete.assert_not_called()
+
+
 def test_list_mcp_scopes_by_directory_and_returns_servers():
     fake_resp = MagicMock()
     fake_resp.status_code = 200
