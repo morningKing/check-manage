@@ -25,6 +25,10 @@ test('运行日志页：跟尾出现 / 暂停停刷 / 继续补拉 / 筛选计�
   await gotoWithAuth(page, '/admin/logs')
   const pane = page.locator('[data-test="log-pane"]')
   await expect(pane).toBeVisible({ timeout: 30_000 })
+  // 2026-12-05 排障回归：白名单已移除从未有写侧的日志条目，不得再渲染这些空页签
+  for (const dead of ['flask-stdout', 'flask-stderr', 'server', 'proxy-run', 'proxy-opencode']) {
+    await expect(page.locator(`[data-test="file-${dead}"]`)).toHaveCount(0)
+  }
   await expect(pane).toContainText(`${tk}-A`, { timeout: 15_000 })
   await screenshot(page, 'admin-log-viewer-live')
 
