@@ -119,7 +119,25 @@ def serve_env(base: dict | None = None) -> dict:
         _val = (os.environ.get(_var) or '').strip()
         if _val:
             env[_var] = _val
+    # 后台子代理（OC 1.19.3 实验能力）：平台总闸开启时注入 OC 变量；显式配了
+    # OC 自身变量也视为开启（压测/排障入口）。与 config.background_subagents_active
+    # 同一口径——只开 OC 门会留下「OC 允许、批完成判定不认识」的半开状态。
+    if background_subagents_enabled():
+        env['OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS'] = 'true'
     return env
+
+
+def background_subagents_enabled() -> bool:
+    """平台是否启用后台子代理能力（零依赖实现，口径对齐 config）。
+
+    本模块被 proxy.py 与 Flask 侧共用且刻意不加载 config 模块，所以这里直接
+    读环境变量；两处判据必须一致，测试会锁。"""
+    for _var in ('AI_BACKGROUND_SUBAGENTS',
+                 'OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS'):
+        _raw = (os.environ.get(_var, '') or '').strip().lower()
+        if _raw in ('1', 'true', 'yes', 'on'):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
