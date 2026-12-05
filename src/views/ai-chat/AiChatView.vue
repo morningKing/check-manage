@@ -10,6 +10,7 @@ import {
 import {
   Plus, Top, EditPen, Close, Document, Loading, Picture,
   Refresh, ArrowRight, ArrowDown, Delete, Brush, Clock,
+  Star, StarFilled,
   ChatDotRound, Tickets, Search, BellFilled, MuteNotification, WarningFilled, Link,
   Expand, Fold,
   DataAnalysis, FolderAdd,
@@ -1890,7 +1891,7 @@ function onKey(e: Event) {
             <!-- 置顶会话：钉在列表最上方（不改分组归属，取消后回原位） -->
             <template v-if="store.pinnedSessions.length">
               <div class="pin-group__head" data-test="pinned-group-head">
-                <ElIcon class="section-icon"><Top /></ElIcon>
+                <ElIcon class="section-icon"><Star /></ElIcon>
                 置顶
                 <span class="pin-group__count">{{ store.pinnedSessions.length }}</span>
               </div>
@@ -1900,7 +1901,7 @@ function onKey(e: Event) {
                 :class="{ active: s.id === activeId, 'is-closed': s.status === 'closed' }"
                 @click="selectSession(s.id)"
               >
-                <ElIcon class="pinned-item__pin"><Top /></ElIcon>
+                <ElIcon class="pinned-item__pin"><StarFilled /></ElIcon>
                 <SessionTitle class="session-item__title" :text="s.title || '新会话'" />
                 <ElIcon v-if="store.isSessionRunning(s.id)" class="session-item__running is-loading" title="执行中"><Loading /></ElIcon>
                 <SessionRowActions
@@ -2748,13 +2749,15 @@ function onKey(e: Event) {
 .ai-sidebar__section-head {
   display: flex; align-items: center; gap: 4px;
   margin: 10px 8px 4px; padding: 2px 4px; border-radius: 4px;
-  font-size: 12px; color: var(--el-text-color-secondary); font-weight: 600;
+  /* 一级目录字号与子项（.session-item 14px）对齐，靠字重/颜色区分层级——
+     此前 12px 比子项明显小，视觉不协调 */
+  font-size: 14px; color: var(--el-text-color-secondary); font-weight: 600;
   cursor: pointer; user-select: none;
 }
 .ai-sidebar__section-head:hover { background: var(--el-fill-color-light); }
-.ai-sidebar__section-head .caret { font-size: 12px; }
-.ai-sidebar__section-head .section-icon { font-size: 12px; }
-.ai-sidebar__section-head .el-button { margin-left: auto; }
+.ai-sidebar__section-head .caret { font-size: 13px; }
+.ai-sidebar__section-head .section-icon { font-size: 14px; }
+.ai-sidebar__section-head .el-button { margin-left: auto; font-size: 12.5px; }
 .ai-sidebar__sessions-wrap {
   flex: 1;
   display: flex;
