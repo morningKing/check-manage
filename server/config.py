@@ -111,6 +111,17 @@ AI_WORKSPACE_QUOTA_MB = _to_int(os.getenv('AI_WORKSPACE_QUOTA_MB'), 0)
 # P1 §9.3：终态批次工作区保留天数（scheduler 每日回收）；ai_batch_events 保留天数
 AI_WORKSPACE_RETENTION_DAYS = _to_int(os.getenv('AI_WORKSPACE_RETENTION_DAYS'), 30)
 AI_BATCH_EVENT_RETENTION_DAYS = _to_int(os.getenv('AI_BATCH_EVENT_RETENTION_DAYS'), 180)
+# 后台子代理（OpenCode 1.19.3 实验能力）：task(background=true) + task_id 追加。
+# 全局部署级开关，默认关闭。关闭时批任务完成判定/abort/对账走原路径，行为与
+# 历史版本一致；开启后仅对真的出现 background task part 的批 child 启用完成门
+# （未使用 background 的 child 只多一次内存标记扫描，不新增 REST 调用）。
+AI_BACKGROUND_SUBAGENTS = _to_bool(os.getenv('AI_BACKGROUND_SUBAGENTS'), False)
+# 后台 job 总等待上限（秒）：超时 abort 父会话 + pending 子会话，走可重试失败。
+AI_BATCH_BACKGROUND_WAIT_SEC = max(
+    1, _to_int(os.getenv('AI_BATCH_BACKGROUND_WAIT_SEC'), 900))
+# 对账器判定「后台 job 已丢失」的无进展窗口（秒）。
+AI_BATCH_BACKGROUND_LOST_SEC = max(
+    1, _to_int(os.getenv('AI_BATCH_BACKGROUND_LOST_SEC'), 300))
 # Long-turn in-app notification (F9): when an interactive agent turn runs at
 # least this many seconds, the session owner gets a notification-center entry
 # on completion (even if the tab was closed). 0 disables.
@@ -167,6 +178,18 @@ if AI_OC_RUNTIME_DEFAULT not in ('v1', 'v2'):
 MEMORY_BACKEND = os.getenv('MEMORY_BACKEND', 'mem0').strip().lower()
 if MEMORY_BACKEND not in ('mem0', 'local'):
     MEMORY_BACKEND = 'mem0'
+
+
+def background_subagents_active() -> bool:
+    """平台是否启用后台子代理能力（单一判据）。
+
+    两个入口都认：平台的 ``AI_BACKGROUND_SUBAGENTS``，以及 OpenCode 自身的
+    ``OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS``（压测/排障时可能只设了
+    后者）。如果只开 OC 门、平台门没开，就会出现「OC 允许 background，但批
+    完成判定不认识后台 job」的错位；合并判据避免这种半开状态。
+    """
+    return bool(AI_BACKGROUND_SUBAGENTS) or _to_bool(
+        os.getenv('OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS'), False)
 
 
 def get_default_chat_model() -> str:
