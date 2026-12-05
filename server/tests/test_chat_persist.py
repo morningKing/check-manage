@@ -54,6 +54,37 @@ def test_apply_event_captures_meta_and_tool_duration():
     assert meta == {'durationMs': 4400, 'tokensInput': 18886, 'tokensOutput': 159, 'cost': 0.002}
 
 
+def test_part_windows_feed_generation_ms_and_survive_message_updated():
+    """token 速度分母取 text/reasoning part 的 time 窗口；晚到的 message.updated
+    不能把它覆盖掉；同一 part 的增量更新按最后一次窗口覆盖（不重复累加）。"""
+    from utils.chat_persist import new_state, apply_event
+    from utils.ai_message_meta import aggregate_metas, public_meta
+    s = new_state()
+    apply_event(s, _ev('message.updated',
+        {'info': {'role': 'assistant', 'id': 'm1', 'sessionID': 'oc'}}), 'oc')
+    # 同一 part 先到一段、再增量推后 end（最终窗口 2000→4000 = 2000ms）
+    apply_event(s, _ev('message.part.updated',
+        {'part': {'id': 'p1', 'messageID': 'm1', 'type': 'text', 'text': 'a',
+                  'sessionID': 'oc', 'time': {'start': 2000, 'end': 2600}}}), 'oc')
+    apply_event(s, _ev('message.part.updated',
+        {'part': {'id': 'p1', 'messageID': 'm1', 'type': 'text', 'text': 'ab',
+                  'sessionID': 'oc', 'time': {'start': 2000, 'end': 4000}}}), 'oc')
+    # 工具执行（不计入生成窗口）
+    apply_event(s, _ev('message.part.updated',
+        {'part': {'id': 'p2', 'messageID': 'm1', 'type': 'tool', 'tool': 'bash',
+                  'state': {'status': 'completed', 'output': 'ok',
+                            'time': {'start': 4000, 'end': 7000}}, 'sessionID': 'oc'}}), 'oc')
+    # 最终 message.updated 晚于 part 到达：不得覆盖 generationMs
+    apply_event(s, _ev('message.updated',
+        {'info': {'role': 'assistant', 'id': 'm1', 'sessionID': 'oc',
+                  'time': {'created': 1000, 'completed': 10000},
+                  'tokens': {'input': 10, 'output': 60}, 'cost': 0}}), 'oc')
+    meta = public_meta(aggregate_metas(list(s['meta_by_msg'].values())))
+    assert meta['durationMs'] == 9000
+    assert meta['generationMs'] == 2000        # 2000→4000，工具 4000→7000 不计
+    assert meta['tokensOutput'] == 60
+
+
 def test_apply_event_ignores_other_session():
     from utils.chat_persist import new_state, apply_event
     s = new_state()

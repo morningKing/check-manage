@@ -35,10 +35,10 @@ const speedText = computed(() => {
 const speedTitle = computed(() => {
   const parts: string[] = []
   if (props.usage.lastTokPerSec != null)
-    parts.push(`最近回合 ${Math.round(props.usage.lastTokPerSec)} tok/s`)
+    parts.push(`最近回合 ${Math.round(props.usage.lastTokPerSec)} tok/s（按文本生成窗口，不含工具/排队）`)
   if (props.usage.avgTokPerSec != null)
-    parts.push(`会话平均 ${Math.round(props.usage.avgTokPerSec)} tok/s`)
-  return parts.join('，')
+    parts.push(`会话平均 ${Math.round(props.usage.avgTokPerSec)} tok/s（Σ输出 / Σ生成窗口）`)
+  return parts.join('；')
 })
 
 // 「稍后」只压住本轮危险提示；水位回落到 90% 以下后重新武装，再次越线仍会

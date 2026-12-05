@@ -9,10 +9,14 @@ and cost per turn (and per tool call). Shared by the interactive persist path
 from datetime import datetime, timezone
 
 
-def meta_from_info(info):
-    """Per-message meta from an assistant message `info`, or None if it never
-    completed (no duration to report). Shape:
-        {durationMs, tokensInput, tokensOutput, cost}
+def meta_from_info(info, parts=None):
+    """Per-message meta from an assistant message `info` (+ optional raw parts), or
+    None if it never completed (no duration to report). Shape:
+        {durationMs, tokensInput, tokensOutput, cost, generationMs?}
+
+    `generationMs` 是**真实生成窗口**（text/reasoning part 的 time.start→end
+    之和），用于 token 速度 = tokensOutput / generationMs。缺省不带该键
+    （旧消息/上游不报 part 时间），前端不拿毛时长冒充生成速度。
     """
     if not isinstance(info, dict):
         return None
@@ -21,7 +25,7 @@ def meta_from_info(info):
     if not created or not completed:
         return None
     tok = info.get('tokens') or {}
-    return {
+    meta = {
         'durationMs': max(0, int(completed) - int(created)),
         'tokensInput': int(tok.get('input') or 0),
         'tokensOutput': int(tok.get('output') or 0),
@@ -29,6 +33,35 @@ def meta_from_info(info):
         '_created': int(created),
         '_completed': int(completed),
     }
+    gen_ms = generation_ms_from_parts(parts)
+    if gen_ms:
+        meta['generationMs'] = gen_ms
+    return meta
+
+
+def generation_ms_from_parts(parts):
+    """文本/推理 part 的生成窗口之和（OpenCode part.time {start,end}，epoch ms）。
+
+    多个 part 逐段相加：工具执行/等待子代理的间隙天然不计入——此前用整条
+    assistant 消息的 created→completed 当分母，工具与排队时间把速度压得远低于
+    实际生成速度（用户报障「token 速度不准」的根因）。无任何可用窗口 → None
+    （不伪造样本）。"""
+    total = 0
+    seen = False
+    for p in parts or []:
+        if not isinstance(p, dict) or p.get('type') not in ('text', 'reasoning'):
+            continue
+        t = p.get('time') or {}
+        s, e = t.get('start'), t.get('end')
+        if s is None or e is None:
+            continue
+        try:
+            s, e = int(s), int(e)
+        except (TypeError, ValueError):
+            continue
+        seen = True
+        total += max(0, e - s)
+    return total if seen else None
 
 
 def aggregate_metas(metas):
@@ -47,7 +80,8 @@ def aggregate_metas(metas):
         return None
     created = min(m['_created'] for m in usable)
     completed = max(m['_completed'] for m in usable)
-    return {
+    gen_total = sum(int(m.get('generationMs') or 0) for m in usable)
+    out = {
         'durationMs': max(0, completed - created),
         'tokensInput': max(m['tokensInput'] for m in usable),
         'tokensOutput': sum(m['tokensOutput'] for m in usable),
@@ -55,6 +89,10 @@ def aggregate_metas(metas):
         '_created': created,
         '_completed': completed,
     }
+    # 回合生成窗口：消息级窗口之和（工具间隙不计）；无样本则不带键
+    if gen_total > 0:
+        out['generationMs'] = gen_total
+    return out
 
 
 def public_meta(meta, with_anchor=False):

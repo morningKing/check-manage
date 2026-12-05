@@ -112,6 +112,26 @@ def _new_subtask_scope(parent_id, depth, agent, description, prompt=None):
             '_tool_sessions_by_msg': {}, '_pending_subtasks_by_msg': {}}
 
 
+def _gen_ms_from_windows(wins) -> int:
+    """part 生成窗口之和（epoch ms 的 start/end 对）；坏值跳过。"""
+    total = 0
+    for s, e in (wins or {}).values():
+        try:
+            total += max(0, int(e) - int(s))
+        except (TypeError, ValueError):
+            continue
+    return total
+
+
+def _attach_generation_ms(scope, msg_id, meta):
+    """把该消息已累积的文本/推理 part 生成窗口写进 meta（token 速度分母）。"""
+    wins = (scope.get('_gen_windows_by_msg') or {}).get(msg_id)
+    gen = _gen_ms_from_windows(wins)
+    if gen > 0:
+        meta['generationMs'] = gen
+    return meta
+
+
 MAX_SUBTASK_DEPTH = 5
 
 
@@ -151,6 +171,9 @@ def apply_event(state, evt, opencode_session_id):
                 state['turn_msg_id'] = info['id']
             m = meta_from_info(info)
             if m:
+                # 先到的 part 窗口可能已累积；message.updated 常晚于 part 事件，
+                # 不能覆盖掉 generationMs（token 速度的真实分母）。
+                _attach_generation_ms(scope, info['id'], m)
                 scope['meta_by_msg'] = scope.get('meta_by_msg') or {}
                 scope['meta_by_msg'][info['id']] = m
             if info.get('error'):
@@ -169,6 +192,22 @@ def apply_event(state, evt, opencode_session_id):
         if pid and part.get('messageID') in scope['assistant_msg_ids']:
             ptype = part.get('type')
             if ptype in ('text', 'tool', 'reasoning'):
+                if ptype in ('text', 'reasoning'):
+                    # 生成窗口（token 速度分母）：同一 part 的事件会多次到达并
+                    # 不断推后 time.end——按 part id 覆盖保存最后一次窗口，
+                    # 聚合时逐 part 求和，工具执行间隙不计入。
+                    tm = part.get('time') or {}
+                    s, e = tm.get('start'), tm.get('end')
+                    if s is not None and e is not None:
+                        try:
+                            wins = scope.setdefault('_gen_windows_by_msg', {})
+                            mmid = part.get('messageID')
+                            wins.setdefault(mmid, {})[pid] = (int(s), int(e))
+                            mm = (scope.get('meta_by_msg') or {}).get(mmid)
+                            if mm is not None:
+                                _attach_generation_ms(scope, mmid, mm)
+                        except (TypeError, ValueError):
+                            pass
                 # tool:'task' parts carry the real child session ID in
                 # state.metadata.sessionId — extract and store for cross-
                 # referencing with subtask parts (which arrive in the same

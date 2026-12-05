@@ -54,6 +54,9 @@ export interface AiSessionSearchHit {
 
 export interface AiMessageMeta {
   durationMs?: number
+  /** 真实生成窗口（文本/推理 part 的 time 之和，不含工具/排队间隙）；
+   *  token 速度= tokensOutput / generationMs。旧消息可能没有该字段。 */
+  generationMs?: number
   tokensInput?: number
   tokensOutput?: number
   cost?: number
