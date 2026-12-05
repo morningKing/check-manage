@@ -5,6 +5,7 @@ import json
 import mcp.types as types
 
 from context import ToolContext
+from db import get_db
 from tools._automation_api import forward_route, stage_files
 from tools._data_api import ensure_writable
 
@@ -23,6 +24,9 @@ TOOL = types.Tool(
         "创建前用 question 工具向用户确认文件数量与 prompt；创建后用 batch_get 看进度。"
         "可选 model（如 provider/model）、agent、template_id（批量复用提示词模板）、"
         "max_concurrency（并发上限）、models（多模型轮询分配，≥2 生效）。"
+        "**若用户要让外部系统通过 Open API 管理这个批任务**，传 api_key_id（或 "
+        "api_key_name）绑定一个属于当前用户的 API 密钥；绑定后即可用该密钥调用 "
+        "GET /v1/ai-batches/{id}、/results、cancel、append 等接口。"
         "这是一个会产生真实 AI 执行成本的长任务，仅非只读身份可用。"
     ),
     inputSchema={
@@ -49,6 +53,14 @@ TOOL = types.Tool(
             },
             "gate_policy_id": {"type": "string", "description": "门禁策略 id（可空）"},
             "gate_retry": {"type": "boolean", "description": "门禁失败时是否自动重试"},
+            "api_key_id": {
+                "type": "string",
+                "description": "绑定到当前用户名下的 Open API 密钥 id（提供后该批可用此密钥通过 /v1/ai-batches 管理）",
+            },
+            "api_key_name": {
+                "type": "string",
+                "description": "按名称选择当前用户的 API 密钥（同名多条会报错；优先用 api_key_id）",
+            },
         },
         "required": ["name", "prompt", "files"],
         "additionalProperties": False,
@@ -71,6 +83,28 @@ def _norm_files(inp: dict) -> list:
     return paths
 
 
+def _resolve_api_key(ctx: ToolContext, inp: dict):
+    """api_key_id 优先；否则按 api_key_name 在当前用户名下的启用密钥里唯一匹配。"""
+    kid = (inp.get('api_key_id') or '').strip()
+    if kid:
+        return kid
+    name = (inp.get('api_key_name') or '').strip()
+    if not name:
+        return None
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT id FROM api_keys WHERE owner_user_id = %s AND name = %s "
+            "AND is_active ORDER BY created_at DESC",
+            (ctx.user_id, name))
+        rows = cur.fetchall()
+    if not rows:
+        raise ValueError(f'未找到启用中的 API 密钥「{name}」')
+    if len(rows) > 1:
+        raise ValueError('存在同名 API 密钥，请改用 api_key_id')
+    return rows[0][0]
+
+
 def handle(input: dict, ctx: ToolContext) -> str:
     ensure_writable(ctx, 'batch_create')
     inp = input or {}
@@ -78,10 +112,13 @@ def handle(input: dict, ctx: ToolContext) -> str:
     prompt = (inp.get('prompt') or '').strip()
     if not name or not prompt:
         raise ValueError('name 与 prompt 必填')
+    api_key_id = _resolve_api_key(ctx, inp)
     staged = stage_files(ctx, _norm_files(inp))
 
     body = {'name': name, 'prompt': prompt, 'files': staged,
             'action_checks': inp.get('action_checks') or None}
+    if api_key_id:
+        body['api_key_id'] = api_key_id
     for key in ('agent', 'model', 'template_id', 'gate_policy_id'):
         if inp.get(key):
             body[key] = str(inp[key]).strip()
@@ -99,11 +136,17 @@ def handle(input: dict, ctx: ToolContext) -> str:
 
     data = forward_route(ctx, 'POST', '/ai/chat/batches', body)
     batch = (data or {}).get('batch') or {}
-    return json.dumps({
+    batch_id = batch.get('id') or (data or {}).get('batchId')
+    out = {
         'action': 'created',
-        'batchId': batch.get('id') or (data or {}).get('batchId'),
+        'batchId': batch_id,
         'status': batch.get('status'),
         'total': batch.get('total') if batch else len(staged),
         'stagedFiles': [f.get('name') for f in staged],
         'next': '用 batch_get(batch_id) 查看子任务进度',
-    }, ensure_ascii=False)
+    }
+    if api_key_id:
+        out['apiKeyId'] = api_key_id
+        out['apiNote'] = (f'已绑定 API 密钥；外部系统可用该密钥调用 '
+                          f'GET /v1/ai-batches/{batch_id} 查询进度与结果')
+    return json.dumps(out, ensure_ascii=False)

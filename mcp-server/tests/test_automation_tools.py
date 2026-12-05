@@ -1,6 +1,7 @@
 """自动化 MCP 工具：参数装配 / 校验 / 权限 / 文件暂存流程（mock 转发）。"""
 import json
-from unittest.mock import patch
+from contextlib import contextmanager
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -132,6 +133,67 @@ def test_batch_create_rejects_readonly():
     from tools.batch_create import handle
     with pytest.raises(PermissionError):
         handle({'name': '批', 'prompt': 'p', 'files': ['uploads/a.pdf']}, GUEST)
+
+
+def _fake_db(rows):
+    cur = MagicMock()
+    cur.fetchall.return_value = rows
+    conn = MagicMock()
+    conn.cursor.return_value = cur
+
+    @contextmanager
+    def fake():
+        yield conn
+    return fake, cur
+
+
+def test_batch_create_binds_api_key_by_name():
+    """api_key_name → 当前用户启用密钥唯一匹配 → 转发体带 api_key_id。"""
+    from tools.batch_create import handle
+    staged = [{'name': 'a.pdf', 'path': 'batch-staging/u1/s1/a.pdf'}]
+    fake, cur = _fake_db([('ak-1',)])
+    with patch('tools.batch_create.get_db', fake), \
+         patch('tools.batch_create.stage_files', return_value=staged), \
+         patch('tools.batch_create.forward_route',
+               return_value={'batch': {'id': 'b1', 'status': 'pending', 'total': 1}}) as fw:
+        out = json.loads(handle({'name': '批', 'prompt': 'p',
+                                 'files': ['uploads/a.pdf'],
+                                 'api_key_name': '生产密钥'}, ADMIN))
+    assert fw.call_args.args[3]['api_key_id'] == 'ak-1'
+    assert out['apiKeyId'] == 'ak-1'
+    assert '/v1/ai-batches/b1' in out['apiNote']
+    # 只查自己的密钥
+    assert cur.execute.call_args.args[1] == ('u1', '生产密钥')
+
+
+def test_batch_create_api_key_name_missing_or_ambiguous():
+    from tools.batch_create import handle
+    staged = [{'name': 'a.pdf', 'path': 'batch-staging/u1/s1/a.pdf'}]
+    with patch('tools.batch_create.get_db', _fake_db([])[0]), \
+         patch('tools.batch_create.stage_files', return_value=staged):
+        with pytest.raises(ValueError, match='未找到'):
+            handle({'name': '批', 'prompt': 'p', 'files': ['uploads/a.pdf'],
+                    'api_key_name': '不存在'}, ADMIN)
+    with patch('tools.batch_create.get_db', _fake_db([('ak-1',), ('ak-2',)])[0]), \
+         patch('tools.batch_create.stage_files', return_value=staged):
+        with pytest.raises(ValueError, match='同名'):
+            handle({'name': '批', 'prompt': 'p', 'files': ['uploads/a.pdf'],
+                    'api_key_name': '重名'}, ADMIN)
+
+
+def test_batch_create_api_key_id_passthrough_without_db_lookup():
+    from tools.batch_create import handle
+    staged = [{'name': 'a.pdf', 'path': 'batch-staging/u1/s1/a.pdf'}]
+    with patch('tools.batch_create.get_db',
+               side_effect=AssertionError('api_key_id 直传不应查库')), \
+         patch('tools.batch_create.stage_files', return_value=staged), \
+         patch('tools.batch_create.forward_route',
+               return_value={'batch': {'id': 'b2', 'status': 'pending', 'total': 1}}) as fw:
+        out = json.loads(handle({'name': '批', 'prompt': 'p',
+                                 'files': ['uploads/a.pdf'],
+                                 'api_key_id': 'ak-9'}, ADMIN))
+    assert fw.call_args.args[3]['api_key_id'] == 'ak-9'
+    assert out['apiKeyId'] == 'ak-9'
 
 
 def test_batch_control_maps_actions():

@@ -2,6 +2,7 @@
 import io
 import os
 import sys
+import uuid
 import pytest
 from pathlib import Path
 
@@ -1007,3 +1008,77 @@ def test_append_assigns_by_batch_models(setup_app, db_conn, tmp_path, monkeypatc
         assert _session_models(db_conn, bid) == [(0, 'm/a'), (1, 'm/b'), (2, 'm/a')]
     finally:
         client.delete(f'/ai/chat/batches/{bid}?stop=1', headers=admin_headers)
+
+
+# ---------------------------------------------------------------------------
+# Open API 绑定（2026-12-05）：MCP/界面建批时显式绑定当前用户的 API 密钥，
+# 绑定后该批进入密钥作用域，可用 /v1/ai-batches 查询/结果/取消/追加。
+# ---------------------------------------------------------------------------
+
+def _seed_api_key(db_conn, kid, owner='test-user-batch-routes', active=True,
+                  name='probe-key'):
+    with db_conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO api_keys (id, name, key_hash, owner_user_id, is_active) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            (kid, name, f'hash-{kid}', owner, active))
+    db_conn.commit()
+
+
+def _drop_api_key(db_conn, kid):
+    with db_conn.cursor() as cur:
+        cur.execute("DELETE FROM api_keys WHERE id = %s", (kid,))
+    db_conn.commit()
+
+
+def test_create_batch_binds_own_api_key(setup_app, tmp_path, monkeypatch, db_conn):
+    """绑定自己的启用中密钥 → 批行 api_key_id 落库（之后 Open API 可见）。"""
+    client, headers = setup_app
+    monkeypatch.setenv('AI_CHAT_WORKSPACE_ROOT', str(tmp_path))
+    kid = f'ak-bind-{uuid.uuid4().hex[:8]}'
+    _seed_api_key(db_conn, kid)
+    try:
+        f = _stage_one(client, headers, name='k.txt', upload_session_id='u-key-1')
+        r = client.post('/ai/chat/batches', json={
+            'name': 'key-bind', 'prompt': 'p', 'files': [f], 'api_key_id': kid,
+        }, headers=headers)
+        assert r.status_code == 201, r.get_data(as_text=True)
+        bid = r.get_json()['batch']['id']
+        with db_conn.cursor() as cur:
+            cur.execute("SELECT api_key_id FROM ai_chat_batches WHERE id = %s", (bid,))
+            assert cur.fetchone()[0] == kid
+    finally:
+        _drop_api_key(db_conn, kid)
+
+
+def test_create_batch_rejects_foreign_api_key(setup_app, tmp_path, monkeypatch, db_conn):
+    """不能把批任务绑到别人的密钥上（否则会进入别人密钥的 API 作用域）。"""
+    client, headers = setup_app
+    monkeypatch.setenv('AI_CHAT_WORKSPACE_ROOT', str(tmp_path))
+    kid = f'ak-foreign-{uuid.uuid4().hex[:8]}'
+    _seed_api_key(db_conn, kid, owner='user-admin', name='foreign-key')
+    try:
+        f = _stage_one(client, headers, name='k2.txt', upload_session_id='u-key-2')
+        r = client.post('/ai/chat/batches', json={
+            'name': 'bad-key', 'prompt': 'p', 'files': [f], 'api_key_id': kid,
+        }, headers=headers)
+        assert r.status_code == 403
+        assert '自己的 API 密钥' in r.get_json()['error']
+    finally:
+        _drop_api_key(db_conn, kid)
+
+
+def test_create_batch_rejects_inactive_api_key(setup_app, tmp_path, monkeypatch, db_conn):
+    client, headers = setup_app
+    monkeypatch.setenv('AI_CHAT_WORKSPACE_ROOT', str(tmp_path))
+    kid = f'ak-off-{uuid.uuid4().hex[:8]}'
+    _seed_api_key(db_conn, kid, active=False)
+    try:
+        f = _stage_one(client, headers, name='k3.txt', upload_session_id='u-key-3')
+        r = client.post('/ai/chat/batches', json={
+            'name': 'off-key', 'prompt': 'p', 'files': [f], 'api_key_id': kid,
+        }, headers=headers)
+        assert r.status_code == 400
+        assert '已停用' in r.get_json()['error']
+    finally:
+        _drop_api_key(db_conn, kid)

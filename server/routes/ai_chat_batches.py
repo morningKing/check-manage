@@ -161,6 +161,24 @@ def create():
             return jsonify({'error': '引用的门禁策略不存在'}), 400
         if not prow[0]:
             return jsonify({'error': '引用的门禁策略已停用'}), 400
+    # Open API 绑定（2026-12-05）：MCP/界面创建的批任务可显式绑定当前用户名下
+    # 的启用中密钥；绑定后该批任务即进入该密钥作用域，可用 /v1/ai-batches 查询
+    # /结果/取消/追加。密钥必须属于当前用户——否则等于把批任务塞进别人的密钥。
+    api_key_id = (body.get('api_key_id') or '').strip() or None
+    if api_key_id:
+        from db import get_db as _get_db
+        with _get_db() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT owner_user_id, is_active FROM api_keys WHERE id = %s",
+                    (api_key_id,))
+                krow = cur.fetchone()
+        if krow is None:
+            return jsonify({'error': 'API 密钥不存在'}), 400
+        if krow[0] != g.current_user['userId']:
+            return jsonify({'error': '只能绑定自己的 API 密钥'}), 403
+        if not krow[1]:
+            return jsonify({'error': 'API 密钥已停用'}), 400
     result = create_batch(g.current_user['userId'],
                           name=name, prompt=prompt,
                           template_id=template_id, files=files,
@@ -170,7 +188,8 @@ def create():
                           gate_policy_id=gate_policy_id,
                           gate_retry=bool(body.get('gate_retry')),
                           subagent_reuse=subagent_reuse or None,
-                          models=models)
+                          models=models,
+                          api_key_id=api_key_id)
     # 并发上限在 notify 之前落库：worker 被唤醒后的首个 claim tick 就会读
     # 预算表，晚落会让首批子任务超上限被认领。create_batch 的 RETURNING 行
     # 不含预算子查询——落完重拉 detail，保证创建响应回显真实生效值

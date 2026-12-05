@@ -54,6 +54,10 @@ AI 处理并回写）、**批任务**（每个文件一个子会话并行处理�
    说明这是真实 AI 执行、会消耗额度。
 3. `batch_create(name, prompt, files=[...])`。files 传会话工作区相对路径
    （`uploads/…`、`outputs/…`），工具会自动暂存。
+   **如果用户要让外部系统通过 Open API 管理这个批任务**：先问清要使用哪个 API 密钥
+   （名字或 id），创建时传 `api_key_name`（同名多条会报错，改用 `api_key_id`）——
+   密钥必须属于当前用户。绑定后外部系统可用该密钥调用
+   `GET /v1/ai-batches/{id}`、`/results`、`/cancel`、`/append` 等接口。
 4. 用 `batch_get(batch_id)` 汇报进度；失败子任务用 `analyze_trace(session_id=...)` 深入。
 
 控制语义：`pause` 可 `resume` 续跑；`cancel` 中断后也可 `resume` 恢复；
