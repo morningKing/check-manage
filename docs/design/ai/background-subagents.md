@@ -99,6 +99,9 @@ serve 重启导致 job 丢失，就由这条"无进展窗口 → lost → requeu
 
 模型侧工具 schema 由 OC 自动暴露 `background` 参数；平台只负责完成/恢复语义。
 
+完整的依赖图/并行预热/task_id 续跑/轮次协议写法，见
+[子代理协同提示词书写指南](../../user-guide/ai/subagent-collaboration-prompts.md)。
+
 ## 5. 已知限制
 
 - **全局开关**：开启后任何批任务的模型都可能选择 background；平台保证安全，

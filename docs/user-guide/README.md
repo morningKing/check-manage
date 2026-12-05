@@ -67,6 +67,7 @@ Check-Manage 用户使用文档，按功能域分子目录组织。文件名采�
 | [suggest-editor.md](./ai/suggest-editor.md) | 智能写作：Notion 式编辑器，停笔自动分析、Word 式批注栏、模板与词表联想，文档/建议自动持久化恢复 |
 | [trace-analysis.md](./ai/trace-analysis.md) | AI 执行轨迹分析：管理员对任意 AI 会话发起六步诊断（评分 / 根因 / 优化建议） |
 | [orchestration.md](./ai/orchestration.md) | AI 编排管理：拖拽式 DAG 定义编辑器、运行可视化（状态着色 DAG）、审批收件箱、step 超时兜底 |
+| [subagent-collaboration-prompts.md](./ai/subagent-collaboration-prompts.md) | 子代理协同提示词：依赖图、并行预热、task_id 续跑、轮次协议与失败规则 |
 | [action-gate.md](./ai/action-gate.md) | AI 动作门禁与执行前审批：核对清单三入口、pre 阻断 vs 终态核对、判官（verifier）编写要点、自动修正、审批收件箱 |
 | [skills.md](./ai/skills.md) | AI 技能与 SkillOpt：技能广场（zip 上传/启停/发布到运行时）、任务拟合与调用聚合治理 |
 | [runtime.md](./ai/runtime.md) | OpenCode 运行时管理：全局目录技能/Agent 编辑、生效状态、应用与重启（强制重启分权） |
