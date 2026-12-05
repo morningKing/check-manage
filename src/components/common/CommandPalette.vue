@@ -20,7 +20,7 @@
               v-model="searchQuery"
               type="text"
               class="search-input"
-              placeholder="搜索菜单... (Ctrl+K)"
+              placeholder="搜索菜单或设置页... (Ctrl+K)"
               @keydown="handleKeydown"
             />
             <el-button
@@ -90,10 +90,10 @@
                 >
                   <el-icon class="item-icon"><Document /></el-icon>
                   <span class="item-name" v-html="highlightMatch(menu.name)"></span>
-                  <span class="item-path">{{ menu.path }}</span>
+                  <span class="item-path">{{ menu.hint ? `${menu.hint} · ` : '' }}{{ menu.path }}</span>
                 </div>
                 <div v-if="filteredMenus.length === 0" class="empty-hint">
-                  未找到匹配的菜单
+                  未找到匹配的菜单或设置页
                 </div>
               </div>
             </div>
@@ -115,9 +115,38 @@
 import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { Search, Close, Clock, Document } from '@element-plus/icons-vue'
-import { useMenuStore, useTabStore } from '@/stores'
+import { useAuthStore, useMenuStore, useTabStore } from '@/stores'
 import type { MenuItem } from '@/types'
 import type { RecentPage } from '@/stores/tab'
+import { SETTINGS_GROUPS, canItem } from '@/views/admin/hub/settingsCatalog'
+
+/** 命令面板的可搜索条目：动态菜单（含无 path 的父级分组）+ 设置中心页/页签 */
+interface PaletteEntry {
+  id: string
+  name: string
+  path: string
+  /** 归属提示（设置分组名 / 菜单层级），仅展示 */
+  hint?: string
+  kind: 'menu' | 'settings'
+  /** 搜索同义词（不参与展示）：口头叫法与页面正式名不一致时兜底命中 */
+  keywords?: string
+}
+
+/**
+ * 设置中心页/页签的搜索同义词。
+ *
+ * 用户常按业务叫法搜索（如「后台任务管理」），而页面正式名是「批量执行」
+ * 「定时任务」等——只匹配名称会扑空。这里按条目 id 补充别名，仅参与匹配。
+ */
+const SETTINGS_KEYWORDS: Record<string, string> = {
+  'settings:ai-execution': '后台任务 任务管理 后台作业 批处理 执行记录',
+  'settings:ai-execution:batches': '后台任务 任务管理 批任务 批量跑',
+  'settings:ai-execution:sessions': '后台任务 任务管理 会话记录 执行记录',
+  'settings:ai-execution:orchestrations': '后台任务 任务管理 编排 工作流',
+  'settings:ai-scan': '后台任务 任务管理 定时扫描 自动处理',
+  'settings:bulk-import': '后台任务 导入任务 大文件 入库',
+  'settings:etl': '后台任务 数据同步',
+}
 
 // ==================== Props & Emits ====================
 
@@ -134,6 +163,7 @@ const emit = defineEmits<{
 
 const menuStore = useMenuStore()
 const tabStore = useTabStore()
+const auth = useAuthStore()
 const router = useRouter()
 
 // ==================== State ====================
@@ -151,28 +181,99 @@ const recentPages = computed(() => tabStore.recentPages)
 /** 是否显示最近访问区域 */
 const showRecentPages = computed(() => !searchQuery.value)
 
-/** 过滤后的菜单列表 */
-const filteredMenus = computed(() => {
+/**
+ * 可搜索条目索引：动态菜单（含无 path 的父级分组/项目本身）+ 设置中心页与页签。
+ *
+ * 为什么不止 menuList：设置中心的 22 个功能页/页签是静态路由（settingsCatalog），
+ * 不在动态菜单表里；父级分组（如「后台任务管理」这类只有子页的目录）也常常没有
+ * 自己的 path。两者此前都搜不到，Ctrl+K 只能命中真正挂了 path 的数据页。
+ */
+const paletteEntries = computed<PaletteEntry[]>(() => {
+  const rows = menuStore.menuList
+  // parentId → 有序子节点（构建用于父级定位到首个可导航后代的索引）
+  const byParent = new Map<string | null, MenuItem[]>()
+  for (const m of rows) {
+    const key = m.parentId ?? null
+    if (!byParent.has(key)) byParent.set(key, [])
+    byParent.get(key)!.push(m)
+  }
+  for (const arr of byParent.values()) {
+    arr.sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+  }
+  /** 深度优先找首个有 path 的后代（无环保护） */
+  const firstNavigablePath = (id: string, seen = new Set<string>()): string | null => {
+    if (seen.has(id)) return null
+    seen.add(id)
+    for (const child of byParent.get(id) ?? []) {
+      if (child.path) return child.path
+      const found = firstNavigablePath(child.id, seen)
+      if (found) return found
+    }
+    return null
+  }
+
+  const entries: PaletteEntry[] = []
+  for (const menu of rows) {
+    const path = menu.path || firstNavigablePath(menu.id)
+    if (!path) continue
+    entries.push({
+      id: `menu:${menu.id}`,
+      name: menu.name,
+      path,
+      hint: menu.path ? undefined : '分组',
+      kind: 'menu',
+    })
+  }
+
+  // 设置中心：条目 + 页签（均按当前用户权限过滤；tab 用 ?tab= 直达）
+  for (const group of SETTINGS_GROUPS) {
+    for (const item of group.items) {
+      if (!canItem(item.perm, auth.can)) continue
+      entries.push({
+        id: `settings:${item.id}`,
+        name: item.label,
+        path: `/admin/${item.id}`,
+        hint: group.label,
+        kind: 'settings',
+        keywords: SETTINGS_KEYWORDS[`settings:${item.id}`],
+      })
+      for (const tab of item.tabs ?? []) {
+        if (!canItem(tab.perm, auth.can)) continue
+        entries.push({
+          id: `settings:${item.id}:${tab.id}`,
+          name: tab.label,
+          path: `/admin/${item.id}?tab=${tab.id}`,
+          hint: item.label,
+          kind: 'settings',
+          keywords: SETTINGS_KEYWORDS[`settings:${item.id}:${tab.id}`],
+        })
+      }
+    }
+  }
+  return entries
+})
+
+/** 过滤后的搜索结果（动态菜单 + 设置中心页） */
+const filteredMenus = computed<PaletteEntry[]>(() => {
   if (!searchQuery.value) return []
 
   const query = searchQuery.value.toLowerCase().trim()
-  const menus = menuStore.menuList.filter(menu => {
-    // 只显示有路径的菜单
-    if (!menu.path) return false
-
+  return paletteEntries.value.filter(entry => {
     // 模糊匹配名称
-    const nameMatch = menu.name.toLowerCase().includes(query)
+    const nameMatch = entry.name.toLowerCase().includes(query)
 
     // 模糊匹配路径
-    const pathMatch = menu.path.toLowerCase().includes(query)
+    const pathMatch = entry.path.toLowerCase().includes(query)
 
     // 拼音首字母匹配（简单实现）
-    const pinyinMatch = matchPinyinInitials(menu.name, query)
+    const pinyinMatch = matchPinyinInitials(entry.name, query)
 
-    return nameMatch || pathMatch || pinyinMatch
+    // 同义词匹配（如「后台任务」→ 批量执行/定时任务/大文件导入）
+    const keywordMatch = !!entry.keywords
+      && entry.keywords.toLowerCase().includes(query)
+
+    return nameMatch || pathMatch || pinyinMatch || keywordMatch
   })
-
-  return menus
 })
 
 /** 可选项总数 */
@@ -219,7 +320,17 @@ function getPinyinInitials(text: string): string {
     '测': 'c', '试': 's', '功': 'g', '能': 'n',
     '家': 'j', '庭': 't', '企': 'q', '业': 'y',
     '工': 'g', '作': 'z', '目': 'm', '标': 'b',
-    '项': 'x', '务': 'w', '任': 'r'
+    '项': 'x', '务': 'w', '任': 'r',
+    // 设置中心页/页签常用字（Ctrl+K 现在也搜设置中心）
+    '批': 'b', '量': 'l', '执': 'z', '行': 'x', '时': 's', '定': 'd',
+    '扫': 's', '描': 'm', '排': 'p', '型': 'x', '运': 'y', '维': 'w',
+    '优': 'y', '化': 'h', '性': 'x', '门': 'm', '禁': 'j', '策': 'c',
+    '略': 'l', '依': 'y', '赖': 'l', '记': 'j', '忆': 'y', '限': 'x',
+    '权': 'q', '复': 'f', '厂': 'c', '审': 's', '会': 'h', '话': 'h',
+    '密': 'm', '钥': 'y', '与': 'y', '中': 'z', '心': 'x', '联': 'l',
+    '动': 'd', '规': 'g', '则': 'z', '校': 'j', '验': 'y', '大': 'd',
+    '文': 'w', '件': 'j', '访': 'f', '客': 'k', '个': 'g', '周': 'z',
+    '边': 'b', '支': 'z', '付': 'f', '接': 'j', '口': 'k'
   }
 
   let result = ''
@@ -274,7 +385,7 @@ function handleSelectPage(page: RecentPage): void {
 /**
  * 处理选择菜单
  */
-function handleSelectMenu(menu: MenuItem): void {
+function handleSelectMenu(menu: PaletteEntry): void {
   if (menu.path) {
     router.push(menu.path)
     handleClose()
