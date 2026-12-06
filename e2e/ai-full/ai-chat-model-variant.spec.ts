@@ -27,14 +27,16 @@ test('模型档位：选择 → 发送携带 variant → 刷新保留', async ({
   await openChatSession(page, sid)
   await page.waitForSelector('.composer-input textarea', { timeout: 30_000 })
 
-  // ① 档位下拉出现并选择（它只在 activeId + /models 就绪后渲染，
-  // 比 welcome 离场更能证明会话已打开）
-  const select = page.locator('.composer-variant')
-  await expect(select).toBeVisible({ timeout: 60_000 })
-  await select.click()
-  await page.locator('.el-select-dropdown:visible .el-select-dropdown__item')
-    .filter({ hasText: new RegExp(`^${variant}$`) }).first().click()
-  await expect(select).toContainText(variant)
+  // ① 合并后的模型/档位选择器出现并选择（它只在 activeId + /models 就绪后
+  // 渲染，比 welcome 离场更能证明会话已打开）。打开弹层后点档位 chip。
+  const picker = page.locator('[data-test="composer-model-picker"]')
+  await expect(picker).toBeVisible({ timeout: 60_000 })
+  await picker.click()
+  const variantBtn = page.locator('[data-test="model-picker-variant"]')
+    .filter({ hasText: new RegExp(`^${variant}$`) }).first()
+  await expect(variantBtn).toBeVisible({ timeout: 15_000 })
+  await variantBtn.click()
+  await expect(picker).toContainText(variant)
   expect(await page.evaluate(
     (id) => localStorage.getItem(`check-manage:ai-chat:variant:${id}`), sid,
   )).toBe(variant)
@@ -59,8 +61,10 @@ test('模型档位：选择 → 发送携带 variant → 刷新保留', async ({
 
   // ④ 刷新后档位仍在（会话级 localStorage + hydrate）
   await page.reload()
-  await expect(page.locator('.composer-variant')).toBeVisible({ timeout: 60_000 })
-  await expect(page.locator('.composer-variant')).toContainText(variant)
+  await expect(page.locator('[data-test="composer-model-picker"]'))
+    .toBeVisible({ timeout: 60_000 })
+  await expect(page.locator('[data-test="composer-model-picker"]'))
+    .toContainText(variant)
   expect(await page.evaluate(
     (id) => localStorage.getItem(`check-manage:ai-chat:variant:${id}`), sid,
   )).toBe(variant)

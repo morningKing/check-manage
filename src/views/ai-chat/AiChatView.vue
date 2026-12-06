@@ -24,6 +24,7 @@ import QuestionCard from '@/components/ai-chat/QuestionCard.vue'
 import PermissionCard from '@/components/ai-chat/PermissionCard.vue'
 import TodoListBlock from '@/components/ai-chat/TodoListBlock.vue'
 import ContextStatusBar from '@/components/ai-chat/ContextStatusBar.vue'
+import ModelPicker from '@/components/ai-chat/ModelPicker.vue'
 import { parseTodos, buildTodoTrace, type TodoTraceItem } from '@/utils/todos'
 import type { SubtaskTodoGroup } from '@/stores/aiChat'
 import ArtifactPreview, { type ArtifactVersion } from '@/components/ai-chat/ArtifactPreview.vue'
@@ -2502,40 +2503,15 @@ function onKey(e: Event) {
                     :value="a.name" :label="a.name"
                   />
                 </ElSelect>
-                <ElSelect
+                <ModelPicker
                   v-if="activeId"
                   v-model="composerModel"
-                  class="composer-model"
-                  size="small"
-                  placeholder="默认模型"
-                  filterable
-                  clearable
+                  v-model:variant="composerVariant"
+                  :models="models"
+                  :default-model="defaultModel"
                   :loading="modelsLoading"
-                  popper-class="composer-model__popper"
-                  @visible-change="(v) => v && !models.length && fetchModels()"
-                >
-                  <ElOption value="" label="默认模型" />
-                  <ElOption
-                    v-for="m in models" :key="m.id"
-                    :value="m.id" :label="m.label"
-                  />
-                </ElSelect>
-                <ElSelect
-                  v-if="activeId && modelVariants.length"
-                  v-model="composerVariant"
-                  class="composer-variant"
-                  data-test="composer-variant"
-                  size="small"
-                  placeholder="默认档位"
-                  title="推理档位（reasoning effort）"
-                  aria-label="推理档位"
-                >
-                  <ElOption value="" label="默认档位" />
-                  <ElOption
-                    v-for="v in modelVariants" :key="v"
-                    :value="v" :label="v"
-                  />
-                </ElSelect>
+                  @open="() => !models.length && fetchModels()"
+                />
                 <ElButton
                   v-if="streaming"
                   class="composer-send composer-send--stop" type="danger" circle :icon="Close"
@@ -3246,33 +3222,6 @@ function onKey(e: Event) {
 }
 .composer-bar__right { display: flex; align-items: center; gap: 10px; }
 .composer-agent { width: 120px; }
-.composer-model {
-  width: 170px;
-  :deep(.el-input__wrapper) {
-    box-shadow: none;
-    padding-left: 4px;
-    padding-right: 4px;
-  }
-  :deep(.el-input__inner) {
-    font-size: 12px;
-    color: var(--el-text-color-secondary);
-    text-align: right;
-  }
-}
-.composer-variant {
-  width: 96px;
-  :deep(.el-input__wrapper) {
-    box-shadow: none;
-    padding-left: 4px;
-    padding-right: 4px;
-  }
-  :deep(.el-input__inner) {
-    font-size: 12px;
-    color: var(--el-text-color-secondary);
-    text-align: right;
-  }
-}
-.composer-model__popper { max-width: 320px; }
 .composer-add {
   color: var(--el-text-color-secondary);
   font-size: 18px;
