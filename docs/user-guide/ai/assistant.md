@@ -47,5 +47,10 @@ AI 底层由 **OpenCode** 智能体运行时驱动，可经 MCP Server 调用平
 
 ## 6. 模型与 Agent
 
-- 输入区可选择模型（provider/model）与 Agent（含 @子智能体提及）；
+- 输入区右侧的模型选择器把「模型 + 推理档位」合并在一个入口：
+  - 触发器显示当前模型与档位（如 `deepseek-v4.1-flash · high`）；
+  - 点开后可按 provider 浏览/搜索模型，底部选择推理档位
+    （默认/low/high/max 等，取决于模型声明）；
+  - 切换到不支持当前档位的模型会自动清空档位，避免发送无效 variant；
+- 也可选择 Agent（含 @子智能体提及）；
 - 选择按会话记忆（localStorage），下次打开自动恢复。
