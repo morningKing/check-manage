@@ -39,7 +39,8 @@ function tailCalls() {
   return mockGet.mock.calls.filter((c) => c[0] === '/ai/logs/tail')
 }
 function lastTailCall() {
-  return tailCalls().at(-1)
+  const calls = tailCalls()
+  return calls[calls.length - 1]
 }
 
 async function mountView() {
