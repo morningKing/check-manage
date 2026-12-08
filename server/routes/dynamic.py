@@ -19,7 +19,7 @@ import uuid
 dynamic_bp = Blueprint('dynamic', __name__)
 
 # Reserved paths that should not be handled by the dynamic catch-all
-RESERVED = {'menus', 'pageConfigs', 'favicon.ico', 'relations', 'auth', 'users', 'roles', 'operationLogs', 'backups', 'exportScripts', 'apiKeys', 'validationScripts', 'etlTasks', 'relation-graph', 'query', 'comments', 'timeline', 'dashboards', 'notifications', 'triggerRules', 'ai', 'versions', 'project-versions', 'webhook', 'dependencies', 'system-config', 'home-widgets', 'data-files', 'ai-scan-tasks', 'importRuns', 'suggest-editor'}
+RESERVED = {'menus', 'pageConfigs', 'favicon.ico', 'relations', 'auth', 'users', 'roles', 'operationLogs', 'backups', 'exportScripts', 'apiKeys', 'validationScripts', 'etlTasks', 'relation-graph', 'query', 'comments', 'timeline', 'dashboards', 'notifications', 'triggerRules', 'ai', 'versions', 'project-versions', 'webhook', 'dependencies', 'system-config', 'home-widgets', 'data-files', 'ai-scan-tasks', 'importRuns', 'importJobs', 'importGroups', 'suggest-editor'}
 
 
 def _get_current_user_branch(collection):
@@ -32,6 +32,19 @@ def _get_current_user_branch(collection):
     if not user_id:
         return MAIN_BRANCH_ID
     return get_user_current_branch(user_id, collection)
+
+
+def _import_write_guard(collection, branch_id):
+    """服务端大文件导入进行中时，拒绝该集合（同分支）的普通写入，返回 423。
+
+    新功能「设置中心 → 大文件导入」执行期间独占该集合的写入，避免并发改写
+    与导入的主键/序列/引用解析互相踩踏。活动集合由导入路由/worker 维护在
+    进程内（见 utils/import_lock.py），这里**不查库**，普通写入没有额外开销。
+    """
+    from ai.sessions.import_lock import is_active, write_lock_payload
+    if not is_active(collection, branch_id):
+        return None
+    return jsonify(write_lock_payload(collection, branch_id)), 423
 
 
 def format_ts(dt):
@@ -628,6 +641,12 @@ def create_item(collection):
     if lock_info:
         return jsonify({"error": f"当前分支已被 {lock_info[1]} 锁定，无法进行修改操作"}), 403
 
+    # 导入写锁：必须在 before webhook 之前判断，避免请求被 423 拒绝后
+    # 外部 Webhook 已经被触发。
+    guard = _import_write_guard(collection, branch_id)
+    if guard:
+        return guard
+
     # Before webhook trigger
     try:
         from collab.webhook_engine import fire_webhooks
@@ -751,6 +770,11 @@ def update_item(collection, item_id):
     lock_info = check_branch_lock(collection)
     if lock_info:
         return jsonify({"error": f"当前分支已被 {lock_info[1]} 锁定，无法进行修改操作"}), 403
+
+    # 导入写锁：必须在 before webhook 之前判断（理由同 create_item）
+    guard = _import_write_guard(collection, branch_id)
+    if guard:
+        return guard
 
     # Before webhook trigger
     try:
@@ -1023,6 +1047,9 @@ def delete_item(collection, item_id):
 
     with get_db() as conn:
         cur = conn.cursor()
+        guard = _import_write_guard(collection, branch_id)
+        if guard:
+            return guard
         # Check reference dependencies before deletion (within same branch)
         ref_error = check_reference_dependencies(cur, collection, item_id, branch_id=branch_id)
         if ref_error:
@@ -1088,6 +1115,10 @@ def batch_create_items(collection):
 
     with get_db() as conn:
         cur = conn.cursor()
+
+        guard = _import_write_guard(collection, branch_id)
+        if guard:
+            return guard
 
         # 1. Batch fetch configuration (shared by all records)
         page_name, fields = get_page_info(cur, collection)
@@ -1362,6 +1393,9 @@ def batch_delete_items(collection, **kwargs):
 
     with get_db() as conn:
         cur = conn.cursor()
+        guard = _import_write_guard(collection, branch_id)
+        if guard:
+            return guard
         page_name, fields = get_page_info(cur, collection)
 
         # Check reference dependencies for all IDs at once (within same branch)
@@ -1475,6 +1509,9 @@ def run_row_action(collection, record_id, action_id):
         return denied
 
     branch_id = _get_current_user_branch(collection)
+    guard = _import_write_guard(collection, branch_id)
+    if guard:
+        return guard
     row_actions, row_data = _load_row_action_context(collection, record_id, branch_id)
 
     action = next((a for a in row_actions if a.get('id') == action_id), None)

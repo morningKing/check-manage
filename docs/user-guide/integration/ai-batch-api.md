@@ -40,6 +40,26 @@ HTTP 状态码为 `403`。**解决办法：去密钥管理页重新创建一个�
 
 新建路径：管理员登录系统 → **设置中心 → 集成对接 → Open API** → 「创建 API Key」。新建的密钥同时可用于本文档的批任务接口和 `open-api.md` 的数据集合接口。
 
+### 2.1 在 AI 会话里创建批任务、再用 API 管理（2026-12-05）
+
+AI 助手的 MCP 工具 `batch_create` 支持在创建时绑定一把**当前用户名下的启用中密钥**：
+
+- 参数 `api_key_id`：密钥 id（Open API 列表里可见）；
+- 或 `api_key_name`：按名称唯一匹配（同名多条会报错，建议用 id）。
+
+绑定后，该批任务即进入这把密钥的 API 作用域，外部系统可以直接用同一把密钥调用本文档的
+`GET /api/v1/ai-batches/{batchId}`、`/results`、`/cancel`、`/append`、`DELETE` 等接口；
+未绑定时创建的批任务只在平台界面/会话内可见，对外 API 查不到（严格按密钥隔离，换一把密钥也是 404）。
+
+对话示例：
+
+> 「把 uploads 里这两个文件交给 AI 批量分析，批任务名 XXX，并绑定 API 密钥『生产密钥』，我们外部系统要轮询结果。」
+
+AI 会先 `read_upload` 列文件、确认 prompt，再 `batch_create(..., api_key_name="生产密钥")`，
+返回里包含 `apiKeyId` 与可直接调用的 `GET /api/v1/ai-batches/{batchId}` 提示。
+
+> 注意：绑定的密钥必须属于发起会话的用户；绑定别人的密钥会被后端拒绝（403）。
+
 ---
 
 ## 3. 完整流程（可直接复制运行）
@@ -136,7 +156,9 @@ curl -s -X POST \
 | GET | `/api/v1/ai-batches/{batchId}/sessions/{childId}/files` | 实时扫描子会话工作区，返回当前文件列表 |
 | GET | `/api/v1/ai-batches/{batchId}/sessions/{childId}/files/download?path=...` | 下载子会话工作区中的单个文件 |
 | GET | `/api/v1/ai-batches/{batchId}/sessions/{childId}/files/download-all` | 打包下载子会话所有新增/修改文件（ZIP） |
-| POST | `/api/v1/ai-batches/{batchId}/sessions/{childId}/continue` | 在已完成/失败的子会话上继续对话（保留历史） |
+| POST | `/api/v1/ai-batches/{batchId}/sessions/{childId}/continue` | 在已完成/失败的子会话上继续对话（保留历史，可带附件） |
+| POST | `/api/v1/ai-batches/{batchId}/sessions/{childId}/takeover-link` | 签发人工接管链接（公开接管页，短时令牌，见 4.17） |
+| POST | `/api/v1/ai-batches/{batchId}/sessions/{childId}/takeover-link/revoke` | 吊销接管链接（按签发响应中的 `tokenId`，见 4.18） |
 | POST | `/api/v1/ai-batches/{batchId}/pause` | 暂停整批排队/运行中的子任务（**2026-09-23 新增**） |
 | POST | `/api/v1/ai-batches/{batchId}/resume` | 继续执行已暂停/已中断的批任务（**2026-09-23 新增**） |
 | POST | `/api/v1/ai-batches/{batchId}/sessions/{childId}/cancel` | 取消单个子会话（**2026-09-23 新增**） |
@@ -1095,13 +1117,25 @@ Content-Type: application/json
 
 ```json
 {
-  "prompt": "请进一步分析风险因素，给出具体的改进建议。"
+  "prompt": "请进一步分析风险因素，给出具体的改进建议。",
+  "files": [
+    { "name": "增量数据.csv", "path": "batch-staging/u-1/a1b2c3d4e5f6/增量数据.csv" }
+  ]
 }
 ```
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `prompt` | string | 是 | 追加的提示词，最长 20000 字符 |
+| `files` | array | 否 | 本轮附件，`[{"name","path"}]`，`path` 为 4.1 上传接口返回的暂存路径。省略 = 纯文本续跑（行为与旧版一致） |
+
+**关于 `files`（2026-11-20 新增）**：
+
+- 形态与创建批任务的 `files` 完全一致：先调 `POST /uploads` 暂存（4.1），把返回的 `name`/`path` 原样传进来
+- 执行前服务端把文件**复制**进该子会话**既有工作区**的 `uploads/` 目录，并在提示词前告知 AI 文件位置（AI 会读到 `uploads/<文件名>`）
+- 暂存区保留 24 小时；请求时文件已被清理会返回 400，重新上传后再次调用即可
+- 同名文件会覆盖工作区 `uploads/` 里的旧文件（含首轮输入文件），如需保留请换文件名
+- **接管页 / 内部继续对话接口不支持附件**——`files` 仅 Open API continue 端点提供
 
 **响应 — 202**
 
@@ -1119,26 +1153,32 @@ Content-Type: application/json
 |------|---------|---------|--------|
 | `retry-failed` | 保留（仅 failed 子任务） | **新建** | 原始 prompt |
 | `reexecute` | **删除** | **新建** | 原始 prompt |
-| **`continue`** | **保留** | **复用** | **新 prompt** |
+| **`continue`** | **保留** | **复用** | **新 prompt（可带附件）** |
 
 **追加后发生了什么**：
 
 - 子会话状态从终态回到 `pending`，由后台 worker 异步执行
 - AI 能看到之前的完整对话历史，根据新 prompt 继续工作
-- 新消息追加到已有对话末尾
+- 本轮附件（如传）复制进工作区 `uploads/` 后，新消息追加到已有对话末尾
 - 批任务整体状态会从终态回到 `running`，需要重新轮询
 
 **示例**
 
 ```bash
-# 1) 在已完成的子会话上继续对话
+# 1) 上传本轮附件（可选）
+curl -s -X POST -H "X-API-Key: $API_KEY" \
+  -F "files=@./增量数据.csv" \
+  "http://localhost:8080/api/v1/ai-batches/uploads" | jq
+# → {"files": [{"name": "增量数据.csv", "path": "batch-staging/.../增量数据.csv"}]}
+
+# 2) 在已完成的子会话上继续对话（带附件）
 curl -s -X POST \
   -H "X-API-Key: $API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"prompt": "请进一步分析风险因素，给出具体的改进建议。"}' \
+  -d '{"prompt": "请进一步分析风险因素，给出具体的改进建议。", "files": [{"name": "增量数据.csv", "path": "batch-staging/.../增量数据.csv"}]}' \
   "http://localhost:8080/api/v1/ai-batches/b-1/sessions/report1.pdf/continue" | jq
 
-# 2) 轮询等待完成（复用现有 /results 或 /messages 端点）
+# 3) 轮询等待完成（复用现有 /results 或 /messages 端点）
 curl -s -H "X-API-Key: $API_KEY" \
   "http://localhost:8080/api/v1/ai-batches/b-1/sessions/report1.pdf/messages" | jq
 ```
@@ -1147,7 +1187,7 @@ curl -s -H "X-API-Key: $API_KEY" \
 
 | HTTP 状态码 | 触发条件 |
 |-------------|---------|
-| 400 | `prompt` 缺失或超过 20000 字符 |
+| 400 | `prompt` 缺失或超过 20000 字符；`files` 不是非空数组、单次超过单批文件数上限、暂存路径不属于本密钥，或文件已过期/不存在（需重新 `/uploads`） |
 | 404 | 批任务不存在/不属于本密钥，或子会话未找到 |
 | 409 | 子会话不在终态（`pending` / `running`） |
 
@@ -1193,6 +1233,96 @@ curl -s -X POST \
 |-------------|---------|
 | 404 | 批任务不存在/不属于本密钥，或子会话未找到 |
 | 409 | 子会话不在终态（`pending` / `running`） |
+
+---
+
+### 4.17 签发人工接管链接
+
+```
+POST /api/v1/ai-batches/{batchId}/sessions/{childId}/takeover-link
+```
+
+为一个子会话签发**人工接管链接**：短时令牌 + 公开接管页路径（`/takeover/session`，免登录），把链接发给外部人员即可让其在浏览器中查看对话历史并人工介入（发消息续跑、中断任务）。令牌只存 SHA-256 哈希，绑定「签发密钥所属用户 + 本批 + 本子会话」三元组，换批换人皆不可用。
+
+**请求体（可选）**
+
+```json
+{ "ttlHours": 48, "mode": "readonly" }
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `ttlHours` | integer | 否 | 链接有效期（小时）。不传用部署级默认（`TAKEOVER_TTL_DEFAULT_HOURS`），上限 `TAKEOVER_TTL_MAX_HOURS` |
+| `mode` | string | 否 | `full`（默认，可发消息/中断）或 `readonly`（**只读**——访客仅可查看会话与大纲，发送/中断被服务端 403 冻结） |
+
+**响应 — 201**
+
+```json
+{
+  "token": "tk_3xKq9f2mA7vBwLd0pRtYs8nC1hJe5uGoZiXaMqWbNvE",
+  "tokenId": "tkt_pQ7rS2tU4vW6xY8zA0bC1dE",
+  "path": "/takeover/session?t=tk_3xKq9f2mA7vBwLd0pRtYs8nC1hJe5uGoZiXaMqWbNvE",
+  "mode": "full",
+  "expiresAt": "2026-11-24T12:00:00+00:00"
+}
+```
+
+| 字段 | 说明 |
+|------|------|
+| `token` | 页面令牌（`tk_` 前缀）——即凭证，只走私密渠道发送 |
+| `tokenId` | **吊销句柄**（`tkt_` 前缀）——吊销端点按它定位令牌，请保存（**2026-11-23 起签发响应回传**；此前只能查库获取） |
+| `path` | 接管页相对路径，完整 URL = 部署站点根地址 + `path` |
+| `mode` | 回显签发模式，供转发时附说明（如"此链接为只读"） |
+| `expiresAt` | 过期时间 |
+
+**示例**
+
+```bash
+curl -s -X POST \
+  -H "X-API-Key: $API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"ttlHours": 48, "mode": "readonly"}' \
+  "http://localhost:8080/api/v1/ai-batches/b-1/sessions/report1.pdf/takeover-link" | jq
+# → 拼完整链接发给外部人员：{站点根地址}{path}
+```
+
+**错误响应**
+
+| HTTP 状态码 | 触发条件 |
+|-------------|---------|
+| 400 | `ttlHours` 不是整数；`mode` 不是 `full`/`readonly` |
+| 404 | 批任务不存在/不属于本密钥，或子会话未找到 |
+
+接管页本身的功能范围（对话历史/大纲/发送/中断/只读冻结）见[接管模式手册](../ai/batch-takeover.md)。
+
+---
+
+### 4.18 吊销接管链接
+
+```
+POST /api/v1/ai-batches/{batchId}/sessions/{childId}/takeover-link/revoke
+```
+
+吊销已签发的接管链接，链接立即失效。三元组（签发密钥所属用户 + 本批 + 本子会话）全匹配才生效，拿别人的 `tokenId` 一律 404。
+
+**请求体**
+
+```json
+{ "tokenId": "tkt_pQ7rS2tU4vW6xY8zA0bC1dE" }
+```
+
+**响应 — 200**
+
+```json
+{ "revoked": true }
+```
+
+**错误响应**
+
+| HTTP 状态码 | 触发条件 |
+|-------------|---------|
+| 400 | `tokenId` 缺失 |
+| 404 | 批任务/子会话未找到，或 `tokenId` 与三元组不匹配 |
 
 ---
 
@@ -1311,10 +1441,11 @@ curl -s -X POST \
 9. **导入文件大小限制**：导入的文件大小受系统 `data_files` 的限制（单文件 20 MB），超过限制会返回 `TOO_LARGE` 错误。
 10. **`continue` 会让子会话和批任务退出终态**：`continue` 将目标子会话从终态（`completed`/`failed`）拉回 `pending`，批任务整体状态也随之回到 `running`。如果你的集成代码把「进入终态」当作整批完成的信号，`continue` 之后要重新开始轮询。其他已完成的子会话不受影响。
 11. **`continue` 保留历史上下文**：与 `retry-failed`（新建会话、用原始 prompt 重跑）不同，`continue` 复用原有的 AI 会话，AI 能看到之前的完整对话历史。适合「结果基本满意但需要补充」的场景，不适合「结果完全错误需要推倒重来」的场景——后者请用 `retry-failed`。
-12. **`download-all` 基于变更记录**：`/files/download-all` 打包的文件来源是系统自动记录的变更文件（与 `/file-records` 同源），不是工作区的实时扫描。如果 AI 产出的文件没有被 git 追踪到（极少见），可能不会出现在 ZIP 中。此时可用 `/files`（实时扫描）+ `/files/download`（逐个下载）作为备选。
-13. **对话历史有上限**：`/messages` 最多返回 500 条消息（按时间倒序截断后反转为正序）。对于大多数场景足够，超长 agent 运行可能被截断，响应中 `truncated: true` 会告知。
-14. **`PATCH` 是整体替换，不是局部 patch**：省略的字段会被清空为默认值，不是「保持原样」。只传 `agent` 而不重传已经配置好的 `callbackUrl`/`callbackSecret`，会把回调配置一并清空——每次 `PATCH` 都要把想保留的字段一起带上。详见 4.2a。
-15. **完成回调可能不止一次**：`retry-failed`/`append`/`continue` 都可能让一个已终态的批任务重新变回 `running`，之后再次跑到终态时会再收到一次回调。按 `payload.status` 处理，不要假设 `callbackUrl` 对同一个 `batchId` 只会被调用一次。
+12. **`continue` 的附件同样受暂存 24 小时约束**：`files` 里的 `path` 与创建批任务共用同一暂存区（4.1），请求时文件已被清理会 400；即使请求成功，若排队超过 24 小时才轮到执行，本轮会落 `failed`（error 说明附件已过期），重新 `/uploads` + 再次 `continue` 即可。附件会复制进子会话既有工作区的 `uploads/`，同名覆盖旧文件。
+13. **`download-all` 基于变更记录**：`/files/download-all` 打包的文件来源是系统自动记录的变更文件（与 `/file-records` 同源），不是工作区的实时扫描。如果 AI 产出的文件没有被 git 追踪到（极少见），可能不会出现在 ZIP 中。此时可用 `/files`（实时扫描）+ `/files/download`（逐个下载）作为备选。
+14. **对话历史有上限**：`/messages` 最多返回 500 条消息（按时间倒序截断后反转为正序）。对于大多数场景足够，超长 agent 运行可能被截断，响应中 `truncated: true` 会告知。
+15. **`PATCH` 是整体替换，不是局部 patch**：省略的字段会被清空为默认值，不是「保持原样」。只传 `agent` 而不重传已经配置好的 `callbackUrl`/`callbackSecret`，会把回调配置一并清空——每次 `PATCH` 都要把想保留的字段一起带上。详见 4.2a。
+16. **完成回调可能不止一次**：`retry-failed`/`append`/`continue` 都可能让一个已终态的批任务重新变回 `running`，之后再次跑到终态时会再收到一次回调。按 `payload.status` 处理，不要假设 `callbackUrl` 对同一个 `batchId` 只会被调用一次。
 
 ---
 

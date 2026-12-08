@@ -1,6 +1,7 @@
 import logging
 import sys
 import os
+import gzip
 sys.path.insert(0, os.path.dirname(__file__))
 
 from flask import Flask, jsonify, request
@@ -43,11 +44,14 @@ from routes.menu_export import menu_export_bp
 from routes.system_config import system_config_bp
 from routes.home_widgets import home_widgets_bp
 from routes.column_views import column_views_bp
+from routes.excel_view_states import excel_view_states_bp
 from routes.ai_chat import ai_chat_bp
 from routes.ai_chat_prompt_templates import ai_chat_prompt_templates_bp
 from routes.ai_chat_batches import ai_chat_batches_bp
 from routes.ai_batch_admin import ai_batch_admin_bp
+from routes.ai_memory_admin import ai_memory_admin_bp
 from routes.ai_session_admin import ai_session_admin_bp, ai_execution_admin_bp
+from routes.ai_task_metrics import ai_task_metrics_bp
 from routes.metrics import metrics_bp
 from routes.ai_skills import ai_skills_bp
 from routes.ai_opencode_admin import ai_opencode_admin_bp
@@ -57,6 +61,9 @@ from routes.ai_gate_internal import ai_gate_internal_bp, token_fingerprint
 from routes.ai_gate_policies import ai_gate_policies_bp
 from routes.ai_logs import ai_logs_bp
 from routes.ai_data_internal import ai_data_internal_bp
+from routes.ai_dashboard_internal import ai_dashboard_internal_bp
+from routes.ai_automation_internal import ai_automation_internal_bp
+from routes.ai_admin_internal import ai_admin_internal_bp
 from routes.ai_subagent_internal import ai_subagent_internal_bp
 from routes.ai_orchestrations import ai_orchestrations_bp
 from routes.ai_approvals import ai_approvals_bp
@@ -65,6 +72,8 @@ from routes.data_files import data_files_bp
 from routes.roles import roles_bp
 from routes.workflows import workflows_bp
 from routes.import_runs import import_runs_bp
+from routes.import_jobs import import_jobs_bp
+from routes.import_groups import import_groups_bp
 from routes.kefu_admin import kefu_admin_bp
 from routes.kefu_public import kefu_public_bp
 from routes.suggest_editor import suggest_editor_bp
@@ -124,16 +133,22 @@ app.register_blueprint(project_versions_bp)
 app.register_blueprint(cross_project_deps_bp)
 app.register_blueprint(webhook_bp)
 app.register_blueprint(import_runs_bp)
+app.register_blueprint(import_jobs_bp)
+app.register_blueprint(import_groups_bp)
 app.register_blueprint(menu_export_bp)
 app.register_blueprint(system_config_bp)
 app.register_blueprint(home_widgets_bp)
 app.register_blueprint(column_views_bp)
+app.register_blueprint(excel_view_states_bp)
 app.register_blueprint(ai_chat_bp)
 app.register_blueprint(ai_chat_prompt_templates_bp)
 app.register_blueprint(ai_chat_batches_bp)
 app.register_blueprint(ai_batch_admin_bp)
+app.register_blueprint(ai_memory_admin_bp)
 app.register_blueprint(ai_session_admin_bp)
 app.register_blueprint(ai_execution_admin_bp)
+# 仪表盘内置区「AI 任务指标」（权限 admin.ai_chat_admin）
+app.register_blueprint(ai_task_metrics_bp)
 # 监控端点必须在 catch-all dynamic_bp 之前注册（P1-B3）
 app.register_blueprint(metrics_bp)
 
@@ -163,6 +178,48 @@ def _ai_open_api_body_limit():
         return jsonify({'error': f'请求体超过 {limit // 1024 // 1024} MB 的上限',
                         'code': 'PAYLOAD_TOO_LARGE'}), 413
     return None
+
+
+# JSON 响应 gzip 压缩门槛（无第三方依赖，stdlib）：
+GZIP_MIN_SIZE = 1024        # 小于 1KB 的响应不值得压（CPU 换不来几字节）
+GZIP_COMPRESS_LEVEL = 1     # 速度优先：文本 JSON 下 level 1 与 level 9 体积差 <15%，
+                            # 而大响应（消息列表数 MB）压 10MB 级别 5 要 ~150ms CPU，
+                            # level 1 只需几十 ms——waitress 线程池是稀缺资源。
+
+
+@app.after_request
+def _gzip_json_response(response):
+    """对 2xx 的 application/json 响应做 gzip（浏览器 Accept-Encoding 声明时）。
+
+    AI 会话消息列表（GET /ai/chat/sessions/<sid>/messages）等端点的 content
+    JSONB 含工具 input/result 全文且无截断，单响应可达数 MB——压缩后传输体积
+    与前端等待时间同比例下降（文本 JSON 通常 5~10x）。
+
+    只压 2xx JSON：
+    - 错误响应体量小（不值得 CPU），也让生产代理 proxy.py 的 HTTPError 转发
+      路径（只透传 Content-Type/Content-Length）天然无风险；
+    - SSE（text/event-stream）按 content-type 天然跳过；
+    - 文件流（direct_passthrough）不碰。
+    代理侧配套（proxy.py）：请求透传 Accept-Encoding，响应转发
+    Content-Encoding/Vary——否则浏览器声明了 gzip 也压不了 / 压了没头。
+    """
+    if response.status_code >= 300 or response.direct_passthrough:
+        return response
+    if not (response.headers.get('Content-Type') or '').startswith('application/json'):
+        return response
+    if 'gzip' not in (request.headers.get('Accept-Encoding') or '').lower():
+        return response
+    if response.headers.get('Content-Encoding'):
+        return response
+    data = response.get_data()
+    if len(data) < GZIP_MIN_SIZE:
+        return response
+    compressed = gzip.compress(data, compresslevel=GZIP_COMPRESS_LEVEL)
+    response.set_data(compressed)
+    response.headers['Content-Encoding'] = 'gzip'
+    response.headers['Content-Length'] = str(len(compressed))
+    response.headers.add('Vary', 'Accept-Encoding')
+    return response
 
 # 执行审计表/回填随启动幂等执行（execution-audit §17）：旧分析会话
 # （标题前缀）自动补 kind=trace_analysis，无需手动跑迁移。
@@ -412,9 +469,28 @@ _BOOT_MIGRATIONS_MAIN = [
     ('2026_10_30_message_feedback.py', 'message feedback migration on boot failed'),
     ('2026_11_11_session_oc_runtime.py', 'session oc_runtime migration on boot failed'),
     ('2026_10_31_session_permission_mode.py', 'session permission_mode migration on boot failed'),
+    ('2026_11_20_batch_continue_files.py', 'batch continue_files migration on boot failed'),
+    ('2026_11_28_run_diagnoses_fk_cascade.py', 'run diagnoses fk cascade migration on boot failed'),
+    ('2026_11_29_memory_backend.py', 'memory backend migration on boot failed'),
+    ('2026_11_29_session_auto_title.py', 'session auto title migration on boot failed'),
+    ('2026_11_29_bulk_import.py', 'bulk import migration on boot failed'),
+    ('2026_11_30_bulk_import_groups.py', 'bulk import groups migration on boot failed'),
+    ('2026_12_01_ai_chat_session_fork.py', 'session fork migration on boot failed'),
+    ('2026_12_03_excel_view_states.py', 'excel_view_states migration on boot failed'),
 ]
 
 _run_boot_migrations(_BOOT_MIGRATIONS_MAIN)
+
+# AI 会话分叉崩溃残留收口（2026-12-01 fork design §2.1，best-effort）：
+# 进程崩溃留下的 running 作业超 30 分钟置 failed。部分唯一索引
+# uq_forks_running 会挡住同源新分叉，不先收口会永久 409。
+try:
+    from ai.sessions.session_fork import mark_stale_running
+    _stale = mark_stale_running(30)
+    if _stale:
+        logging.info('session fork stale jobs marked failed: %d', _stale)
+except Exception as _e:
+    logging.warning('session fork stale hook on boot failed: %s', _e)
 
 # 内置技能种子(仓库 skills/ → 全局技能,只插缺不覆盖):部署拉代码重启即自带
 try:
@@ -433,6 +509,9 @@ app.register_blueprint(ai_gate_policies_bp)
 app.register_blueprint(ai_logs_bp)
 app.register_blueprint(ai_subagent_internal_bp)
 app.register_blueprint(ai_data_internal_bp)
+app.register_blueprint(ai_dashboard_internal_bp)
+app.register_blueprint(ai_automation_internal_bp)
+app.register_blueprint(ai_admin_internal_bp)
 app.register_blueprint(ai_orchestrations_bp)
 app.register_blueprint(ai_approvals_bp)
 app.register_blueprint(artifacts_bp)
@@ -492,6 +571,10 @@ if (not FLASK_DEBUG or os.environ.get('WERKZEUG_RUN_MAIN') == 'true') \
     # Start ETL background scheduler (async run of large imports, see data/etl_scheduler.py)
     from data.etl_scheduler import start_etl_scheduler
     start_etl_scheduler(app)
+
+    # 服务端大文件导入 worker（设置中心「大文件导入」，见 ai/sessions/import_worker.py）
+    from ai.sessions.import_worker import start_import_worker
+    start_import_worker(app)
 
     # P1：outbox 投递器（持 delivery 租约；AI_DELIVERY_OUTBOX_ENABLED=0 时回退
     # 旧直接 POST 回调路径，见 ai/batch/delivery_outbox.py）

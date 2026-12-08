@@ -25,9 +25,22 @@ interface Props {
   fields: FieldConfig[]
   /** 日历视图配置 */
   config: CalendarConfig
+  /** 是否允许拖拽/拉伸修改日期（首页只读场景传 false） */
+  editable?: boolean
+  /** 日历高度：数字=固定高度并内部滚动，'auto'=随内容撑开 */
+  height?: 'auto' | number
+  /** 内容区高度（height='auto' 时生效） */
+  contentHeight?: number
+  /** 是否显示月/周切换按钮（首页区块可只保留月视图） */
+  showViewToggle?: boolean
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), {
+  editable: true,
+  height: 'auto',
+  contentHeight: 600,
+  showViewToggle: true,
+})
 
 const emit = defineEmits<{
   /** 点击卡片 */
@@ -36,6 +49,8 @@ const emit = defineEmits<{
   'date-change': [payload: { recordId: string; updates: Record<string, any> }]
   /** 点击空白日期 */
   'date-click': [date: Date]
+  /** 可视范围变化（初始渲染 + 切月/切周），供父组件按范围拉数据 */
+  'range-change': [range: { start: Date; end: Date }]
 }>()
 
 const calendarRef = ref<{ getApi: () => CalendarApi } | null>(null)
@@ -56,7 +71,7 @@ const calendarOptions = computed(() => ({
   headerToolbar: {
     left: 'prev,next today',
     center: 'title',
-    right: 'dayGridMonth,timeGridWeek'
+    right: props.showViewToggle ? 'dayGridMonth,timeGridWeek' : ''
   },
   buttonText: {
     today: '今天',
@@ -64,24 +79,28 @@ const calendarOptions = computed(() => ({
     week: '周'
   },
   events: events,
-  editable: true,
-  selectable: true,
-  selectMirror: true,
+  editable: props.editable,
+  selectable: props.editable,
+  selectMirror: props.editable,
   dayMaxEvents: true,
   weekends: true,
   // 点击事件
   eventClick: handleEventClick,
-  // 点击空白日期
-  dateClick: handleDateClick,
-  // 拖拽移动
-  eventDrop: handleEventDrop,
-  // 边缘拉伸（仅当有 endDateField 时启用）
-  eventResize: canResize ? handleEventResize : undefined,
+  // 点击空白日期（可编辑模式用 FullCalendar 的 dateClick；
+  // 只读模式 selectable=false 时它不派发，改用 dayCellDidMount 兜底）
+  dateClick: props.editable ? handleDateClick : undefined,
+  dayCellDidMount: props.editable ? undefined : handleReadonlyDayCellMount,
+  // 可视范围变化（首页按月份拉数据）
+  datesSet: handleDatesSet,
+  // 拖拽移动（只读模式禁用）
+  eventDrop: props.editable ? handleEventDrop : undefined,
+  // 边缘拉伸（仅 editable 且配置了 endDateField 时启用）
+  eventResize: props.editable && canResize ? handleEventResize : undefined,
   // 自定义事件渲染
   eventDidMount: handleEventDidMount,
   // 高度设置
-  height: 'auto',
-  contentHeight: 600,
+  height: props.height,
+  contentHeight: props.contentHeight,
 }))
 
 // 点击卡片
@@ -95,6 +114,19 @@ function handleEventClick(arg: EventClickArg) {
 // 点击空白日期
 function handleDateClick(arg: DateClickArg) {
   emit('date-click', arg.date)
+}
+
+// 可视范围变化：初始渲染和切月/切周都会触发
+function handleDatesSet(arg: { start: Date; end: Date }) {
+  emit('range-change', { start: arg.start, end: arg.end })
+}
+
+// 只读模式下点击日格（事件点击仍走 eventClick，不重复触发）
+function handleReadonlyDayCellMount(arg: { el: HTMLElement; date: Date }) {
+  arg.el.addEventListener('click', (ev: MouseEvent) => {
+    if ((ev.target as HTMLElement | null)?.closest('.fc-event')) return
+    emit('date-click', arg.date)
+  })
 }
 
 // 拖拽移动
@@ -152,7 +184,8 @@ function handleEventDidMount(info: { el: HTMLElement; event: any }) {
   el.style.padding = '2px 6px'
   el.style.fontSize = '13px'
   el.style.cursor = 'pointer'
-  el.style.background = '#fff'
+  el.style.background = 'var(--el-bg-color, #fff)'
+  el.style.color = 'var(--el-text-color-primary, #303133)'
   el.style.boxShadow = '0 1px 2px rgba(0,0,0,0.1)'
 }
 

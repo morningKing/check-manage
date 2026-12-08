@@ -65,7 +65,7 @@ def get_ai_settings():
         cur.execute(
             'SELECT enabled, api_key, endpoint, model, timeout, max_tokens, updated_at, '
             'mem0_enabled, embedding_model, default_chat_model, max_batch_sessions, '
-            'embedding_provider, embedding_ollama_url, embedding_dims '
+            'embedding_provider, embedding_ollama_url, embedding_dims, memory_backend '
             'FROM ai_settings WHERE id = 1'
         )
         row = cur.fetchone()
@@ -86,6 +86,7 @@ def get_ai_settings():
             'embeddingProvider': 'api',
             'embeddingOllamaUrl': 'http://localhost:11434',
             'embeddingDims': 1024,
+            'memoryBackend': 'mem0',
         }
 
     return {
@@ -103,6 +104,7 @@ def get_ai_settings():
         'embeddingProvider': (row[11] if len(row) > 11 else None) or 'api',
         'embeddingOllamaUrl': (row[12] if len(row) > 12 else None) or 'http://localhost:11434',
         'embeddingDims': (row[13] if len(row) > 13 and row[13] is not None else 1024),
+        'memoryBackend': (row[14] if len(row) > 14 else None) or 'mem0',
     }
 
 
@@ -111,7 +113,7 @@ def update_ai_settings(enabled, api_key, endpoint, model, timeout, max_tokens,
                        default_chat_model='', max_batch_sessions=50,
                        embedding_provider='api',
                        embedding_ollama_url='http://localhost:11434',
-                       embedding_dims=1024):
+                       embedding_dims=1024, memory_backend='mem0'):
     """Persist AI settings and return updated dict."""
     now = datetime.now(timezone.utc)
     with get_db() as conn:
@@ -121,10 +123,11 @@ def update_ai_settings(enabled, api_key, endpoint, model, timeout, max_tokens,
             'model = %s, timeout = %s, max_tokens = %s, mem0_enabled = %s, '
             'embedding_model = %s, default_chat_model = %s, max_batch_sessions = %s, '
             'embedding_provider = %s, embedding_ollama_url = %s, embedding_dims = %s, '
-            'updated_at = %s WHERE id = 1',
+            'memory_backend = %s, updated_at = %s WHERE id = 1',
             (enabled, api_key, endpoint, model, timeout, max_tokens,
              mem0_enabled, embedding_model, default_chat_model, max_batch_sessions,
-             embedding_provider, embedding_ollama_url, embedding_dims, now),
+             embedding_provider, embedding_ollama_url, embedding_dims,
+             memory_backend, now),
         )
     return get_ai_settings()
 

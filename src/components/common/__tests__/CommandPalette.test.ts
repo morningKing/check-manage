@@ -43,6 +43,7 @@ vi.mock('uuid', () => ({
 }))
 
 import CommandPalette from '../CommandPalette.vue'
+import { useAuthStore, useMenuStore } from '@/stores'
 
 // Stub Element Plus 组件
 const stubs = {
@@ -169,5 +170,88 @@ describe('CommandPalette - 拼音搜索', () => {
     expect(vm.getPinyinInitials?.('系统管理')).toBe('xtgl')
     expect(vm.getPinyinInitials?.('ABC')).toBe('abc')
     expect(vm.getPinyinInitials?.('测试Test')).toBe('cstest')
+  })
+})
+
+describe('CommandPalette - 设置中心与无 path 分组', () => {
+  const mountComponent = async () => {
+    const wrapper = mount(CommandPalette, {
+      props: { visible: true, 'onUpdate:visible': () => {} },
+      global: { stubs },
+      attachTo: document.body
+    })
+    await nextTick()
+    return wrapper
+  }
+
+  async function search(text: string) {
+    const input = document.querySelector('.search-input') as HTMLInputElement
+    input.value = text
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+    await nextTick()
+  }
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    document.body.innerHTML = ''
+  })
+
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  it('设置中心页签可搜索（批量执行 → /admin/ai-execution?tab=batches）', async () => {
+    const auth = useAuthStore()
+    auth.user = { role: 'admin' } as any
+    await mountComponent()
+    await search('批量执行')
+    const paths = Array.from(document.querySelectorAll('.item-path'))
+      .map((el) => el.textContent || '')
+    expect(paths.some((p) => p.includes('/admin/ai-execution?tab=batches'))).toBe(true)
+  })
+
+  it('无权限的设置项不出现在结果里', async () => {
+    const auth = useAuthStore()
+    auth.user = {
+      role: 'guest',
+      permissions: { isSuperuser: false, adminKeys: [], pagePerms: {}, defaultPageAccess: 'read' },
+    } as any
+    await mountComponent()
+    await search('定时任务')
+    const names = Array.from(document.querySelectorAll('.item-name'))
+      .map((el) => el.textContent || '')
+    expect(names.some((n) => n.includes('定时任务'))).toBe(false)
+    expect(document.querySelector('.empty-hint')?.textContent).toContain('未找到')
+  })
+
+  it('同义词：搜「后台任务」命中批量执行/定时任务等页', async () => {
+    const auth = useAuthStore()
+    auth.user = { role: 'admin' } as any
+    await mountComponent()
+    await search('后台任务')
+    const paths = Array.from(document.querySelectorAll('.item-path'))
+      .map((el) => el.textContent || '')
+    expect(paths.some((p) => p.includes('/admin/ai-execution?tab=batches'))).toBe(true)
+    expect(paths.some((p) => p.includes('/admin/ai-scan'))).toBe(true)
+    expect(paths.some((p) => p.includes('/admin/bulk-import'))).toBe(true)
+  })
+
+  it('无 path 的父级菜单可定位到首个可导航后代', async () => {
+    const auth = useAuthStore()
+    auth.user = { role: 'admin' } as any
+    const menuStore = useMenuStore()
+    menuStore.menuList = [
+      { id: 'p1', name: '后台任务管理', menuType: 'system', order: 1, path: null, parentId: null },
+      { id: 'c1', name: '批次列表', menuType: 'data', order: 1, path: '/batches', parentId: 'p1' },
+    ] as any
+    await mountComponent()
+    await search('后台任务')
+    const names = Array.from(document.querySelectorAll('.item-name'))
+      .map((el) => el.textContent || '')
+    const paths = Array.from(document.querySelectorAll('.item-path'))
+      .map((el) => el.textContent || '')
+    expect(names.some((n) => n.includes('后台任务管理'))).toBe(true)
+    expect(paths.some((p) => p.includes('/batches'))).toBe(true)
   })
 })

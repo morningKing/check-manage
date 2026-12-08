@@ -54,6 +54,9 @@ export interface AiSessionSearchHit {
 
 export interface AiMessageMeta {
   durationMs?: number
+  /** 真实生成窗口（文本/推理 part 的 time 之和，不含工具/排队间隙）；
+   *  token 速度= tokensOutput / generationMs。旧消息可能没有该字段。 */
+  generationMs?: number
   tokensInput?: number
   tokensOutput?: number
   cost?: number
@@ -175,6 +178,14 @@ export interface AiGroupedSessionSummary extends AiSessionSummary {
   pinnedAt?: string | null
   /** 会话级权限模式：ask=弹卡（默认）/ bypass=监听器自动放行 */
   permissionMode?: 'ask' | 'bypass'
+  /** 分叉血缘（fork design §2.1）：仅分叉会话有值；源会话被删则新会话
+   *  仍存在但 parentSessionId/parentTitle 为空 */
+  parentSessionId?: string | null
+  parentTitle?: string | null
+  /** 分叉点（源会话里的平台消息 id） */
+  forkedFromMessageId?: string | null
+  /** 历史归档标记：非置顶且超过闲置阈值 → 侧栏「历史会话」折叠区 */
+  historical?: boolean
 }
 
 export function listSessions() {
@@ -183,6 +194,36 @@ export function listSessions() {
     groups: AiSessionGroup[]
     analysisSessions: AiAnalysisSessionSummary[]
   }>('/ai/chat/sessions')
+}
+
+// ── 会话分叉（2026-12-01 fork design）──────────────────────────────────
+export interface ForkStartResult {
+  jobId: string
+  status: 'running'
+  phase: string
+}
+
+export interface ForkJobStatus {
+  jobId: string
+  status: 'running' | 'done' | 'failed'
+  phase?: 'copying' | 'forking' | 'finalizing' | null
+  mode?: 'native' | 'replay' | null
+  newSessionId?: string | null
+  title?: string | null
+  error?: { code?: string; message?: string } | null
+}
+
+/** 从某条消息分叉（服务端异步作业：复制工作区 + OC fork，可能数秒~分钟）。 */
+export function forkSession(id: string, messageId: string) {
+  return post<ForkStartResult>(
+    `/ai/chat/sessions/${encodeURIComponent(id)}/fork`, { messageId })
+}
+
+/** 分叉作业轮询（store 每 1s 拉一次，直到 done/failed）。 */
+export function getForkJob(id: string, jobId: string) {
+  return get<ForkJobStatus>(
+    `/ai/chat/sessions/${encodeURIComponent(id)}/fork-jobs/${encodeURIComponent(jobId)}`,
+    undefined, { silent: true })
 }
 
 /** 侧边栏「执行中」批量指示：当前用户回合在跑（服务端 listener 活跃）的会话 id。 */
@@ -323,11 +364,16 @@ export interface AgentMention { name: string; value: string; start: number; end:
 
 export function sendMessage(
   id: string, content: string, attachments: string[] = [], model = '', agent = '',
-  agentMentions: AgentMention[] = [],
+  agentMentions: AgentMention[] = [], variant = '',
 ) {
-  return post<{ messageId: string; model: string | null; agent?: string | null }>(
+  return post<{
+    messageId: string
+    model: string | null
+    variant?: string | null
+    agent?: string | null
+  }>(
     `/ai/chat/sessions/${encodeURIComponent(id)}/messages`,
-    { content, attachments, model, agent, agentMentions },
+    { content, attachments, model, agent, agentMentions, variant },
   )
 }
 
@@ -339,6 +385,8 @@ export interface ModelInfo {
   connected: boolean
   /** 上下文窗口大小（tokens），供水位线计算；Provider 未声明时为空 */
   contextLimit?: number | null
+  /** 推理档位（reasoning effort）变体名；空数组=该模型无档位可选 */
+  variants?: string[]
 }
 
 export function listModels() {
@@ -383,6 +431,16 @@ export function uploadSkill(id: string, file: File) {
 export function listFiles(id: string) {
   return get<{ files: AiFile[] }>(
     `/ai/chat/sessions/${encodeURIComponent(id)}/files`, undefined, { silent: true },
+  )
+}
+
+/**
+ * @ 联想服务端文件搜索：与 listFiles 不同，含嵌套 git 仓库（克隆代码树），
+ * 按 q 评分截 top-N，不受 list 端点 1000 条截断影响。q 空返回扫描序前 N。
+ */
+export function searchFiles(id: string, q: string, limit = 20) {
+  return get<{ files: AiFile[]; truncated?: boolean }>(
+    `/ai/chat/sessions/${encodeURIComponent(id)}/files/search`, { q, limit }, { silent: true },
   )
 }
 

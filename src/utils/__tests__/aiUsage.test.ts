@@ -7,8 +7,10 @@ function msg(id: string, meta?: AiMessage['meta']): AiMessage {
   return { id, role: 'assistant', content: [], meta: meta ?? null }
 }
 
-const turn = (input: number, output: number, cost = 0, durationMs = 0) => ({
+const turn = (input: number, output: number, cost = 0, durationMs = 0,
+              generationMs?: number) => ({
   tokensInput: input, tokensOutput: output, cost, durationMs,
+  ...(generationMs != null ? { generationMs } : {}),
 })
 
 describe('computeUsage', () => {
@@ -78,29 +80,32 @@ describe('usageLevel', () => {
 })
 
 describe('computeUsage token speed', () => {
-  it('reports the LAST turn speed and the session average', () => {
+  it('reports speed from the REAL generation window (not wall duration)', () => {
     const u = computeUsage([
-      msg('a1', turn(1000, 200, 0, 4000)),   // 50 tok/s
-      msg('a2', turn(5000, 800, 0.02, 8000)), // 100 tok/s
+      // 毛时长 8000ms 里工具/排队占 6000ms：真实生成窗口 2000ms → 100 tok/s
+      msg('a1', turn(1000, 200, 0, 8000, 2000)),
+      // 毛时长 9000ms，仅 1000ms 在生成 → 800 tok/s
+      msg('a2', turn(5000, 800, 0.02, 9000, 1000)),
     ])
-    expect(u.lastTokPerSec).toBe(100)                 // 最近回合
-    expect(u.avgTokPerSec).toBeCloseTo((1000 / 12000) * 1000, 6) // Σout/Σdur
+    expect(u.lastTokPerSec).toBe(800)                 // 最近回合
+    // 平均 = Σ输出 / Σ生成窗口 = 1000 / 3000ms
+    expect(u.avgTokPerSec).toBeCloseTo((1000 / 3000) * 1000, 6)
   })
 
-  it('turns without duration still count usage but yield no speed sample', () => {
+  it('legacy messages without generation window yield no speed (duration is not a proxy)', () => {
     const u = computeUsage([
-      msg('a1', turn(1000, 200)),              // 无时长（旧数据）
+      msg('a1', turn(1000, 200, 0, 8000)),             // 旧数据：只有毛时长
       msg('a2', turn(5000, 800, 0, 8000)),
     ])
     expect(u.totalTokens).toBe(7000)
-    expect(u.lastTokPerSec).toBe(100)
-    expect(u.avgTokPerSec).toBe(100)
+    expect(u.lastTokPerSec).toBeNull()
+    expect(u.avgTokPerSec).toBeNull()
   })
 
-  it('zero-duration / zero-output samples are excluded', () => {
+  it('samples without output or generation window are excluded', () => {
     const u = computeUsage([
-      msg('a1', turn(1000, 0, 0, 5000)),   // 无输出 → 无速度意义
-      msg('a2', turn(1000, 100, 0, 0)),    // 无时长 → 除零
+      msg('a1', turn(1000, 0, 0, 5000, 1000)),   // 无输出 → 无速度意义
+      msg('a2', turn(1000, 100, 0, 5000, 0)),    // 无生成窗口 → 除零
     ])
     expect(u.lastTokPerSec).toBeNull()
     expect(u.avgTokPerSec).toBeNull()

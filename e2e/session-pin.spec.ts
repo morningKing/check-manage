@@ -58,6 +58,10 @@ async function gotoAiChat(page: import('@playwright/test').Page) {
   await aiBtn.click()
   await page.getByPlaceholder(/给 AI 助手发消息/)
     .waitFor({ state: 'visible', timeout: 30_000 })
+  // 侧栏进入视图默认隐藏：点左缘展开钮（与 session-history-archive 同口径）
+  const reveal = page.locator('[data-test="sidebar-reveal"]')
+  if (await reveal.isVisible().catch(() => false)) await reveal.click()
+  await page.locator('.ai-chat__sidebar').waitFor({ state: 'visible', timeout: 15_000 })
   await page.waitForTimeout(1200)
 }
 
@@ -149,6 +153,12 @@ test('置顶：未分组置顶 → 刷新保持 → 取消回收', async ({ page
   await page.reload()
   await page.getByPlaceholder(/给 AI 助手发消息/)
     .waitFor({ state: 'visible', timeout: 30_000 })
+  // 侧栏进入视图默认隐藏：刷新后需要重新展开
+  {
+    const reveal = page.locator('[data-test="sidebar-reveal"]')
+    if (await reveal.isVisible().catch(() => false)) await reveal.click()
+    await page.locator('.ai-chat__sidebar').waitFor({ state: 'visible', timeout: 15_000 })
+  }
   await page.waitForTimeout(1500)
   await expect(page.locator('.session-item.pinned-item', { hasText: name }))
     .toBeVisible({ timeout: 15_000 })

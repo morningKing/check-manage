@@ -29,7 +29,11 @@ test('矩阵 API：GET 分组结构 / PUT 全量替换 / 非法 400 / 恢复', a
   expect(gov.roles.map(r => r.role)).toEqual(
     ['admin', 'developer', 'guest', 'kefu-guest'])
   const all = gov.groups.flatMap(g => g.tools)
-  expect(all.length).toBe(27)
+  // 与 MCP server 实时目录对表（新增工具后无需再手改魔数）
+  const liveResp = await request.get('http://127.0.0.1:3003/tools')
+  expect(liveResp.ok()).toBeTruthy()
+  const liveTools = await liveResp.json()
+  expect(all.length).toBe(liveTools.length)
   const runPython = all.find(t => t.name === 'run_python')
   expect(runPython.access).toBe('write')
 

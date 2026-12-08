@@ -65,7 +65,9 @@
     "codemirror": "^6.0.2",
     "docx": "^9.13.0",
     "echarts": "^6.0.0",
+    "echarts-gl": "^2.0.9",
     "element-plus": "^2.6.1",
+    "exceljs": "^4.4.0",
     "force-graph": "^1.51.1",
     "grid-layout-plus": "^1.1.1",
     "katex": "^0.16.47",
@@ -84,6 +86,7 @@
     "vue-router": "^4.3.0",
     "vuedraggable": "^4.1.0",
     "xlsx": "^0.18.5",
+    "y-protocols": "^1.0.6",
     "yjs": "^13.6.33"
   },
   "devDependencies": {

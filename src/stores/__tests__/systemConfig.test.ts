@@ -10,6 +10,7 @@ vi.mock('@/api/systemConfig', () => ({
   createHomeWidget: vi.fn(),
   deleteHomeWidget: vi.fn(),
   updateWidgetsLayout: vi.fn(),
+  fetchBackgroundBlob: vi.fn(async () => null),
 }))
 
 // Mock auth store

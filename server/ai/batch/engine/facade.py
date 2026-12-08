@@ -3,6 +3,8 @@ import os
 
 import requests
 
+from .discovery import _background_job_state
+
 logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Module-level OpenCode client façade
@@ -153,16 +155,23 @@ class _OpenCodeFacade:
                     st = p.get('state') or {}
                     status = st.get('status')
                     out_val = st.get('output')
+                    meta = st.get('metadata') or {}
                     # Keep tool parts visible to progress tracking (a delegating
                     # subagent shows up as a long-running `task` tool — invisible
                     # if we only track text → false "stalled" kill).
                     # `child_sid`：task 工具的子代理会话 id —— 工具卡死看门狗
                     # 用它去读子代理自己的消息判断"还活着"（见
                     # _subagent_progressing），不会把长跑的子代理误杀。
-                    content.append({'type': 'tool_use', 'name': p.get('tool'),
-                                    'status': status,
-                                    'output_len': len(out_val) if isinstance(out_val, str) else 0,
-                                    'child_sid': (st.get('metadata') or {}).get('sessionId')})
+                    # `background/job_id` 只在后台 task 上出现；普通 part 的
+                    # dict 形状与历史版本逐键一致（现有精确断言不受影响）。
+                    part = {'type': 'tool_use', 'name': p.get('tool'),
+                            'status': status,
+                            'output_len': len(out_val) if isinstance(out_val, str) else 0,
+                            'child_sid': meta.get('sessionId')}
+                    if meta.get('background'):
+                        part['background'] = True
+                        part['job_id'] = meta.get('jobId') or meta.get('sessionId')
+                    content.append(part)
                     if status in (None, '', 'pending', 'running'):
                         running_tool = True
                     if status in ('completed', 'error'):
@@ -197,7 +206,15 @@ class _OpenCodeFacade:
         _persist_conversation to store the FULL conversation incl. tool parts."""
         return self._client(oc_session_id).get_messages(oc_session_id, directory=directory) or []
 
-    def list_agents(self, directory: str = '') -> list:
+    def background_state(self, oc_session_id: str, directory: str = '') -> dict:
+        """后台 task job 的收口状态（见模块级 _background_job_state）。
+
+        只在平台开关开启、且 facade 消息里已出现 background 标记时调用；
+        普通批任务不会为它多付一次 REST。"""
+        return _background_job_state(
+            self.get_messages(oc_session_id, directory=directory))
+
+    def list_agents(self, directory: str = '', oc_session_id: str = '') -> list:
         """OpenCode agents available in `directory`'s scope (global + project),
         each {'name','mode',...}. Used to validate a batch's chosen agent."""
         return self._client().list_agents(directory=directory) or []
@@ -208,11 +225,18 @@ class _OpenCodeFacade:
         routes/ai_chat.py's interactive abort endpoint."""
         self._client(oc_session_id).abort_session(oc_session_id, directory=directory)
 
-    def list_questions(self, directory: str = '') -> list:
+    def list_questions(self, directory: str = '', oc_session_id: str = '') -> list:
         """Pending QuestionRequest objects (OpenCode's interactive question
         tool) scoped to `directory` — used by the batch worker to auto-reject
         questions the unattended run can never get answered."""
         return self._client().list_questions(directory=directory)
+
+    def list_permissions(self, directory: str = '', oc_session_id: str = '') -> list:
+        """Pending permission requests scoped to `directory` (same scoping
+        rules as list_questions — the un-scoped list is invisible). Engine
+        callers (2026-11-20 前就存在的两处 except 包裹调用) 用它做无人值守
+        权限询问的自动 reject 与 pendingPermissions 角标。"""
+        return self._client().list_permissions(directory=directory)
 
     def reject_question(self, request_id: str, directory: str = '',
                         oc_session_id: str = '') -> None:

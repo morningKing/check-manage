@@ -45,10 +45,12 @@ export interface DataSourceConfig {
 /** 数据卡片内容配置 */
 export interface DataCardContent {
   dataSource: DataSourceConfig
-  displayType: 'count' | 'list' | 'table'
+  displayType: 'count' | 'list' | 'table' | 'calendar'
   columns?: string[]
   titleField?: string
   linkToDetail?: boolean
+  /** 日历视图：把记录铺到月历上的日期字段（date/datetime） */
+  calendarDateField?: string
 }
 
 /** 快速录入表单内容配置 */
@@ -153,6 +155,8 @@ export interface SystemConfig {
   systemName: string
   systemShortName: string
   logoUrl?: string | null
+  /** 全站主题背景图（管理员上传；null = 未设置，用默认纯色） */
+  backgroundUrl?: string | null
   /** 登录页标题（留空则用 systemName） */
   loginTitle?: string | null
   /** 登录页副标题 / 欢迎语 */

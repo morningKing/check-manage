@@ -830,7 +830,7 @@ def derive_skill_durations(db_ctx, attempt_id: str, session_id: str,
 
 
 def attempt_payload(db_ctx, attempt_id: str) -> dict | None:
-    """perf/attempts 路由的响应装配（两处入口共用：技能拟合优化性能分析页、
+    """perf/attempts 路由的响应装配（两处入口共用：性能优化分析页、
     批任务子会话性能报告）。返回 None = attempt 不存在。
 
     2026-10-15 自 ai_session_admin.perf_attempt 路由抽出（新增批子会话入口，

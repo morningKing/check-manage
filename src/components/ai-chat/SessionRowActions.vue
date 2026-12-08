@@ -12,7 +12,7 @@
 import { computed } from 'vue'
 import { ElDropdown, ElDropdownMenu, ElDropdownItem, ElIcon } from 'element-plus'
 import {
-  Top, EditPen, Close, RefreshRight, Brush, Delete, Download, MoreFilled, FolderAdd,
+  Star, StarFilled, EditPen, Close, RefreshRight, Brush, Delete, Download, MoreFilled, FolderAdd,
   Folder, FolderOpened, Collection, Tickets, Timer, Monitor, DataLine, Files, Aim,
   ChatDotRound,
 } from '@element-plus/icons-vue'
@@ -69,7 +69,7 @@ function onCommand(cmd: string | number | object) {
       :title="s.pinned ? '取消置顶' : '置顶'"
       data-test="session-pin-btn"
       @click="emit('pin')"
-    ><Top /></ElIcon>
+    ><StarFilled v-if="s.pinned" /><Star v-else /></ElIcon>
     <ElDropdown trigger="click" @command="onCommand">
       <ElIcon title="更多操作" data-test="session-more-btn"><MoreFilled /></ElIcon>
       <template #dropdown>

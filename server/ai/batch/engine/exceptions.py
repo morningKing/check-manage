@@ -20,6 +20,10 @@ class _SessionTimeout(Exception):
         elif reason == 'tool stuck':
             msg = (f'AI 会话的工具调用已持续 {seconds} 秒没有任何进展'
                    f'（可能是提问被挂起、工具或 MCP 服务卡死），已自动中断该回合，请重试该会话')
+        elif reason == 'background wait':
+            msg = (f'AI 会话的后台子代理已超过 {seconds} 秒没有收口'
+                   f'（后台任务仍在运行，或完成后父会话还没回应），'
+                   f'已中断该回合，请重试该会话')
         else:
             msg = (f'AI 会话执行时间超过 {seconds} 秒仍未完成，已达到系统设置的最长执行时间上限，'
                    f'请重试或联系管理员调整超时设置')
@@ -90,6 +94,15 @@ class _LeaseLost(Exception):
         super().__init__('执行租约已丢失（执行权被接管）')
 
 
+class _BackgroundPending(Exception):
+    """完成放行前的竞态信号：稳定窗确认时没有未收口后台 job，但
+    _finish_with_guarantee 复查时又出现了（job 恰好在这几毫秒内启动/回注）。
+    内部异常，由 _await_finished 捕获后继续轮询；绝不能当成完成或失败。"""
+
+    def __init__(self):
+        super().__init__('后台子代理尚未收口')
+
+
 class _SessionPaused(Exception):
     """协作式暂停：与 _SessionCancelled 同一机制（pause_requested 置真 →
     轮询发现 → abort OpenCode → 提前退出），区别是落库为 'paused' 而非
@@ -107,6 +120,7 @@ __all__ = [
     '_TurnFailed',
     '_SessionCancelled',
     '_LeaseLost',
+    '_BackgroundPending',
     '_SessionPaused',
     'logger',
 ]

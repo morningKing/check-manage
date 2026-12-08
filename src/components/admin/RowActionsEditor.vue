@@ -61,7 +61,7 @@
           <el-select v-model="current.scanTaskId" clearable filterable placeholder="选择任务" style="width: 100%">
             <el-option v-for="t in scanTasks" :key="t.id" :label="t.name" :value="t.id" />
           </el-select>
-          <div class="ra-hint">去「系统管理 → AI 定时任务」新建；只想手动触发可把任务本身设为「未启用」。</div>
+          <div class="ra-hint">去「设置中心 → 定时任务」新建；只想手动触发可把任务本身设为「未启用」。</div>
         </el-form-item>
 
         <el-divider content-position="left">显示条件</el-divider>

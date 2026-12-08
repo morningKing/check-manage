@@ -82,6 +82,11 @@ def update_relations(collection, record_id, field_name):
     with get_db() as conn:
         cur = conn.cursor()
 
+        from routes.dynamic import _import_write_guard
+        guard = _import_write_guard(collection, branch_id)
+        if guard:
+            return guard
+
         # Look up source page info and record name for logging
         src_page_name, src_fields = get_page_info(cur, collection)
         field_label = field_name
@@ -155,6 +160,10 @@ def delete_all_relations(collection, record_id):
     branch_id = _get_current_user_branch(collection)
     with get_db() as conn:
         cur = conn.cursor()
+        from routes.dynamic import _import_write_guard
+        guard = _import_write_guard(collection, branch_id)
+        if guard:
+            return guard
         # Look up info for logging
         src_page_name, src_fields = get_page_info(cur, collection)
         cur.execute('SELECT data FROM dynamic_data WHERE collection = %s AND id = %s AND branch_id = %s', (collection, record_id, branch_id))

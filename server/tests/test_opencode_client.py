@@ -55,6 +55,31 @@ def test_send_prompt_async_includes_model_when_given():
     assert kwargs["json"]["parts"] == [{"type": "text", "text": "hi"}]
 
 
+def test_send_prompt_async_includes_variant_when_given():
+    """OC 1.19.3 prompt_async 支持顶层 `variant`（模型档位）。"""
+    fake_resp = MagicMock()
+    fake_resp.status_code = 204
+    fake_resp.raise_for_status = MagicMock()
+    with patch("ai.opencode.opencode_client.requests.post", return_value=fake_resp) as post:
+        from ai.opencode.opencode_client import OpenCodeClient
+        OpenCodeClient("http://127.0.0.1:4096").send_prompt_async(
+            "ses_42", "hi", model="p/m1", variant="high")
+    _, kwargs = post.call_args
+    assert kwargs["json"]["variant"] == "high"
+    assert kwargs["json"]["model"] == {"providerID": "p", "modelID": "m1"}
+
+
+def test_send_prompt_async_omits_variant_by_default():
+    fake_resp = MagicMock()
+    fake_resp.status_code = 204
+    fake_resp.raise_for_status = MagicMock()
+    with patch("ai.opencode.opencode_client.requests.post", return_value=fake_resp) as post:
+        from ai.opencode.opencode_client import OpenCodeClient
+        OpenCodeClient("http://127.0.0.1:4096").send_prompt_async("ses_42", "hi")
+    _, kwargs = post.call_args
+    assert "variant" not in kwargs["json"]
+
+
 def test_no_register_mcp_method():
     """MCP is wired via per-directory opencode.json, not an API call."""
     from ai.opencode.opencode_client import OpenCodeClient
@@ -122,6 +147,30 @@ def test_send_prompt_async_omits_directory_when_empty():
         OpenCodeClient("http://127.0.0.1:4096").send_prompt_async("ses_42", "hi")
     _, kwargs = post.call_args
     assert kwargs.get("params") is None
+
+
+def test_missing_session_id_rejected_before_http():
+    """空/None 的 oc id 必须在客户端边界拦下（不能拼 /session/None/...）。"""
+    from ai.opencode.opencode_client import OpenCodeClient, OpenCodeError
+
+    c = OpenCodeClient("http://127.0.0.1:4096")
+    with patch("ai.opencode.opencode_client.requests.get") as get, \
+         patch("ai.opencode.opencode_client.requests.post") as post, \
+         patch("ai.opencode.opencode_client.requests.delete") as delete:
+        calls = [
+            lambda: c.get_messages(None),
+            lambda: c.get_messages(""),
+            lambda: c.delete_session(None),
+            lambda: c.send_prompt_async(None, "x"),
+            lambda: c.abort_session(None),
+            lambda: c.summarize_session(None, "p", "m"),
+        ]
+        for call in calls:
+            with pytest.raises(OpenCodeError, match="missing opencode session id"):
+                call()
+        get.assert_not_called()
+        post.assert_not_called()
+        delete.assert_not_called()
 
 
 def test_list_mcp_scopes_by_directory_and_returns_servers():

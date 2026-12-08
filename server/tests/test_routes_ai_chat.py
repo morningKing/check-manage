@@ -221,6 +221,65 @@ def test_list_models_flattens_connected_providers(setup):
     assert p1m2['contextLimit'] is None
 
 
+def test_list_models_surfaces_reasoning_variants(setup):
+    """模型档位（/provider 的 variants）必须透传给前端：V1 是 {name: settings}
+    映射，V2 是对象/字符串列表；统一成排序后的字符串数组。"""
+    client, _, oc, dev_h, _, _ = setup
+    oc.list_providers.return_value = {
+        'all': [
+            {'id': 'p1', 'name': 'Provider One', 'models': {
+                'm1': {'name': 'Model 1', 'variants': {
+                    'high': {'reasoningEffort': 'high'},
+                    'low': {'reasoningEffort': 'low'},
+                }},
+                'm2': {'name': 'Model 2', 'variants': [{'id': 'max'}, 'minimal']},
+                'm3': {'name': 'Model 3'},
+            }},
+        ],
+        'default': {},
+        'connected': {'p1': True},
+    }
+    resp = client.get('/ai/chat/models', headers=dev_h)
+    assert resp.status_code == 200
+    by_id = {m['id']: m for m in resp.get_json()['models']}
+    assert by_id['p1/m1']['variants'] == ['high', 'low']
+    assert by_id['p1/m2']['variants'] == ['max', 'minimal']
+    assert by_id['p1/m3']['variants'] == []
+
+
+def test_send_message_passes_body_variant_to_opencode(setup):
+    """推理档位必须随消息透传到运行时（OC prompt_async 顶层 variant），
+    并在响应里回显，供前端核对。"""
+    client, cursor, oc, dev_h, _, _ = setup
+    cursor.fetchone.return_value = ('sess_x', 'user-1', 'oc_sess_42', 'active', '/tmp/ws')
+    resp = client.post(
+        '/ai/chat/sessions/sess_x/messages',
+        json={'content': 'hi', 'model': 'p1/m1', 'variant': 'high'},
+        headers=dev_h,
+    )
+    assert resp.status_code == 202
+    _, kwargs = oc.send_prompt_async.call_args
+    assert kwargs.get('variant') == 'high'
+    assert kwargs.get('model') == 'p1/m1'
+    assert resp.get_json().get('variant') == 'high'
+
+
+def test_send_message_rejects_malformed_variant(setup):
+    """variant 只接受保守字符集，非法值在落库/派发前 400。"""
+    client, cursor, oc, dev_h, _, _ = setup
+    cursor.fetchone.return_value = ('sess_x', 'user-1', 'oc_sess_42', 'active', '/tmp/ws')
+    resp = client.post(
+        '/ai/chat/sessions/sess_x/messages',
+        json={'content': 'hi', 'variant': 'high effort!'},
+        headers=dev_h,
+    )
+    assert resp.status_code == 400
+    assert resp.get_json()['code'] == 'VARIANT_INVALID'
+    oc.send_prompt_async.assert_not_called()
+    inserts = [c.args[0] for c in cursor.execute.call_args_list]
+    assert not any('INSERT INTO ai_chat_messages' in s for s in inserts)
+
+
 def test_get_messages_returns_history(setup):
     client, cursor, oc, dev_h, _, _ = setup
     # owner check：_load_session_for_user 现 SELECT 7 列（…, batch_id, orchestration_run_id）；
@@ -562,18 +621,24 @@ def test_delete_session_cleans_everything(setup):
 
 def test_list_sessions_returns_user_sessions(setup):
     """SQL selects (id, title, last_active_at, batch_id, batch_input_file,
-    status, group_id, pinned_at, permission_mode) so that batch-children get
-    synthesized "[批] <file>" titles. The mock row must match that 9-tuple
-    shape (the group query returns (id, name, icon, created_at, count) rows)."""
+    status, group_id, pinned_at, permission_mode, parent_session_id,
+    parent_title, forked_from_message_id, historical) so that batch-children
+    get synthesized "[批] <file>" titles, forks expose lineage and old
+    non-pinned sessions are marked historical for the sidebar archive section.
+    The mock row must match that 13-tuple shape (the group query returns
+    (id, name, icon, created_at, count) rows)."""
     from datetime import datetime
     client, cursor, oc, dev_h, _, _ = setup
     cursor.fetchall.side_effect = [
         # sessions: (id, title, last_active_at, batch_id, batch_input_file,
-        #            status, group_id, pinned_at, permission_mode)
+        #            status, group_id, pinned_at, permission_mode,
+        #            parent_session_id, parent_title, forked_from_message_id,
+        #            historical)
         [('sess_a', '会话A', datetime(2026, 9, 1, 10, 0, 0), None, None,
-          'active', None, None, 'ask'),                         # regular session
+          'active', None, None, 'ask', None, None, None, False),
          ('sess_b', None, datetime(2026, 9, 1, 9, 0, 0), 'batch-1',
-          'uploads/req-A.txt', 'active', None, None, 'ask')],   # batch child → synthesized title
+          'uploads/req-A.txt', 'active', None, None, 'ask',
+          None, None, None, True)],
         [],  # trace_analysis sessions
         [('g1', '历史会话', 'Folder', datetime(2026, 8, 1, 0, 0, 0), 0)],  # groups
     ]
@@ -586,6 +651,8 @@ def test_list_sessions_returns_user_sessions(setup):
     assert body['sessions'][0]['status'] == 'active'
     assert body['sessions'][0]['lastActiveAt'] == '2026-09-01T10:00:00'
     assert body['sessions'][0]['permissionMode'] == 'ask'
+    assert body['sessions'][0]['historical'] is False
+    assert body['sessions'][1]['historical'] is True
     assert body['groups'][0]['name'] == '历史会话'
 
 
@@ -822,6 +889,83 @@ def test_list_files_other_users_session_404(setup):
     cursor.fetchone.return_value = None  # not owned by this user
     resp = client.get('/ai/chat/sessions/sess_other/files', headers=dev_h)
     assert resp.status_code == 404
+
+
+# ---- GET /sessions/<sid>/files/search：@ 联想服务端搜索（含克隆仓库） ----
+
+
+def test_search_files_includes_nested_repo_files(setup):
+    """@ 联想必须能搜到克隆进工作区的代码仓库（自带 .git）里的文件——
+    list_files 面向文件抽屉整棵跳过嵌套仓库，搜索端点则要触及它们。"""
+    client, cursor, oc, dev_h, _, ws_root = setup
+    ws = ws_root / 'wssearch'
+    (ws / 'uploads').mkdir(parents=True, exist_ok=True)
+    (ws / 'uploads' / 'in.txt').write_text('hi', encoding='utf-8')
+    (ws / 'cloned' / '.git').mkdir(parents=True, exist_ok=True)
+    (ws / 'cloned' / 'src').mkdir(parents=True, exist_ok=True)
+    (ws / 'cloned' / 'src' / 'alpha.py').write_text('x=1', encoding='utf-8')
+    cursor.fetchone.return_value = ('sess_x', 'user-1', 'oc', 'active', str(ws))
+    resp = client.get('/ai/chat/sessions/sess_x/files/search?q=alpha', headers=dev_h)
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body['truncated'] is False
+    assert [f['path'] for f in body['files']] == ['cloned/src/alpha.py']
+    assert body['files'][0]['dir'] == 'workspace'
+    assert set(body['files'][0].keys()) == {'name', 'path', 'dir', 'size'}
+
+
+def test_search_files_empty_q_lists_uploads_first(setup):
+    """裸 @ 唤起（q 空）也要能拿到全集（uploads 优先），不只是上传文件。"""
+    client, cursor, oc, dev_h, _, ws_root = setup
+    ws = ws_root / 'wssearchall'
+    (ws / 'uploads').mkdir(parents=True, exist_ok=True)
+    (ws / 'uploads' / 'in.txt').write_text('hi', encoding='utf-8')
+    (ws / 'report.md').write_text('# r', encoding='utf-8')
+    cursor.fetchone.return_value = ('sess_x', 'user-1', 'oc', 'active', str(ws))
+    resp = client.get('/ai/chat/sessions/sess_x/files/search', headers=dev_h)
+    assert resp.status_code == 200
+    paths = [f['path'] for f in resp.get_json()['files']]
+    assert paths == ['uploads/in.txt', 'report.md']
+
+
+def test_search_files_limit_truncates(setup):
+    client, cursor, oc, dev_h, _, ws_root = setup
+    ws = ws_root / 'wssearchlim'
+    ws.mkdir(parents=True, exist_ok=True)
+    for i in range(5):
+        (ws / f'gen{i}.txt').write_text(str(i), encoding='utf-8')
+    cursor.fetchone.return_value = ('sess_x', 'user-1', 'oc', 'active', str(ws))
+    resp = client.get('/ai/chat/sessions/sess_x/files/search?q=gen&limit=2', headers=dev_h)
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert len(body['files']) == 2
+    assert body['truncated'] is True
+
+
+def test_search_files_null_workspace_returns_empty(setup):
+    client, cursor, oc, dev_h, _, _ = setup
+    cursor.fetchone.return_value = ('sess_x', 'user-1', 'oc', 'active', None)
+    resp = client.get('/ai/chat/sessions/sess_x/files/search?q=x', headers=dev_h)
+    assert resp.status_code == 200
+    assert resp.get_json() == {'files': [], 'truncated': False}
+
+
+def test_search_files_other_users_session_404(setup):
+    client, cursor, oc, dev_h, _, _ = setup
+    cursor.fetchone.return_value = None  # not owned by this user
+    resp = client.get('/ai/chat/sessions/sess_other/files/search?q=x', headers=dev_h)
+    assert resp.status_code == 404
+
+
+def test_search_files_bad_limit_falls_back_default(setup):
+    client, cursor, oc, dev_h, _, ws_root = setup
+    ws = ws_root / 'wssearchbadlim'
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / 'a.txt').write_text('a', encoding='utf-8')
+    cursor.fetchone.return_value = ('sess_x', 'user-1', 'oc', 'active', str(ws))
+    resp = client.get('/ai/chat/sessions/sess_x/files/search?q=&limit=abc', headers=dev_h)
+    assert resp.status_code == 200
+    assert len(resp.get_json()['files']) == 1
 
 
 def test_send_message_export_intent_fallback_writes_xlsx(setup):
@@ -1917,3 +2061,78 @@ def test_registry_routes_v2_session_to_client_v2():
     with patch('ai.runtime.registry.session_runtime_kind',
                return_value='v1'):
         assert isinstance(registry.client_for_session('s'), OpenCodeClient)
+
+
+def test_send_message_auto_titles_default_session(setup):
+    """首条用户输入落库时，仍叫「新会话」的普通会话应自动改名（用户改过则不动，
+    条件写在 SQL WHERE 里）。"""
+    client, cursor, _oc, dev_h, *_ = setup
+    cursor.fetchone.return_value = ('sess_x', 'user-1', 'oc_sess_42', 'active', '/tmp/ws')
+    resp = client.post(
+        '/ai/chat/sessions/sess_x/messages',
+        json={'content': '  批量导出\n巡检记录  '},
+        headers=dev_h,
+    )
+    assert resp.status_code == 202
+    updates = [
+        c.args for c in cursor.execute.call_args_list
+        if 'UPDATE ai_chat_sessions SET title' in c.args[0]
+    ]
+    assert updates, 'default-title session should get an auto title update'
+    # 单行化后的首条输入 + 会话 id；是否真的覆盖由 SQL 的 title='新会话' 条件保证
+    assert updates[0][1] == ('批量导出 巡检记录', 'sess_x')
+
+
+def test_auto_session_title_helper_normalizes_and_falls_back():
+    from routes.ai_chat import _auto_session_title
+
+    assert _auto_session_title('  第一行\n第二行\t ') == '第一行 第二行'
+    assert len(_auto_session_title('x' * 800)) == 500
+    assert _auto_session_title('', ['/tmp/ws/uploads/需求.docx']) == '需求.docx'
+    assert _auto_session_title('', None) == ''
+
+
+def test_create_session_oc_failure_cleans_orphan_row_and_workspace(setup):
+    """OC 创建失败不得留下 opencode_session_id=NULL 的孤儿会话行。
+
+    生产现象：孤儿会话被点开时，pending-question/permission 的辅助扫描会拿
+    None 拼 /session/None/message，OC 回 500 + ERROR 栈。创建失败即回滚。"""
+    from projects.workspace import session_path
+    client, cursor, oc, dev_h, _, ws_root = setup
+    oc.create_session.side_effect = RuntimeError('oc serve down')
+
+    resp = client.post('/ai/chat/sessions', json={}, headers=dev_h)
+    assert resp.status_code == 502
+    body = resp.get_json()
+    assert body['code'] == 'OPENCODE_SESSION_CREATE_FAILED'
+    assert body['retryable'] is True
+
+    inserts = [c for c in cursor.execute.call_args_list
+               if 'INSERT INTO ai_chat_sessions' in str(c.args[0])]
+    assert inserts, '应先插入会话行再调 OC'
+    sid = inserts[0].args[1][0]
+    sqls = [str(c.args[0]) for c in cursor.execute.call_args_list]
+    assert any('DELETE FROM ai_chat_sessions' in s for s in sqls), '失败后应删除孤儿行'
+    assert not session_path(str(ws_root), 'user-1', sid).exists(), '工作区应被清理'
+
+
+def test_child_session_agents_skips_missing_opencode_id():
+    """无 OC id 的会话不发起 /session/None/message（生产 ERROR 的直接根因）。"""
+    from unittest.mock import MagicMock
+    from routes.ai_chat import _child_session_agents, _midturn_snapshot_events
+
+    c = MagicMock()
+    sess = ('sess_x', 'user-1', None, 'active', '/tmp/ws', None, None)
+    assert _child_session_agents(c, sess) == {}
+    c.get_messages.assert_not_called()
+
+    # 有 id 时照常读取（行为不回归）
+    c.get_messages.return_value = []
+    sess2 = ('sess_x', 'user-1', 'oc_1', 'active', '/tmp/ws', None, None)
+    assert _child_session_agents(c, sess2) == {}
+    c.get_messages.assert_called_once_with('oc_1', directory='/tmp/ws')
+
+    # 中途快照爆发同样跳过（SSE 打开无 OC 会话时不再打 None）
+    c.reset_mock()
+    assert _midturn_snapshot_events(c, None, '/tmp/ws') == []
+    c.get_messages.assert_not_called()

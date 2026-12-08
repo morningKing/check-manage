@@ -24,9 +24,14 @@ GROUPS = {
     'data-write': GroupDef('data-write', '数据写入', 2),
     'memory':     GroupDef('memory', '长期记忆', 3),
     'trace':      GroupDef('trace', '轨迹与会话分析', 4),
-    'batch':      GroupDef('batch', '批任务观测', 5),
+    'batch':      GroupDef('batch', '批任务', 5),
     'graph':      GroupDef('graph', '图谱查询', 6),
     'exec':       GroupDef('exec', '通用执行与产物', 7),
+    'dashboard':  GroupDef('dashboard', '仪表盘', 8),
+    'automation': GroupDef('automation', '定时任务与模板', 9),
+    'config':     GroupDef('config', '页面与脚本配置', 10),
+    'orchestration': GroupDef('orchestration', '编排', 11),
+    'ops':        GroupDef('ops', '运维与集成', 12),
 }
 
 # tool_name -> (group_id, access)

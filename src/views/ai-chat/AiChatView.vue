@@ -6,45 +6,37 @@ import {
   ElDrawer, ElTag, ElDialog,
   ElDropdown, ElDropdownMenu, ElDropdownItem,
   ElSelect, ElOption, ElRadioGroup, ElRadioButton,
-  ElImage,
 } from 'element-plus'
 import {
   Plus, Top, EditPen, Close, Document, Loading, Picture,
-  CopyDocument, RefreshRight, Refresh, ArrowRight, ArrowDown, Delete, Brush, Clock,
+  Refresh, ArrowRight, ArrowDown, Delete, Brush, Clock,
+  Star, StarFilled,
   ChatDotRound, Tickets, Search, BellFilled, MuteNotification, WarningFilled, Link,
+  Expand, Fold,
   DataAnalysis, FolderAdd,
   Folder, FolderOpened, Collection, Timer, Monitor, DataLine, Files, Aim,
-  Lock, Unlock,
+  Lock, Unlock, Share,
 } from '@element-plus/icons-vue'
-import { Bubble, Thinking } from 'vue-element-plus-x'
+import { Thinking } from 'vue-element-plus-x'
 import 'vue-element-plus-x/styles/index.css'
 import MarkdownView from '@/components/ai-chat/MarkdownView.vue'
-import ToolCallBubble from '@/components/ai-chat/ToolCallBubble.vue'
 import QuestionCard from '@/components/ai-chat/QuestionCard.vue'
 import PermissionCard from '@/components/ai-chat/PermissionCard.vue'
 import TodoListBlock from '@/components/ai-chat/TodoListBlock.vue'
-import QuestionResultCard from '@/components/ai-chat/QuestionResultCard.vue'
 import ContextStatusBar from '@/components/ai-chat/ContextStatusBar.vue'
+import ModelPicker from '@/components/ai-chat/ModelPicker.vue'
 import { parseTodos, buildTodoTrace, type TodoTraceItem } from '@/utils/todos'
 import type { SubtaskTodoGroup } from '@/stores/aiChat'
-import { parseQuestionPart } from '@/utils/questionPart'
-import ArtifactCard from '@/components/ai-chat/ArtifactCard.vue'
 import ArtifactPreview, { type ArtifactVersion } from '@/components/ai-chat/ArtifactPreview.vue'
-import RunResultBlock from '@/components/ai-chat/RunResultBlock.vue'
-import McpServicesBlock from '@/components/ai-chat/McpServicesBlock.vue'
-import LspFormatterBlock from '@/components/ai-chat/LspFormatterBlock.vue'
-import SubtaskBubble from '@/components/ai-chat/SubtaskBubble.vue'
 import SessionRowActions from '@/components/ai-chat/SessionRowActions.vue'
-import ChatFile from '@/components/ai-chat/ChatFile.vue'
-import QueryResultBlock from '@/components/ai-chat/QueryResultBlock.vue'
+import SessionTitle from '@/components/ai-chat/SessionTitle.vue'
+import MessageBubble from '@/components/ai-chat/MessageBubble.vue'
 import CommandPalette, { type PaletteItem } from '@/components/ai-chat/CommandPalette.vue'
 import FileDiffView from '@/components/ai-chat/FileDiffView.vue'
 import { findFrontendCommand, parseCommandLine, FRONTEND_COMMANDS } from '@/components/ai-chat/chat-commands'
-import { splitArtifacts, sniffLang, artifactFilename, isImageFile, groupFilesByDir, mergeReasoningParts, type CodeSegment, type FileGroup } from '@/utils/artifacts'
+import { splitArtifacts, sniffLang, artifactFilename, isImageFile, groupFilesByDir, type CodeSegment, type FileGroup } from '@/utils/artifacts'
 import { activeAtToken, filterFileItems } from '@/utils/fileMentions'
-import UserMentionText from '@/components/ai-chat/UserMentionText.vue'
 import { copyText } from '@/utils/clipboard'
-import { summarizeMeta } from '@/utils/aiMeta'
 import { authParam } from '@/utils/request'
 import { useAiChatStore } from '@/stores/aiChat'
 import { useAiChatBatchesStore } from '@/stores/aiChatBatches'
@@ -54,7 +46,7 @@ import BatchGroup from '@/components/ai-chat/BatchGroup.vue'
 import CreateBatchDialog from '@/components/ai-chat/CreateBatchDialog.vue'
 import PromptTemplateManager from '@/components/ai-chat/PromptTemplateManager.vue'
 import MemoryManager from '@/components/ai-chat/MemoryManager.vue'
-import { downloadFileUrl, runScript, listModels, listAgents, getFileDiff, getFilePreview, expandChangeDir, getSubtaskMessages, searchSessions, getBatchOfSession, undoPreview, type AiMessage, type ChangedFile, type ModelInfo, type AgentInfo, type FileDiff, type AiSessionSearchHit, type AiFile, type SessionTurn } from '@/api/aiChat'
+import { downloadFileUrl, runScript, listModels, listAgents, getFileDiff, getFilePreview, expandChangeDir, getSubtaskMessages, searchSessions, getBatchOfSession, undoPreview, type AiMessage, type AiContentPart, type ChangedFile, type ModelInfo, type AgentInfo, type FileDiff, type AiSessionSearchHit, type AiFile, type SessionTurn } from '@/api/aiChat'
 import SessionOutlinePanel from '@/components/ai-chat/SessionOutlinePanel.vue'
 import { nearestUserTurnSeq, previewOfParts, lastUserTurnSeq } from '@/components/ai-chat/outlineUtils'
 import { previewKind } from '@/utils/filePreview'
@@ -97,6 +89,9 @@ const SIDEBAR_MIN = 160
 const SIDEBAR_MAX = 480
 const sidebarWidth = ref<number>(getStorage(STORAGE_KEYS.AI_CHAT_SIDEBAR_WIDTH, 240))
 const sidebarResizing = ref(false)
+// 侧栏整体显隐：进入视图默认隐藏（点击「AI 助手」入口 / 刷新 / 直达 URL 均成立）。
+// 会话内手动展开/收起，不持久化——下次进入仍按默认隐藏。
+const sidebarHidden = ref(true)
 function onSidebarResizeStart(ev: MouseEvent) {
   ev.preventDefault()
   sidebarResizing.value = true
@@ -142,6 +137,12 @@ const composerModel = computed<string>({
   get: () => (activeId.value ? store.modelBySession[activeId.value] || '' : ''),
   set: (v) => { if (activeId.value) store.setSessionModel(activeId.value, v) },
 })
+// 推理档位（reasoning effort）选择：跟随当前生效模型（会话选择 > 默认模型）
+// 的 variants；空串=模型默认档位。持久化语义与模型一致（按会话 localStorage）。
+const composerVariant = computed<string>({
+  get: () => (activeId.value ? store.variantBySession[activeId.value] || '' : ''),
+  set: (v) => { if (activeId.value) store.setSessionVariant(activeId.value, v) },
+})
 
 // Composer agent picker: list from OpenCode's /agent via backend; selection is
 // per-session and persisted via the store's setSessionAgent / hydrateSessionAgent.
@@ -166,6 +167,7 @@ const composerAgent = computed<string>({
 const activeUsage = computed(() => store.activeUsage)
 const effectiveModel = computed(() => composerModel.value || defaultModel.value)
 const modelInfo = computed(() => models.value.find((m) => m.id === effectiveModel.value))
+const modelVariants = computed(() => modelInfo.value?.variants ?? [])
 const contextLimit = computed(() => modelInfo.value?.contextLimit ?? null)
 // 批子会话（多模型分配,2026-10-27）：显示该子任务实际执行的模型快照——
 // 否则状态条永远是聊天输入框选的模型,页面上无法核对多模型派发结果
@@ -173,13 +175,31 @@ const childModel = computed(() =>
   batches.activeSessions.find((s) => s.id === activeId.value)?.model || '')
 const modelLabel = computed(() => {
   const shown = childModel.value || effectiveModel.value
-  return models.value.find((m) => m.id === shown)?.label
+  const label = models.value.find((m) => m.id === shown)?.label
     || (shown ? shown.split('/').pop() || shown : '默认')
+  const variant = childModel.value ? '' : composerVariant.value
+  return variant ? `${label} · ${variant}` : label
 })
 
 
 const input = ref('')
 const cursorPos = ref(0)
+// 会话级输入草稿（切换会话/刷新不丢）。切换时同步保存旧会话、恢复新会话；
+// 输入过程中 300ms 防抖落盘（关闭页面前最后一次编辑也不丢）。
+const DRAFT_KEY = (sid: string) => `check-manage:ai-chat:draft:${sid}`
+function readDraft(sid: string): string {
+  try { return localStorage.getItem(DRAFT_KEY(sid)) || '' } catch { return '' }
+}
+function writeDraft(sid: string, text: string) {
+  try {
+    if (text.trim()) localStorage.setItem(DRAFT_KEY(sid), text)
+    else localStorage.removeItem(DRAFT_KEY(sid))
+  } catch { /* private mode etc. */ }
+}
+let _draftTimer: ReturnType<typeof setTimeout> | null = null
+// 输入框当前所属会话。用它而不是 activeId.value 落盘：切换会话时输入 watch
+// 与 activeId watch 的 flush 顺序不应成为草稿串会话的隐患。
+let _inputSessionId: string | null = null
 const composerInputEl = ref<InstanceType<typeof ElInput> | null>(null)
 function syncCursor(e: Event) {
   const el = e.target as HTMLTextAreaElement
@@ -212,6 +232,15 @@ const {
 const sessions = computed(() => store.sessions)
 const activeId = computed(() => store.activeSessionId)
 
+// 模型切换（或模型列表后到）时，若已存档位不属于新模型则清掉——避免把
+// 上一个模型的档位发给不支持它的模型。必须放在 activeId 定义之后：watch
+// 创建时会立即求值 source，composerModel 又依赖 activeId，提前定义会踩 TDZ。
+watch([composerModel, modelInfo], () => {
+  if (!modelInfo.value) return
+  const v = composerVariant.value
+  if (v && !modelVariants.value.includes(v)) composerVariant.value = ''
+})
+
 // ---- 加载更早消息（大数据量优化 §1.1）：服务端分页窗口 + before 游标向前翻页 ----
 const olderLoading = ref(false)
 async function loadOlder() {
@@ -219,9 +248,14 @@ async function loadOlder() {
   if (!id || olderLoading.value) return
   const el = getScrollEl()
   const prevHeight = el?.scrollHeight ?? 0
+  const prevLen = messages.value?.length ?? 0
   olderLoading.value = true
   try {
     await store.loadOlderMessages(id)
+    // 用户明确点了「加载更早」：新前置的历史整页放开渲染（与补偿逻辑配合
+    // 视口停回原消息位置，不跳动）
+    const added = (messages.value?.length ?? 0) - prevLen
+    if (added > 0) visibleCount.value += added
     await nextTick()
     // 前置插入后把视口停回原消息位置，避免跳到别处
     if (el) el.scrollTop += el.scrollHeight - prevHeight
@@ -229,6 +263,73 @@ async function loadOlder() {
     olderLoading.value = false
   }
 }
+
+// ---- 可视区窗口渲染（会话加载卡顿优化）----
+// 初始只挂载最近 REVEAL_INITIAL 条；用户上滚接近窗口顶部时由哨兵
+// （IntersectionObserver）按 REVEAL_CHUNK 增量补渲染，并做滚动位置补偿
+// （补渲染的内容都在视口上方，不加补偿视口内容会整体下移）。窗口从尾部
+// 锚定：流式新消息天然在窗口内；「加载更早」前插时按增量扩大窗口。
+// data-msg-idx 用全数组真实下标，大纲/执行轨迹定位与 scroll-spy 不受影响。
+const REVEAL_INITIAL = 30
+const REVEAL_CHUNK = 20
+const visibleCount = ref(REVEAL_INITIAL)
+const visibleMessages = computed(() => {
+  const msgs = messages.value ?? []
+  const from = Math.max(0, msgs.length - visibleCount.value)
+  return msgs.slice(from).map((m, i) => ({ m, idx: from + i }))
+})
+watch(activeId, () => { visibleCount.value = REVEAL_INITIAL })
+
+/** 定位兜底：目标消息还在未渲染区（下标 < 窗口起点）→ 先扩窗覆盖它。
+ *  返回是否扩了窗（调用方需在 nextTick 后再找 DOM）。 */
+function ensureMsgVisible(idx: number): boolean {
+  const msgs = messages.value ?? []
+  const from = Math.max(0, msgs.length - visibleCount.value)
+  if (idx < 0 || idx >= from) return false
+  visibleCount.value = Math.max(visibleCount.value, msgs.length - idx)
+  return true
+}
+
+const revealSentinelRef = ref<HTMLElement | null>(null)
+const sentinelVisible = computed(() => (messages.value?.length ?? 0) > visibleCount.value)
+let revealInFlight = false
+async function revealEarlier() {
+  const msgs = messages.value ?? []
+  if (revealInFlight || msgs.length <= visibleCount.value) return
+  // 贴底（含刚打开会话尚未滚动）时不补渲染：IntersectionObserver 的首次
+  // 上报可能早于 openSession 的 pinToBottom（此时视口还在内容顶部、哨兵
+  // 必然相交），不设门会把初始窗口悄悄翻倍（E2E 实测 heads 15→25）。
+  if (pinnedToBottom.value) return
+  revealInFlight = true
+  try {
+    const wrap = getScrollEl()
+    const prevHeight = wrap?.scrollHeight ?? 0
+    const prevTop = wrap?.scrollTop ?? 0
+    visibleCount.value = Math.min(msgs.length, visibleCount.value + REVEAL_CHUNK)
+    await nextTick()
+    // 补渲染的全在视口上方：抬高 scrollTop 抵消新增高度，视口内容不动
+    if (wrap) wrap.scrollTop = prevTop + (wrap.scrollHeight - prevHeight)
+  } finally {
+    revealInFlight = false
+  }
+}
+let revealObserver: IntersectionObserver | null = null
+onMounted(() => {
+  if (typeof IntersectionObserver === 'undefined') return  // 测试环境兜底
+  revealObserver = new IntersectionObserver((entries) => {
+    if (entries.some((e) => e.isIntersecting)) void revealEarlier()
+  }, { root: getScrollEl(), rootMargin: '700px 0px 700px 0px' })
+  // 初始哨兵可能先于本钩子挂载（pre-watch flush 早于 onMounted）——补挂
+  if (revealSentinelRef.value) revealObserver.observe(revealSentinelRef.value)
+})
+onUnmounted(() => { revealObserver?.disconnect(); revealObserver = null })
+// 哨兵元素随窗口全量露出而消失（v-if）：挂载/卸载都要重挂 observer
+watch(revealSentinelRef, (el, _prev, onCleanup) => {
+  const obs = revealObserver
+  if (!obs) return
+  onCleanup(() => obs.unobserve(el as HTMLElement))
+  if (el) obs.observe(el)
+})
 
 // ---- F9 长任务完成：浏览器系统通知（切走/失焦时弹 OS Toast）+ 提示音 + Tab 角标 ----
 const {
@@ -410,9 +511,10 @@ const palette = computed<PaletteItem[]>(() => {
   const skills: PaletteItem[] = (cached?.skills ?? []).map((s) => ({ kind: 'skill', name: s.name, description: s.description }))
   return [...builtin, ...commands, ...skills].filter((it) => !q || it.name.toLowerCase().includes(q))
 })
-// ---- F2 @-mention 文件：当前会话工作区文件（uploads + outputs/根目录），用于
-// 补全列表与用户气泡里的可点击文件 chip ----
-const mentionFiles = computed<AiFile[]>(() => [...store.activeUploads, ...store.activeOutputs])
+// ---- F2 @-mention 文件：当前会话工作区文件（uploads + outputs/根目录 +
+// mentionChips——搜索采纳、loadFiles 全集之外的仓库文件），用于补全列表
+// 本地回退与用户气泡里的可点击文件 chip。注意不改动 outputs 本身（抽屉数据源）。 ----
+const mentionFiles = computed<AiFile[]>(() => [...store.activeUploads, ...store.activeOutputs, ...store.activeMentionChips])
 const FILE_DIR_LABEL: Record<string, string> = { uploads: '上传文件', outputs: '产出', workspace: '工作区' }
 function fileItemDesc(f: AiFile): string {
   const dir = FILE_DIR_LABEL[f.dir] ?? '文件'
@@ -426,8 +528,12 @@ const mentionPalette = computed<PaletteItem[]>(() => {
   const agentItems: PaletteItem[] = store.subagents
     .filter((a) => !q || a.name.toLowerCase().includes(q.toLowerCase()))
     .map((a) => ({ kind: 'agent', name: a.name, description: a.description }))
-  const fileItems: PaletteItem[] = filterFileItems(mentionFiles.value, q)
-    .map((f) => ({ kind: 'file', name: f.path, description: fileItemDesc(f) }))
+  // 服务端搜索（含克隆仓库文件——loadFiles 的扫描整棵跳过嵌套 git 仓库）在
+  // query 匹配时优先；在途/未命中回退本地过滤，不白屏。
+  const ms = store.activeMentionSearch
+  const fileSource: AiFile[] = ms && ms.query === q ? ms.files : filterFileItems(mentionFiles.value, q)
+  const fileItems: PaletteItem[] = fileSource
+    .map((f) => ({ kind: 'file', name: f.path, description: fileItemDesc(f), file: f }))
   // agents first, then files — CommandPalette inserts a group header per kind
   return [...agentItems, ...fileItems]
 })
@@ -437,16 +543,34 @@ const paletteOpen = computed(() => activePalette.value.length > 0)
 watch(activePalette, () => { activeIndex.value = 0 })
 // 首次在会话里唤起 @ 补全时懒加载工作区文件（openSession 已加载，这里给新建会话/
 // 尚未触发加载的场景兜底；失败不影响输入）。
+// 服务端文件搜索防抖 250ms 触发：本地过滤即时先显示，结果到达后整组替换
+// （store 侧按 seq 丢弃过期响应，这里只需清掉尚未触发的定时器）。
+let mentionSearchTimer: ReturnType<typeof setTimeout> | null = null
 watch(mentionToken, (tok) => {
+  if (mentionSearchTimer) { clearTimeout(mentionSearchTimer); mentionSearchTimer = null }
+  if (tok && activeId.value) {
+    const sid = activeId.value
+    const q = tok.query
+    mentionSearchTimer = setTimeout(() => {
+      mentionSearchTimer = null
+      store.searchMentionFiles(sid, q)
+    }, 250)
+  }
   if (tok && activeId.value && mentionFiles.value.length === 0) {
     store.loadFiles(activeId.value).catch(() => { /* non-fatal */ })
   }
 })
+onUnmounted(() => { if (mentionSearchTimer) clearTimeout(mentionSearchTimer) })
 const messages = computed(() => store.activeMessages)
 // 轨迹分析会话分组（侧栏「会话」下独立折叠组，默认收起）
 const analysisSessions = computed(() => store.analysisSessions)
 // 自定义分组：未分组会话 = group_id 为空的普通会话
 const ungroupedSessions = computed(() => store.groupedSessions(null))
+// 历史会话系统折叠区：非置顶且超过闲置阈值（服务端判定，默认收起、状态本地记忆）
+const historicalSessions = computed(() => store.historicalSessions)
+const historyCollapsed = ref(
+  getStorage('check-manage:ai-chat:history-collapsed', true))
+watch(historyCollapsed, v => setStorage('check-manage:ai-chat:history-collapsed', v))
 const customGroupCollapsed = ref<Record<string, boolean>>(
   getStorage('check-manage:ai-chat:cgroup-collapsed', {}))
 watch(customGroupCollapsed, v =>
@@ -575,6 +699,66 @@ const analysisTargetSid = computed(() => {
   return m ? m[1] : null
 })
 const streaming = computed(() => store.isStreaming)
+// 分叉血缘（fork design §2.1）：侧栏列表已带 parentSessionId/parentTitle。
+const forkLineage = computed(() => {
+  if (!activeId.value) return null
+  const meta = store.sessions.find((s) => s.id === activeId.value)
+  if (!meta?.parentSessionId) return null
+  return { parentSessionId: meta.parentSessionId, parentTitle: meta.parentTitle }
+})
+// 分叉作业进度（复制工作区可能数秒~分钟，composer 上方给阶段提示）。
+const forkJob = computed(() => {
+  const sid = activeId.value
+  return sid ? store.forkJobs[sid] ?? null : null
+})
+const forkPhaseText = computed(() => {
+  const phase = forkJob.value?.phase
+  if (phase === 'copying') return '正在复制工作区…'
+  if (phase === 'forking') return '正在创建 OpenCode 分叉会话…'
+  if (phase === 'finalizing') return '正在复制对话记录…'
+  return '正在准备分叉…'
+})
+async function openForkParent(parentSid: string) {
+  try {
+    await store.openSession(parentSid)
+  } catch {
+    ElMessage.error('打开源会话失败（可能已被删除）')
+  }
+}
+/** 从某条消息分叉：assistant 保留到该回答结束；user 只保留该提问之前。 */
+async function forkFromMessage(m: { id: string; role: string }) {
+  const sid = activeId.value
+  if (!sid || streaming.value) return
+  if (store.forkJobs[sid]) {
+    ElMessage.info('该会话已有分叉任务进行中')
+    return
+  }
+  const scope = m.role === 'assistant'
+    ? '保留到此条回答结束（含）'
+    : '保留到此条提问之前（不含这条提问）'
+  const isFirstUser = m.role === 'user'
+    && store.activeMessages[0]?.id === m.id
+  if (isFirstUser) {
+    ElMessage.info('该消息之前没有对话，无需分叉')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `将在新会话中${scope}，并复制一份当前工作区文件（源会话不受影响）。`,
+      '从这里分叉',
+      { type: 'info', confirmButtonText: '创建分叉', cancelButtonText: '取消' },
+    )
+  } catch { return }
+  try {
+    const res = await store.forkSession(sid, m.id)
+    ElMessage.success(res.mode === 'replay'
+      ? '已创建分叉会话（上下文为近似重放，不含工具细节）'
+      : '已创建分叉会话')
+  } catch (e: any) {
+    // 拦截器已 toast 服务端 message；这里只兜底非 HTTP 错误
+    if (!e?.response && e?.message) ElMessage.error(e.message)
+  }
+}
 // P0 §8.2：发送失败错误卡（保留原始输入，一键重试）。
 const turnFailure = computed(() => store.activeTurnFailure)
 const attachments = computed(() => store.activeAttachments)
@@ -631,6 +815,8 @@ function locateSubtaskDelegate(grp: SubtaskTodoGroup) {
 
 function locateTodoStep(msgIdx: number) {
   locatedMsgIdx.value = null
+  // 可视区窗口兜底：目标还在未渲染区 → 先扩窗覆盖，再等 DOM 落定滚动
+  ensureMsgVisible(msgIdx)
   void nextTick(() => {
     const el = document.querySelector(`[data-msg-idx="${msgIdx}"]`)
     el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -664,6 +850,9 @@ const locatedMsgId = ref<string | null>(null)
 let locatedIdTimer: ReturnType<typeof setTimeout> | null = null
 function locateMessageById(mid: string) {
   locatedMsgId.value = null
+  // 可视区窗口兜底：目标在未渲染区 → 先扩窗覆盖（大纲跳转/搜索定位）
+  const idx = (messages.value ?? []).findIndex((m) => m.id === mid)
+  if (idx >= 0) ensureMsgVisible(idx)
   void nextTick(() => {
     document.querySelector(`[data-msg-id="${CSS.escape(mid)}"]`)
       ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -976,31 +1165,50 @@ async function runArtifact(seg: CodeSegment, idx: number) {
   }
 }
 
-function isRunResultOnly(m: AiMessage): boolean {
-  return m.content.length > 0 && m.content.every(p => p.type === 'run_result')
-}
-
-function parseQueryResult(p: any): any | null {
-  if (p?.name !== 'query_collection') return null
-  let r: any = p.result
-  if (typeof r === 'string') {
-    try { r = JSON.parse(r) } catch { return null }
-  }
-  return r && typeof r === 'object' && typeof r.mode === 'string' ? r : null
-}
+// isRunResultOnly / parseQueryResult 已随消息气泡模板迁入 MessageBubble.vue
 
 // 滚动门控（F4）：只有贴底时才跟随流式自动滚动；用户上滑回看时不被打断，
 // 期间新消息计入 unread，由「回到底部」浮动按钮承载。
 // - 消息条数变化 = 新消息：贴底跟随，否则累计未读
 watch(() => messages.value.length, () => onChatNewMessage())
-// - 同一消息内的文本/思考增量：贴底才跟随，不累计未读
-watch(() => messages.value.map(m => m.content.map(c => (c as any).text || '').join()).join('|'), () => onChatStreamDelta())
+// - 同一消息内的文本/思考增量：贴底才跟随，不累计未读。
+//   廉价键只盯尾部消息（流式目标恒为尾行，part 到达即 parts.length 变化；
+//   文本 delta 反映在尾 part 文本长度上）。此前的 watch key 把全部消息全文
+//   join 成一个巨型字符串——任何响应式变更都要 O(全量文本) 拼串比较，
+//   200 条大消息会话单次就是几十 MB 字符串。
+//   旧 key 唯一多覆盖的场景是「窗口中段旧消息的 text part 原地改写」——
+//   整替类变更（reload/merge）消息条数必变，已由上面的长度 watch 兜住。
+const streamDeltaKey = computed(() => {
+  const msgs = messages.value
+  const last = msgs[msgs.length - 1]
+  if (!last) return '0'
+  let chars = 0
+  for (const p of last.content) chars += ((p as { text?: string }).text ?? '').length
+  return `${msgs.length}|${last.id}|${last.content.length}|${chars}`
+})
+watch(streamDeltaKey, () => onChatStreamDelta())
 watch(reasoning, () => onChatStreamDelta())
 // 切换会话：恢复贴底并滚到最新（消息异步加载后由长度 watch 再次跟随）
-watch(activeId, () => {
+watch(activeId, (newId, oldId) => {
   void pinToBottom()
-  // 切换会话时清空输入框——输入草稿不跨会话共享
-  input.value = ''
+  // 草稿按会话隔离：离开旧会话前同步落盘，进入新会话恢复它自己的草稿。
+  // welcome 屏（无会话）里已输入的文字带到刚创建的会话，不静默丢失。
+  const carry = oldId ? '' : input.value
+  if (oldId) writeDraft(oldId, input.value)
+  if (_draftTimer) { clearTimeout(_draftTimer); _draftTimer = null }
+  input.value = carry || (newId ? readDraft(newId) : '')
+  cursorPos.value = input.value.length
+  _inputSessionId = newId || null
+})
+// 输入防抖落盘（watch 必须在 activeId 定义之后：回调读取会话归属）。
+watch(input, (v) => {
+  const sid = _inputSessionId
+  if (!sid) return
+  if (_draftTimer) clearTimeout(_draftTimer)
+  _draftTimer = setTimeout(() => {
+    _draftTimer = null
+    writeDraft(sid, v)
+  }, 300)
 })
 
 // Live view for a running batch child: SSE drives token-level live rendering
@@ -1068,6 +1276,9 @@ onMounted(async () => {
   runningPollTimer = setInterval(() => { store.refreshRunningSessions() }, 5000)
 })
 onUnmounted(() => {
+  // 离开页面前把当前输入落盘（防抖计时器可能还没触发）。
+  if (_inputSessionId) writeDraft(_inputSessionId, input.value)
+  if (_draftTimer) clearTimeout(_draftTimer)
   batches.stopListPolling()
   stopRunningPoll()
   if (_sessionSearchTimer) clearTimeout(_sessionSearchTimer)
@@ -1079,6 +1290,7 @@ async function newSession() {
 async function selectSession(id: string) {
   if (id !== activeId.value) await store.openSession(id)
   store.hydrateSessionModel(id)
+  store.hydrateSessionVariant(id)
   store.hydrateSessionAgent(id)
 }
 // Batch children are worker-driven, but since OpenCode ≥1.15 streams token
@@ -1100,6 +1312,7 @@ async function restoreFromQuery() {
     if (querySessionId && sessions.value.some((s: any) => s.id === querySessionId)) {
       await store.openSession(querySessionId)
       store.hydrateSessionModel(querySessionId)
+      store.hydrateSessionVariant(querySessionId)
       store.hydrateSessionAgent(querySessionId)
       return
     }
@@ -1116,11 +1329,13 @@ async function restoreFromQuery() {
       try {
         await store.openSession(querySessionId)
         store.hydrateSessionModel(querySessionId)
+        store.hydrateSessionVariant(querySessionId)
         store.hydrateSessionAgent(querySessionId)
       } catch {
         if (sessions.value.length) {
           await store.openSession(sessions.value[0].id)
           store.hydrateSessionModel(sessions.value[0].id)
+          store.hydrateSessionVariant(sessions.value[0].id)
           store.hydrateSessionAgent(sessions.value[0].id)
         }
       }
@@ -1159,6 +1374,7 @@ async function deleteSessionItem(id: string) {
       type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消',
     })
     await store.deleteSession(id)
+    writeDraft(id, '')  // 会话已删除，草稿一并清理
     ElMessage.success('已删除')
   } catch (e: unknown) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error('删除会话失败')
@@ -1170,6 +1386,8 @@ async function clearSessionItem(id: string) {
       type: 'warning', confirmButtonText: '清空', cancelButtonText: '取消',
     })
     await store.clearSession(id)
+    writeDraft(id, '')  // 上下文整体重置，草稿不再有意义
+    if (activeId.value === id) input.value = ''
     ElMessage.success('已清空')
   } catch (e: unknown) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error('清空会话失败')
@@ -1180,55 +1398,42 @@ function pickFiles() { fileInputEl.value?.click() }
 async function onFilesPicked(e: Event) {
   const files = (e.target as HTMLInputElement).files
   if (!files) return
-  if (!activeId.value) await newSession()
-  for (const f of Array.from(files)) {
-    try { await store.uploadAttachment(f) } catch { ElMessage.error(`上传失败：${f.name}`) }
-  }
+  await uploadPickedFiles(Array.from(files))
   ;(e.target as HTMLInputElement).value = ''
 }
 
-// 图片输入三入口（粘贴/拖拽/选择器）中的粘贴与拖拽：与 onFilesPicked 共用
-// store.uploadAttachment 同一上传通路，不新造第二条。仅图片类型会被上传。
+// 附件三入口（粘贴/拖拽/选择器）共用同一上传通路：任意文件都上传为附件。
+// png/jpg/jpeg/webp/gif 由后端识别为图片内联给模型；其余文件按文本内容或
+// 工作区路径交给 agent。bmp/HEIC 等图片后端不内联，仍作为普通文件上传，
+// 但明确提示模型看不到图，避免用户误以为已识别。
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i
+const UNSUPPORTED_IMAGE_EXT_RE = /\.(bmp|heic|heif|tiff?|avif|ico)$/i
 
 function isImagePath(p: string) { return IMAGE_EXT_RE.test(p) }
 
-async function uploadImageFiles(files: (File | null)[]) {
-  // 只按扩展名分流（与后端 IMAGE_MIMES 同一契约：png/jpe?g/webp/gif），
-  // 不看 f.type——否则 photo.jpeg 显示图片芯片却落成普通 file part。
-  const usable: File[] = []
-  let rejected = 0
-  for (const f of files) {
-    if (!f) continue
-    if (isImagePath(f.name)) usable.push(f)
-    else rejected++
-  }
-  // 非契约图片类型（如 bmp/HEIC）：显式提示，不再静默丢弃。全部非契约 →
-  // 只提示、不建会话不上传；混合 → 上传契约项 + 同一提示（去重：一次调用
-  // 只提示一条）。
-  if (rejected > 0) {
-    ElMessage.warning('不支持的图片格式（支持 png/jpg/jpeg/webp/gif）')
-    if (usable.length === 0) return
-  }
+async function uploadPickedFiles(files: (File | null)[]) {
+  const usable = files.filter((f): f is File => !!f)
+  if (!usable.length) return
   // composer 在 welcome 屏也渲染：粘贴/拖拽可能先于任何会话发生，与选择器
-  // 路径（onFilesPicked）对齐——先兜底建会话，否则 uploadAttachment 抛
-  // 'no active session' 且无任何提示。
+  // 路径对齐——先兜底建会话，否则 uploadAttachment 抛 'no active session'。
   if (!activeId.value) await newSession()
   for (const f of usable) {
     try {
       await store.uploadAttachment(f)   // 内部自取 activeSessionId，落 attachments + loadFiles
-    } catch { ElMessage.error('图片上传失败') }
+    } catch { ElMessage.error(`上传失败：${f.name}`) }
+  }
+  if (usable.some((f) => UNSUPPORTED_IMAGE_EXT_RE.test(f.name))) {
+    ElMessage.warning('这些图片格式不支持内联识别，已作为普通文件上传')
   }
 }
 
 function onPaste(e: ClipboardEvent) {
   const files = Array.from(e.clipboardData?.items || [])
     .filter(i => i.kind === 'file').map(i => i.getAsFile())
-  // 有文件项就拦（契约图走上传；全非契约图 preventDefault + 同一 warning，
-  // 否则浏览器可能自行处理/跳转）；纯文本粘贴无文件项，不受影响。
+  // 有文件项就拦（任意文件都走上传；纯文本粘贴无文件项，不受影响）。
   if (!files.some(f => !!f)) return
   e.preventDefault()
-  void uploadImageFiles(files)
+  void uploadPickedFiles(files)
 }
 
 function onDrop(e: DragEvent) {
@@ -1237,11 +1442,11 @@ function onDrop(e: DragEvent) {
   // 会把「拖选中文本进输入框」的默认插入一并取消（评审确认回归）。
   if (!e.dataTransfer?.types?.includes('Files')) return
   // 文件拖放无条件先拦：否则浏览器把拖入的文件当导航，整个页面被文件覆盖
-  // （终审 Minor #4）。非图片文件交给 uploadImageFiles 走同一 warning。
+  // （终审 Minor #4）。任意文件都走同一上传通路（图片内联，其余按文件）。
   e.preventDefault()
   const files = Array.from(e.dataTransfer?.files || [])
   if (files.length === 0) return
-  void uploadImageFiles(files)
+  void uploadPickedFiles(files)
 }
 
 const skillInput = ref<HTMLInputElement | null>(null)
@@ -1293,6 +1498,9 @@ function acceptItem(item: PaletteItem) {
       input.value = before + insert + after
       cursorPos.value = before.length + insert.length
     }
+    // 搜索命中的文件可能不在 loadFiles 全集里（仓库文件被 list 扫描跳过），
+    // 并入 outputs 组让气泡 chip 与点击预览可解析。
+    if (item.file && activeId.value) store.ensureMentionFile(activeId.value, item.file)
     return
   }
   if (item.kind === 'skill') input.value = '使用 `' + item.name + '` 技能:'
@@ -1392,6 +1600,33 @@ async function editMessage(m: AiMessage) {
     return
   }
   input.value = text
+}
+
+/** 排队消息里的文件 part（编辑回填时把附件一起放回待发送区）。 */
+function queuedMessageFiles(m: AiMessage): { name: string; path: string }[] {
+  return m.content
+    .filter((p): p is Extract<AiContentPart, { type: 'file' }> => p.type === 'file')
+    .map(p => ({ name: p.name, path: p.path }))
+}
+
+/** 撤回一条尚未发出的排队插话（纯删除，不回到输入框）。 */
+function cancelQueuedMessage(m: AiMessage) {
+  const sid = activeId.value
+  if (!sid) return
+  if (store.cancelQueuedMessage(sid, m.id)) ElMessage.success('已撤回排队消息')
+}
+
+/** 编辑排队插话：撤回 + 文本/附件回填输入框，用户可改完再发。 */
+function editQueuedMessage(m: AiMessage) {
+  const sid = activeId.value
+  if (!sid) return
+  const item = store.cancelQueuedMessage(sid, m.id)
+  if (!item) return
+  const files = queuedMessageFiles(m)
+  if (files.length) store.restoreAttachments(sid, files)
+  input.value = item.content
+  cursorPos.value = input.value.length
+  void nextTick(() => composerInputEl.value?.focus())
 }
 
 async function retryMessage(m: AiMessage) {
@@ -1563,9 +1798,19 @@ function onKey(e: Event) {
 <template>
   <div class="ai-chat" :class="{ resizing: sidebarResizing }">
     <!-- 会话侧栏 -->
-    <aside class="ai-chat__sidebar" :style="{ width: sidebarWidth + 'px' }" :class="{ resizing: sidebarResizing }">
+    <aside v-show="!sidebarHidden" class="ai-chat__sidebar" :style="{ width: sidebarWidth + 'px' }" :class="{ resizing: sidebarResizing }">
       <div class="ai-sidebar__sessions-wrap">
-        <ElButton class="ai-chat__new" type="primary" :icon="Plus" @click="newSession">新建会话</ElButton>
+        <div class="ai-sidebar__toprow">
+          <ElButton class="ai-chat__new" type="primary" :icon="Plus" @click="newSession">新建会话</ElButton>
+          <ElButton
+            class="ai-chat__sidebar-fold"
+            text
+            :icon="Fold"
+            title="收起侧栏"
+            data-test="sidebar-collapse"
+            @click="sidebarHidden = true"
+          />
+        </div>
         <ElInput
           ref="sessionSearchEl"
           v-model="sessionQuery"
@@ -1647,7 +1892,7 @@ function onKey(e: Event) {
             <!-- 置顶会话：钉在列表最上方（不改分组归属，取消后回原位） -->
             <template v-if="store.pinnedSessions.length">
               <div class="pin-group__head" data-test="pinned-group-head">
-                <ElIcon class="section-icon"><Top /></ElIcon>
+                <ElIcon class="section-icon"><Star /></ElIcon>
                 置顶
                 <span class="pin-group__count">{{ store.pinnedSessions.length }}</span>
               </div>
@@ -1657,8 +1902,8 @@ function onKey(e: Event) {
                 :class="{ active: s.id === activeId, 'is-closed': s.status === 'closed' }"
                 @click="selectSession(s.id)"
               >
-                <ElIcon class="pinned-item__pin"><Top /></ElIcon>
-                <span class="session-item__title">{{ s.title || '新会话' }}</span>
+                <ElIcon class="pinned-item__pin"><StarFilled /></ElIcon>
+                <SessionTitle class="session-item__title" :text="s.title || '新会话'" />
                 <ElIcon v-if="store.isSessionRunning(s.id)" class="session-item__running is-loading" title="执行中"><Loading /></ElIcon>
                 <SessionRowActions
                   :s="{ id: s.id, title: s.title, status: s.status, pinned: true }"
@@ -1675,7 +1920,7 @@ function onKey(e: Event) {
                 class="session-item" :class="{ active: s.id === activeId, 'is-closed': s.status === 'closed' }"
                 @click="selectSession(s.id)"
               >
-                <span class="session-item__title">{{ s.title || '新会话' }}</span>
+                <SessionTitle class="session-item__title" :text="s.title || '新会话'" />
                 <ElIcon v-if="store.isSessionRunning(s.id)" class="session-item__running is-loading" title="执行中"><Loading /></ElIcon>
                 <SessionRowActions
                   :s="{ id: s.id, title: s.title, status: s.status }"
@@ -1707,7 +1952,7 @@ function onKey(e: Event) {
                   :class="{ active: s.id === activeId, 'is-closed': s.status === 'closed' }"
                   @click="selectSession(s.id)"
                 >
-                  <span class="session-item__title">{{ s.title || '新会话' }}</span>
+                  <SessionTitle class="session-item__title" :text="s.title || '新会话'" />
                   <ElIcon v-if="store.isSessionRunning(s.id)" class="session-item__running is-loading" title="执行中"><Loading /></ElIcon>
                   <SessionRowActions
                     :s="{ id: s.id, title: s.title, status: s.status }"
@@ -1720,6 +1965,33 @@ function onKey(e: Event) {
               </div>
             </div>
             <ElEmpty v-if="!sessions.length" description="暂无会话" :image-size="48" />
+
+            <!-- 历史会话：非置顶且超过闲置阈值（动态判定；重新使用会自动回到常用列表） -->
+            <div v-if="historicalSessions.length" class="history-group__head"
+                 data-test="history-group-head" @click="historyCollapsed = !historyCollapsed">
+              <ElIcon class="caret" :class="{ open: !historyCollapsed }"><ArrowRight /></ElIcon>
+              <ElIcon class="section-icon"><Clock /></ElIcon>
+              历史会话
+              <span class="history-group__count">{{ historicalSessions.length }}</span>
+            </div>
+            <!-- v-if（非 v-show）：历史量可能很大，默认折叠时完全不渲染 -->
+            <div v-if="!historyCollapsed && historicalSessions.length" class="history-group__body">
+              <div
+                v-for="s in historicalSessions" :key="s.id"
+                class="session-item history-item"
+                :class="{ active: s.id === activeId, 'is-closed': s.status === 'closed' }"
+                @click="selectSession(s.id)"
+              >
+                <SessionTitle class="session-item__title" :text="s.title || '新会话'" />
+                <ElIcon v-if="store.isSessionRunning(s.id)" class="session-item__running is-loading" title="执行中"><Loading /></ElIcon>
+                <SessionRowActions
+                  :s="{ id: s.id, title: s.title, status: s.status }"
+                  @pin="togglePin(s)" @rename="renameSession(s.id, s.title)"
+                  @close="closeSessionItem(s.id)" @reopen="reopenSessionItem(s.id)"
+                  @clear="clearSessionItem(s.id)" @delete="deleteSessionItem(s.id)" @export="exportSessionMarkdown(s)"
+                />
+              </div>
+            </div>
 
             <!-- 轨迹分析会话子分组（默认折叠，与普通会话分组展示） -->
             <div v-if="analysisSessions.length" class="analysis-group__head"
@@ -1761,7 +2033,7 @@ function onKey(e: Event) {
           <div class="ai-sidebar__section-head" @click="toggleSection('scanBatches')">
             <ElIcon class="caret"><ArrowRight v-if="collapsedSections.scanBatches" /><ArrowDown v-else /></ElIcon>
             <ElIcon class="section-icon"><Clock /></ElIcon>
-            AI定时任务
+            定时任务
           </div>
           <div v-show="!collapsedSections.scanBatches">
             <BatchGroup
@@ -1770,7 +2042,7 @@ function onKey(e: Event) {
               @select-child="selectBatchChild"
               @search-in-batch="searchInBatch(b.id, b.name)"
             />
-            <ElEmpty v-if="!scanBatches.length" description="暂无 AI 定时任务" :image-size="48" />
+            <ElEmpty v-if="!scanBatches.length" description="暂无定时任务" :image-size="48" />
           </div>
           </template>
         </ElScrollbar>
@@ -1779,10 +2051,22 @@ function onKey(e: Event) {
 
     <!-- 侧栏拖宽手柄：向右拖动扩大导航栏宽度（160–480px，持久化） -->
     <div
+      v-show="!sidebarHidden"
       class="ai-chat__sidebar-resizer"
       title="拖动调整侧栏宽度"
       @mousedown="onSidebarResizeStart"
     />
+
+    <!-- 侧栏隐藏态的左缘展开钮 -->
+    <button
+      v-if="sidebarHidden"
+      class="ai-chat__sidebar-reveal"
+      data-test="sidebar-reveal"
+      title="展开侧栏"
+      @click="sidebarHidden = false"
+    >
+      <ElIcon><Expand /></ElIcon>
+    </button>
 
     <!-- 对话主区 -->
     <section class="ai-chat__main">
@@ -1792,6 +2076,12 @@ function onKey(e: Event) {
         <span class="mono">{{ analysisTargetSid }}</span>
         <ElLink type="primary" @click="copyText(analysisTargetSid).then(() => ElMessage.success('已复制原会话 ID'))">复制</ElLink>
         <ElLink type="primary" href="/admin/ai-sessions" target="_blank">在会话管理中查看</ElLink>
+      </div>
+      <!-- 分叉血缘（fork design §2.7）：从哪条会话分叉而来，可一键跳回 -->
+      <div v-if="forkLineage" class="ai-chat__analysis-banner" data-test="fork-lineage">
+        <ElIcon><Share /></ElIcon>
+        分叉自：{{ forkLineage.parentTitle || forkLineage.parentSessionId }}
+        <ElLink type="primary" @click="openForkParent(forkLineage.parentSessionId)">打开源会话</ElLink>
       </div>
       <div v-if="activeId && store.activeStreamStatus === 'reconnecting'" class="ai-chat__reconnect">
         <ElIcon class="spin"><Loading /></ElIcon> 与服务端连接断开，正在重连…
@@ -1805,149 +2095,48 @@ function onKey(e: Event) {
         </div>
 
         <template v-else>
+          <!-- 首次 adopt 前 store.messages[id] 为 undefined（空会话 adopt 后是
+               []，activeMessages getter 会兜底成 []，所以这里判原始字典）：
+               此区间渲染加载骨架，点击会话不再是一段空白主区 -->
+          <div v-if="!store.messages[activeId!]" class="ai-chat__thread-skeleton" data-test="thread-skeleton">
+            <div
+              v-for="i in 4" :key="i"
+              class="ai-chat__skeleton-row" :class="`ai-chat__skeleton-row--${i % 2 ? 'l' : 'r'}`"
+            >
+              <span class="ai-chat__skeleton-bubble" />
+            </div>
+            <div class="ai-chat__skeleton-hint">正在加载会话…</div>
+          </div>
+          <template v-else>
           <div v-if="store.hasMoreMessages[activeId]" class="ai-chat__load-older">
             <ElButton size="small" text type="primary" :loading="olderLoading" @click="loadOlder">
               加载更早消息
             </ElButton>
           </div>
+          <!-- 可视区窗口哨兵：上滚接近窗口顶部时增量补渲染更早的消息 -->
+          <div v-if="sentinelVisible" ref="revealSentinelRef" class="ai-chat__reveal-sentinel" data-test="reveal-sentinel" />
           <div class="ai-thread">
             <div
-              v-for="(m, mi) in messages" :key="m.id"
-              class="msg" :class="[`msg--${m.role}`, { 'msg--located': locatedMsgIdx === mi || locatedMsgId === m.id }]"
-              :data-msg-idx="mi"
-              :data-msg-id="m.id"
+              v-for="vm in visibleMessages" :key="vm.m.id"
+              class="msg" :class="[`msg--${vm.m.role}`, { 'msg--located': locatedMsgIdx === vm.idx || locatedMsgId === vm.m.id }]"
+              :data-msg-idx="vm.idx"
+              :data-msg-id="vm.m.id"
             >
-              <div class="msg__role" v-if="m.role !== 'user' && !isRunResultOnly(m)">AI 助手</div>
-              <Bubble
-                :placement="m.role === 'user' ? 'end' : 'start'"
-                :variant="m.role === 'user' ? 'filled' : 'borderless'"
-                :class="['ai-bubble', 'ai-bubble--' + m.role]"
-              >
-                <template #content>
-                  <div v-if="m.queued" class="msg__queued-tag">
-                    <ElIcon><Clock /></ElIcon> 排队中 · 回合结束后自动发送
-                  </div>
-                  <template v-for="(p, i) in mergeReasoningParts(m.content)" :key="i">
-                    <ChatFile v-if="p.type === 'file'" :name="p.name" :src="fileUrl(p.path)" />
-                    <template v-else-if="p.type === 'tool_use'">
-                      <TodoListBlock
-                        v-if="parseTodos(p)"
-                        :todos="parseTodos(p)!"
-                      />
-                      <QueryResultBlock
-                        v-else-if="parseQueryResult(p)"
-                        :result="parseQueryResult(p)!" :download-url="fileUrl"
-                      />
-                      <!-- question 工具完成后保留卡片渲染（勾选你的选择），
-                           而不是折叠成 JSON 工具气泡；运行中只留一条占位提示，
-                           交互卡片在对话流末尾。 -->
-                      <QuestionResultCard
-                        v-else-if="parseQuestionPart(p)"
-                        :view="parseQuestionPart(p)!"
-                      />
-                      <ToolCallBubble
-                        v-else
-                        :name="p.name" :title="p.title" :status="p.status"
-                        :input="p.input" :result="p.result" :duration-ms="p.durationMs"
-                      />
-                    </template>
-                    <RunResultBlock
-                      v-else-if="p.type === 'run_result'"
-                      :result="p" :download-url="fileUrl"
-                    />
-                    <McpServicesBlock
-                      v-else-if="p.type === 'mcp_services'"
-                      :servers="p.servers"
-                    />
-                    <LspFormatterBlock
-                      v-else-if="p.type === 'lsp_formatter'"
-                      :lsp="p.lsp" :formatters="p.formatters" :error="p.error"
-                    />
-                    <Thinking
-                      v-else-if="p.type === 'reasoning' && p.text"
-                      class="ai-thinking"
-                      :content="p.text" status="end"
-                      :model-value="false"
-                    />
-                    <SubtaskBubble
-                      v-else-if="p.type === 'subtask_use'"
-                      :subtask-id="p.subtaskId" :session-id="activeId!"
-                      :agent="p.agent" :description="p.description" :status="p.status"
-                      :depth="1" :segment-count="p.segmentCount" :fetch-fn="getSubtaskMessages"
-                    />
-                    <!-- 回合级失败（session.error / 出错的 assistant 消息）：
-                         持久化为 error part，刷新后仍在，见 chat_persist.py -->
-                    <div v-else-if="p.type === 'error'" class="msg__turn-error">
-                      <ElIcon><WarningFilled /></ElIcon>
-                      <span>{{ p.text }}</span>
-                    </div>
-                    <template v-else-if="p.type === 'text' && p.text">
-                      <!-- assistant: lift big code/doc blocks into artifact cards -->
-                      <template v-if="m.role === 'assistant'">
-                        <template v-for="(seg, si) in splitArtifacts(p.text)" :key="si">
-                          <MarkdownView v-if="seg.type === 'text' && seg.text.trim()" :text="seg.text" />
-                          <ArtifactCard
-                            v-else-if="seg.type === 'code'"
-                            :lang="seg.lang" :code="seg.code" :index="si"
-                            :versions="versionsForSeg(seg, si).length"
-                            :running="runningCode === seg.code"
-                            @preview="openPreview(seg, si)"
-                            @run="runArtifact(seg, si)"
-                          />
-                        </template>
-                      </template>
-                      <!-- user: @文件路径 renders as a clickable chip (F2) -->
-                      <UserMentionText
-                        v-else
-                        :text="p.text"
-                        :files="mentionFiles"
-                        @preview="onMentionPreview"
-                      />
-                    </template>
-                    <!-- user 气泡：image part（图片附件，后端 stored parts type=image）渲染为可预览图片 -->
-                    <template v-else-if="p.type === 'image'">
-                      <ElImage
-                        class="msg-image" :src="downloadFileUrl(activeId!, p.path)"
-                        :alt="p.name" fit="cover"
-                        :preview-src-list="[downloadFileUrl(activeId!, p.path)]" hide-on-click-modal
-                      />
-                    </template>
-                  </template>
-                </template>
-              </Bubble>
-              <div v-if="m.role === 'assistant' && summarizeMeta(m.meta)" class="msg__meta">
-                {{ summarizeMeta(m.meta) }}
-              </div>
-              <div v-if="messageText(m)" class="msg__actions" :class="`msg__actions--${m.role}`">
-                <button
-                  class="msg__action-btn" type="button" title="复制" aria-label="复制"
-                  @click="copyMessage(m)"
-                ><ElIcon><CopyDocument /></ElIcon></button>
-                <template v-if="m.role === 'user'">
-                  <button
-                    class="msg__action-btn" type="button" title="编辑并重发" aria-label="编辑并重发"
-                    :disabled="streaming" @click="editMessage(m)"
-                  ><ElIcon><EditPen /></ElIcon></button>
-                  <button
-                    class="msg__action-btn" type="button" title="重新生成" aria-label="重新生成"
-                    :disabled="streaming" @click="retryMessage(m)"
-                  ><ElIcon><RefreshRight /></ElIcon></button>
-                </template>
-                <template v-else-if="m.role === 'assistant'">
-                  <button
-                    class="msg__action-btn" type="button" title="重新生成" aria-label="重新生成"
-                    :disabled="streaming" @click="retryAssistantMessage(m)"
-                  ><ElIcon><RefreshRight /></ElIcon></button>
-                  <button class="msg__action-btn" :class="{ 'feedback-on': m.rating === 1 }"
-                    type="button" data-test="feedback-up" title="赞" aria-label="赞"
-                    @click="onFeedback(m, 1)"
-                  ><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg></button>
-                  <button class="msg__action-btn" :class="{ 'feedback-on': m.rating === -1 }"
-                    type="button" data-test="feedback-down" title="踩" aria-label="踩"
-                    @click="onFeedback(m, -1)"
-                  ><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/></svg></button>
-                </template>
-              </div>
+              <!-- 渲染隔离：单条消息的解析/渲染全部收敛进 MessageBubble，
+                   其余消息子树被 Vue 按 props 等值跳过（此前任何响应式变化
+                   都会对全部消息重跑一次 3000 行组件的 render） -->
+              <MessageBubble
+                :message="vm.m" :session-id="activeId!" :streaming="streaming"
+                :mention-files="mentionFiles" :running-code="runningCode"
+                :get-versions="versionsForSeg" :fetch-subtask-messages="getSubtaskMessages"
+                :on-preview="openPreview" :on-run="runArtifact"
+                :on-mention-preview="onMentionPreview" :on-copy="copyMessage"
+                :on-edit="editMessage" :on-retry-user="retryMessage"
+                :on-retry-assistant="retryAssistantMessage" :on-feedback="onFeedback"
+                :on-fork="forkFromMessage"
+                :on-cancel-queued="cancelQueuedMessage"
+                :on-edit-queued="editQueuedMessage"
+              />
             </div>
 
             <!-- 思考过程：完成后自动收起 -->
@@ -2113,6 +2302,7 @@ function onKey(e: Event) {
 
             <!-- 工具调用已移至右侧「工具调用」侧栏（toolPanelOpen），不占消息流 -->
           </div>
+          </template>
         </template>
       </ElScrollbar>
         <button
@@ -2199,6 +2389,12 @@ function onKey(e: Event) {
         <CommandPalette :items="activePalette" :active-index="activeIndex" :prefix="mentionToken ? '@' : '/'" @select="acceptItem" />
         <div class="composer-inner">
           <div class="composer-card" @dragover.prevent @drop="onDrop">
+            <!-- 分叉作业进行中（异步复制工作区/建 OC 会话）：阶段提示 -->
+            <div v-if="forkJob" class="composer-revert" data-test="fork-banner">
+              <span class="composer-revert__text">
+                <ElIcon class="spin"><Loading /></ElIcon> {{ forkPhaseText }}（完成后自动打开新会话）
+              </span>
+            </div>
             <div v-if="revertBanner && !bannerDismissed" class="composer-revert"
                  data-test="revert-banner">
               <span class="composer-revert__text">已撤销 {{ revertBanner.messageCount }}
@@ -2307,24 +2503,15 @@ function onKey(e: Event) {
                     :value="a.name" :label="a.name"
                   />
                 </ElSelect>
-                <ElSelect
+                <ModelPicker
                   v-if="activeId"
                   v-model="composerModel"
-                  class="composer-model"
-                  size="small"
-                  placeholder="默认模型"
-                  filterable
-                  clearable
+                  v-model:variant="composerVariant"
+                  :models="models"
+                  :default-model="defaultModel"
                   :loading="modelsLoading"
-                  popper-class="composer-model__popper"
-                  @visible-change="(v) => v && !models.length && fetchModels()"
-                >
-                  <ElOption value="" label="默认模型" />
-                  <ElOption
-                    v-for="m in models" :key="m.id"
-                    :value="m.id" :label="m.label"
-                  />
-                </ElSelect>
+                  @open="() => !models.length && fetchModels()"
+                />
                 <ElButton
                   v-if="streaming"
                   class="composer-send composer-send--stop" type="danger" circle :icon="Close"
@@ -2454,9 +2641,53 @@ function onKey(e: Event) {
   display: flex;
   height: 100%;
   min-height: 0;
+  position: relative;
   background: var(--el-bg-color);
   border-radius: 8px;
   overflow: hidden;
+}
+
+/* 侧栏隐藏态的左缘展开钮：贴左垂直居中的细长把手 */
+.ai-chat__sidebar-reveal {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 56px;
+  padding: 0;
+  border: 1px solid var(--el-border-color-lighter);
+  border-left: none;
+  border-radius: 0 8px 8px 0;
+  background: var(--el-bg-color);
+  color: var(--el-text-color-secondary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 5;
+}
+
+.ai-chat__sidebar-reveal:hover {
+  color: var(--el-color-primary);
+  background: var(--el-fill-color-light);
+}
+
+/* 侧栏顶行：新建会话 + 收起按钮 */
+.ai-sidebar__toprow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ai-sidebar__toprow .ai-chat__new {
+  flex: 1;
+}
+
+.ai-chat__sidebar-fold {
+  flex-shrink: 0;
+  padding: 6px;
+  margin: 0;
 }
 .ai-chat__sidebar {
   /* 宽度由 sidebarWidth 响应式驱动（默认 240，可拖拽 160–480 并持久化） */
@@ -2494,13 +2725,15 @@ function onKey(e: Event) {
 .ai-sidebar__section-head {
   display: flex; align-items: center; gap: 4px;
   margin: 10px 8px 4px; padding: 2px 4px; border-radius: 4px;
-  font-size: 12px; color: var(--el-text-color-secondary); font-weight: 600;
+  /* 一级目录字号与子项（.session-item 14px）对齐，靠字重/颜色区分层级——
+     此前 12px 比子项明显小，视觉不协调 */
+  font-size: 14px; color: var(--el-text-color-secondary); font-weight: 600;
   cursor: pointer; user-select: none;
 }
 .ai-sidebar__section-head:hover { background: var(--el-fill-color-light); }
-.ai-sidebar__section-head .caret { font-size: 12px; }
-.ai-sidebar__section-head .section-icon { font-size: 12px; }
-.ai-sidebar__section-head .el-button { margin-left: auto; }
+.ai-sidebar__section-head .caret { font-size: 13px; }
+.ai-sidebar__section-head .section-icon { font-size: 14px; }
+.ai-sidebar__section-head .el-button { margin-left: auto; font-size: 12.5px; }
 .ai-sidebar__sessions-wrap {
   flex: 1;
   display: flex;
@@ -2510,6 +2743,7 @@ function onKey(e: Event) {
   gap: 10px;
 }
 .ai-chat__new { width: 100%; }
+.ai-sidebar__toprow .ai-chat__new { width: auto; }
 .ai-chat__sessions { flex: 1; min-height: 0; }
 .ai-sidebar__search { width: 100%; }
 .ai-sidebar__search-hint {
@@ -2587,6 +2821,38 @@ function onKey(e: Event) {
 .ai-chat__messages-wrap { flex: 1; min-height: 0; position: relative; }
 .ai-chat__messages { height: 100%; }
 .ai-chat__load-older { display: flex; justify-content: center; padding: 8px 0 2px; }
+/* 可视区窗口哨兵：近零高度占位，IntersectionObserver 据此增量补渲染更早消息 */
+.ai-chat__reveal-sentinel { height: 1px; }
+/* 会话加载骨架（首次 adopt 前的主区占位，替代空白） */
+.ai-chat__thread-skeleton {
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 28px 20px 40px;
+}
+.ai-chat__skeleton-row {
+  display: flex;
+  margin-bottom: 18px;
+  &--r { justify-content: flex-end; }
+}
+.ai-chat__skeleton-bubble {
+  display: block;
+  width: 62%;
+  height: 28px;
+  border-radius: 10px;
+  background: linear-gradient(90deg, var(--el-fill-color) 25%, var(--el-fill-color-light) 37%, var(--el-fill-color) 63%);
+  background-size: 400% 100%;
+  animation: ai-chat-skeleton-wave 1.4s ease infinite;
+}
+@keyframes ai-chat-skeleton-wave {
+  0% { background-position: 100% 50%; }
+  100% { background-position: 0 50%; }
+}
+.ai-chat__skeleton-hint {
+  text-align: center;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  padding-top: 12px;
+}
 .ai-chat__welcome { height: 100%; display: flex; align-items: center; justify-content: center; }
 /* 「回到底部」浮动按钮（流式自动滚动 F4） */
 .ai-chat__jump-bottom {
@@ -2699,6 +2965,22 @@ function onKey(e: Event) {
   &.active .session-item__title { color: var(--el-color-primary); font-weight: 600; }
 }
 
+/* 历史会话系统折叠区（非置顶且超过闲置阈值；默认收起、可记忆展开） */
+.history-group__head {
+  display: flex; align-items: center; gap: 6px; padding: 6px 8px 4px;
+  cursor: pointer; font-size: 12.5px; color: var(--el-text-color-secondary);
+  border-radius: 6px; user-select: none;
+  &:hover { background: var(--el-fill-color-light); }
+  .caret { transition: transform .15s; color: var(--el-text-color-secondary);
+           &.open { transform: rotate(90deg); } }
+  .section-icon { color: var(--el-text-color-secondary); }
+}
+.history-group__count {
+  font-size: 11px; padding: 0 6px; border-radius: 8px;
+  background: var(--el-fill-color); color: var(--el-text-color-secondary);
+}
+.history-item .session-item__title { color: var(--el-text-color-regular); }
+
 .ai-chat__analysis-banner {
   display: flex; align-items: center; gap: 8px;
   padding: 6px 16px; font-size: 13px;
@@ -2739,12 +3021,8 @@ function onKey(e: Event) {
   padding: 28px 20px 40px;
 }
 .msg { margin-bottom: 24px; }
-.msg__role {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--el-text-color-secondary);
-  margin-bottom: 6px;
-}
+/* msg__role / queued-tag / turn-error / meta / actions / ai-bubble / msg-image
+   样式已随消息气泡模板迁入 MessageBubble.vue（scoped 规则跨组件失配） */
 /* User: a single gray rounded block on the right (no inner box) */
 .msg--user { display: flex; flex-direction: column; align-items: flex-end; }
 
@@ -2774,83 +3052,6 @@ function onKey(e: Event) {
   border-radius: 8px;
   animation: msg-locate-pulse 0.8s ease-in-out 3;
 }
-/* 运行中插话的排队标记（气泡内顶部一行小字，发送后随 queued 标记消失） */
-.msg__queued-tag {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-  margin-bottom: 6px;
-}
-/* 回合级失败提示条（error part）：出错也要看得见，而不是悄悄停转 */
-.msg__turn-error {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  margin: 8px 0;
-  padding: 8px 12px;
-  border: 1px solid var(--el-color-danger-light-5);
-  border-radius: 8px;
-  background: var(--el-color-danger-light-9);
-  color: var(--el-color-danger);
-  font-size: 13px;
-  line-height: 1.5;
-  word-break: break-word;
-}
-.msg__meta {
-  margin-top: 2px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-  font-family: var(--el-font-family-mono, monospace);
-}
-.msg__actions {
-  display: flex; gap: 4px;
-  margin-top: 4px;
-  opacity: 0;
-  transition: opacity 0.15s ease;
-  width: fit-content;
-}
-.msg__actions--assistant { margin-left: 0; }
-.msg:hover .msg__actions { opacity: 0.9; }
-.msg__action-btn {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 26px; height: 26px;
-  padding: 0;
-  border: 1px solid var(--el-border-color);
-  border-radius: 6px;
-  background: var(--el-bg-color);
-  color: var(--el-text-color-regular);
-  font-size: 13px;
-  cursor: pointer;
-}
-.msg__action-btn:hover:not(:disabled) {
-  color: var(--el-color-primary);
-  border-color: var(--el-color-primary);
-}
-.msg__action-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.feedback-on { color: var(--el-color-primary); }
-.ai-bubble--user :deep(.elx-bubble__content-wrapper),
-.ai-bubble--user :deep(.elx-bubble__content) {
-  background: var(--el-fill-color) !important;
-  color: var(--el-text-color-primary) !important;
-  border: none !important;
-  border-radius: 14px !important;
-}
-/* Assistant: borderless, full width, document feel — no frame around content */
-.ai-bubble--assistant { width: 100%; }
-.ai-bubble--assistant :deep(.elx-bubble__content-wrapper),
-.ai-bubble--assistant :deep(.elx-bubble__content) {
-  background: transparent !important;
-  border: none !important;
-  border-radius: 0 !important;
-  padding: 0 !important;
-  /* Full width (not shrink-to-content) so 100%-width children like echarts
-     charts don't collapse to a tiny default size. */
-  width: 100% !important;
-  max-width: 100% !important;
-}
-.ai-bubble--assistant :deep(.md-editor-preview) { font-size: 15px; line-height: 1.7; }
 .ai-thinking { max-width: 780px; margin: 0 auto 24px; }
 /* 展开态限高内滚：数千行推理会把会话撑到几千像素高，收起按钮（块头部）
    也被顶出视野。限高后头部始终近在眼前，内容在块内滚动。 */
@@ -2900,7 +3101,6 @@ function onKey(e: Event) {
   background: var(--el-fill-color-light); border-radius: 4px; font-size: 13px;
 }
 .attach-chip__x { cursor: pointer; &:hover { color: var(--el-color-danger); } }
-.msg-image { max-width: 240px; max-height: 180px; border-radius: 8px; }
 .batch-bar {
   max-width: 780px;
   margin: 0 auto;
@@ -3022,20 +3222,6 @@ function onKey(e: Event) {
 }
 .composer-bar__right { display: flex; align-items: center; gap: 10px; }
 .composer-agent { width: 120px; }
-.composer-model {
-  width: 170px;
-  :deep(.el-input__wrapper) {
-    box-shadow: none;
-    padding-left: 4px;
-    padding-right: 4px;
-  }
-  :deep(.el-input__inner) {
-    font-size: 12px;
-    color: var(--el-text-color-secondary);
-    text-align: right;
-  }
-}
-.composer-model__popper { max-width: 320px; }
 .composer-add {
   color: var(--el-text-color-secondary);
   font-size: 18px;
@@ -3090,6 +3276,9 @@ function onKey(e: Event) {
 .change-file {
   display: flex; flex-direction: column; gap: 6px;
   padding: 6px 8px; border-radius: 6px; font-size: 14px;
+  /* 显式主文本色：无 color 时会继承 body 的浅色模式编译色 #303133，
+     深色模式下深字配深底几乎不可见（与 .output-file 同一修法） */
+  color: var(--el-text-color-primary);
   &:hover { background: var(--el-fill-color); }
   &__row { display: flex; align-items: center; gap: 8px; }
   &__name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--el-font-family-mono, monospace); }

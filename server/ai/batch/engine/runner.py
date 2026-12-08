@@ -41,9 +41,10 @@ from projects.workspace_changes import git_changes, record_session_files
 from ai.sessions.session_history import render_history_block
 
 from .exceptions import (_LeaseLost, _SessionCancelled, _SessionPaused,
-                         _SessionTimeout, _TurnFailed, _format_diagnosis)
-from .lifecycle import _prepare_workspace
-from .discovery import gate_participates
+                         _SessionTimeout, _TurnFailed, _format_diagnosis,
+                         _BackgroundPending)
+from .lifecycle import _prepare_workspace, _import_staged_files
+from .discovery import gate_participates, _has_background_marker
 from .facade import opencode_client
 
 logger = logging.getLogger(__name__)
@@ -92,6 +93,22 @@ class WorkerRunnerMixin:
             return prompt
         return (f'本任务的输入文件已放在工作区 uploads/{name}，'
                 f'请完成下面的要求：\n\n{prompt}')
+
+    @staticmethod
+    def _with_continue_files_hint(prompt: str, continue_files) -> str:
+        """Prepend a hint telling the agent where THIS turn's attachments are
+        (continue 轮附件，2026-11-20). 措辞区分于首轮的「本任务的输入文件」：
+        这是追加轮，模型需要知道新文件与历史轮次无关。多文件不点名任何一个
+        （与 _with_input_hint 的多文件分支同理）。空/None 原样返回。"""
+        files = continue_files or []
+        if not files:
+            return prompt
+        if len(files) == 1:
+            name = os.path.basename(str(files[0].get('path', '')).replace('\\', '/'))
+            return (f'本轮继续对话的附件已放在工作区 uploads/{name}，'
+                    f'请结合它完成下面的要求：\n\n{prompt}')
+        return (f'本轮继续对话的附件已放在工作区 uploads/ 目录下'
+                f'（共 {len(files)} 个），请结合它们完成下面的要求：\n\n{prompt}')
 
     def _run_one(self, session_row):
         sid = session_row['id']
@@ -172,23 +189,40 @@ class WorkerRunnerMixin:
         user_prompt_for_memory = None
         if is_continue:
             prompt = session_row['continue_prompt']
+            continue_files = session_row.get('continue_files') or []
+            if continue_files:
+                # 继续轮附件（2026-11-20）：指位提示与首轮 _with_input_hint
+                # 同时序生效——落库的用户消息与发给模型的 prompt 都带提示。
+                prompt = self._with_continue_files_hint(prompt, continue_files)
             turn_label = prompt[:80]
-            # Clear continue_prompt immediately so it's not re-sent on retry
+            # Clear continue_prompt/continue_files immediately so they're not
+            # re-sent on retry (consumed together — same lifecycle since
+            # continue_files joined continue_prompt in 2026-11-20).
             with get_db() as conn:
                 with conn.cursor() as cur:
-                    cur.execute("UPDATE ai_chat_sessions SET continue_prompt = NULL "
+                    cur.execute("UPDATE ai_chat_sessions SET continue_prompt = NULL, "
+                                "continue_files = NULL "
                                 "WHERE id = %s", (sid,))
                 conn.commit()
         else:
             prompt = self._with_input_hint(prompt, session_row)
             turn_label = prompt[:80]
             user_prompt_for_memory = prompt
-            from ai.sessions.memory import search_memory, render_memory_block
+            # 用户原文（大纲/接管页聊天流落库口径）：hint 是派发期组装物，
+            # 不属于"用户说的话"——落库与记忆检索都用原文。
+            user_prompt_plain = prompt
+            from ai.sessions.memory_registry import search_memory
+            from ai.sessions.memory import render_memory_block
             mem_block = render_memory_block(search_memory(user_id, prompt, limit=5))
             # 无人值守指令只进发给模型的 prompt（最前、最显眼的位置）：记忆检索
             # 与存档仍围绕用户原文 —— 指令是每条子任务都一样的样板，混进长期
             # 记忆是噪音。
             prompt = _BATCH_DIRECTIVE + mem_block + prompt
+        # 落库口径（缺陷修复 2026-11-16）：此前落的是拼装后的完整 prompt，
+        # 开头是无人值守系统规则样板——会话大纲/接管页全显示系统提示词，
+        # 用户原文被挤掉。continue 轮的 continue_prompt 本就是原文。
+        user_prompt_for_thread = user_prompt_plain if not is_continue \
+            else prompt
 
         # 子代理会话复用（引导层）：派发前注入 per-agent task_id 指令——
         # 新建与 continue 轮次都要带（continue 轮的委派同样必须续跑）。
@@ -215,6 +249,27 @@ class WorkerRunnerMixin:
                         elapsed=time.monotonic() - turn_start,
                         error='继续对话失败：工作区已不存在')
                     return
+                # 继续轮附件（2026-11-20）：暂存文件复制进既有工作区 uploads/。
+                # FileNotFoundError（24h TTL 清扫后暂存已删）必须落 failed 而
+                # 不能静默续跑——提示语已告诉模型去读 uploads/，空跑会"成功"
+                # 地产出垃圾。与首跑 _prepare_workspace 的 FileNotFoundError
+                # 语义对齐（见其 docstring）。
+                if continue_files:
+                    try:
+                        _import_staged_files(ws, [f['path'] for f in continue_files])
+                    except (FileNotFoundError, PermissionError, OSError) as e:
+                        err_text = ('继续对话失败：附件已过期或不存在'
+                                    '（暂存区保留 24 小时），请重新上传后再次继续')
+                        self._mark_failed(sid, batch_id,
+                                          error=err_text,
+                                          generation=generation,
+                                          fencing_token=fencing_token)
+                        self._notify_scan(session_row, None, ok=False)
+                        self._notify_child_done(
+                            session_row, False,
+                            elapsed=time.monotonic() - turn_start,
+                            error=err_text)
+                        return
                 oc_session_id = session_row['opencode_session_id']
             else:
                 if session_row.get('input_files'):
@@ -315,8 +370,10 @@ class WorkerRunnerMixin:
             _boot_mark('audit')
 
             # Persist the prompt up front so opening this child mid-run shows the
-            # question immediately.
-            self._persist_user_prompt(sid, prompt, generation=generation)
+            # question immediately.（落用户原文——系统规则/记忆块/文件提示是
+            # 派发期组装物，不该在大纲与接管页冒充用户输入）
+            self._persist_user_prompt(sid, user_prompt_for_thread,
+                                      generation=generation)
             _boot_mark('user_persist')   # ← 此刻系统提示词已可在页面上看到
             # continue 模式先拍基线：旧 assistant 消息（上一轮完成/中断的）在
             # 新回合产生首条消息之前仍是"最新一条"，不跳过的话 _await_finished
@@ -684,7 +741,7 @@ class WorkerRunnerMixin:
             assistant_text = message_text(final_msg)
             if not assistant_text:
                 return
-            from ai.sessions.memory import add_memory
+            from ai.sessions.memory_registry import add_memory
             messages = [{'role': 'user', 'content': user_text},
                        {'role': 'assistant', 'content': assistant_text}]
             threading.Thread(target=add_memory, args=(user_id, messages), daemon=True).start()
@@ -885,6 +942,9 @@ class WorkerRunnerMixin:
         # 完成稳定窗状态：候选 id 集合 + 连续成立计数（见 docstring 完成语义）。
         cand_ids: frozenset | None = None
         cand_polls = 0
+        # 后台子代理等待起点：首次发现「父回合已完结但 job 未收口」时记下，
+        # 由 BACKGROUND_WAIT_TIMEOUT_SEC 单独计时（不占用 stall 看门狗）。
+        background_wait_since: float | None = None
         while deadline is None or time.time() < deadline:
             # F3/F4：租约心跳线程判定执行权易主时静默放手——不 abort（接管
             # 者可能正在复用该 OpenCode 会话，与 _LeaseLost 处理器语义一致）、
@@ -976,10 +1036,35 @@ class WorkerRunnerMixin:
                 else:
                     cand_ids, cand_polls = cur_ids, 1
                 if cand_polls >= self.FINISH_CONFIRM_POLLS:
-                    return self._finish_with_guarantee(
-                        oc_session_id, sid, directory, msgs, baseline_ids,
-                        last_preview, last_message, cand_ids=cand_ids,
-                        lease_lost=lease_lost, batch_id=batch_id)
+                    # 后台子代理门（OC 1.19.3 实验能力）：父回合完结不等于
+                    # child 完结——后台 job 可能仍在跑，或刚回注、父会话还没
+                    # 回应。只有消息里真的出现过 background 标记才做这一步
+                    # （无 background 的批 child 零额外 REST）。
+                    has_bg = self._background_enabled and _has_background_marker(msgs)
+                    background_pending = False
+                    if has_bg:
+                        background_pending, background_wait_since, _bg = \
+                            self._background_gate(
+                                oc_session_id, sid, directory,
+                                batch_id=batch_id,
+                                wait_since=background_wait_since)
+                    if background_pending:
+                        # 延后收口：抑制 180s stall 看门狗，由后台等待上限
+                        # 单独约束（超时会 abort 父+子并抛可重试超时）。
+                        last_progress_at = now
+                    else:
+                        try:
+                            return self._finish_with_guarantee(
+                                oc_session_id, sid, directory, msgs, baseline_ids,
+                                last_preview, last_message, cand_ids=cand_ids,
+                                lease_lost=lease_lost, batch_id=batch_id,
+                                check_background=has_bg)
+                        except _BackgroundPending:
+                            # 确认后几毫秒内 job 又起来：回到等待，绝不按完成
+                            # 或失败收口。下一轮由 _background_gate 计时/超时。
+                            if background_wait_since is None:
+                                background_wait_since = now
+                            last_progress_at = now
             else:
                 cand_ids, cand_polls = None, 0
             # Watchdogs. 签名变化 = 有进展：重置两个计时器。工具在跑但父级输出
@@ -1054,10 +1139,34 @@ class WorkerRunnerMixin:
         # 硬上限到点时若稳定窗已有 ≥1 次确认（回合实际已完结、只差确认轮询），
         # 按完成收口而不是超时——稳定窗不应把最后一刻完成的回合误判成超时失败。
         if cand_polls >= 1:
-            return self._finish_with_guarantee(
-                oc_session_id, sid, directory, msgs, baseline_ids,
-                last_preview, last_message, cand_ids=cand_ids,
-                lease_lost=lease_lost, batch_id=batch_id)
+            has_bg = self._background_enabled and _has_background_marker(msgs)
+            if has_bg:
+                pending, background_wait_since, bg = self._background_gate(
+                    oc_session_id, sid, directory, batch_id=batch_id,
+                    wait_since=background_wait_since)
+                if pending:
+                    # 会话硬上限优先于后台等待：先中止后台子会话，再按硬上限
+                    # 失败，避免「行已终态、后台还在烧 token」。
+                    if bg:
+                        self._abort_background_jobs(bg, oc_session_id,
+                                                    directory=directory)
+                    raise _SessionTimeout(self.SESSION_TIMEOUT_SEC)
+            try:
+                return self._finish_with_guarantee(
+                    oc_session_id, sid, directory, msgs, baseline_ids,
+                    last_preview, last_message, cand_ids=cand_ids,
+                    lease_lost=lease_lost, batch_id=batch_id,
+                    check_background=has_bg)
+            except _BackgroundPending:
+                try:
+                    bg = opencode_client.background_state(
+                        oc_session_id, directory=directory)
+                    if bg:
+                        self._abort_background_jobs(bg, oc_session_id,
+                                                    directory=directory)
+                except Exception:
+                    pass
+                raise _SessionTimeout(self.SESSION_TIMEOUT_SEC)
         raise _SessionTimeout(self.SESSION_TIMEOUT_SEC)
 
     def _finish_with_guarantee(self, oc_session_id: str, sid: str,
@@ -1065,21 +1174,33 @@ class WorkerRunnerMixin:
                                baseline_ids: set | None,
                                last_preview, last_message, *,
                                cand_ids: 'frozenset | None',
-                               lease_lost, batch_id: str | None):
+                               lease_lost, batch_id: str | None,
+                               check_background: bool = False):
         """完成放行的三重保证（不变式：completed ⟹ OC 回合已终结）。
 
         1. 租约检查：失守则不 abort（接管者可能正在复用该 OpenCode 会话，
            与 _LeaseLost 处理器/F4 语义一致），交回上层静默放手；
-        2. 止血 abort：best-effort abort 主会话与在跑的 task 子代理。回合真
+        2. 后台 job 竞态复查（仅 check_background=True）：稳定窗确认后、abort
+           前再拉一次后台状态；仍有未收口 job 就抛 _BackgroundPending 交回
+           轮询，绝不在后台还活着时 abort/收口；
+        3. 止血 abort：best-effort abort 主会话与在跑的 task 子代理。回合真
            结束时为幂等 no-op（routes/ai_chat.py abort 端点的幂等契约），
            判定过早时杀死 zombie——这是不变式的硬保证，异常只记日志；
-        3. 终拉对账：abort 后再拉一次消息——id 集合比候选判定时刻多 =
+        4. 终拉对账：abort 后再拉一次消息——id 集合比候选判定时刻多 =
            判定过早实锤（新消息已被 abort 杀掉），记 child.premature_finish
            事件把静默分叉变成可取证证据；返回值刷新为终拉里更完整的最后
            一条 assistant。终拉失败不阻塞完成（回退候选时刻的快照）。
         """
         if lease_lost is not None and lease_lost.is_set():
             raise _LeaseLost()
+        if check_background and self._background_enabled:
+            try:
+                bg = opencode_client.background_state(
+                    oc_session_id, directory=directory)
+            except Exception:  # noqa: BLE001 —— 复查失败不阻塞完成
+                bg = None
+            if bg and (bg.get('pending') or bg.get('awaiting_reply')):
+                raise _BackgroundPending()
         if self.ABORT_ON_FINISH:
             for target in [oc_session_id] + self._running_task_children(
                     msgs, baseline_ids):

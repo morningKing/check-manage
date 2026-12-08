@@ -1,4 +1,5 @@
 import logging
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -79,16 +80,138 @@ def subtask_status_from_messages(messages: list) -> tuple[str, str | None]:
     return 'running', None
 
 
-def _raw_has_open_delegation(raw) -> bool:
+def _background_job_state(raw) -> dict:
+    """从根会话原始消息识别后台 task job 的收口状态。
+
+    OpenCode 1.19.3 的 background task 有两个可观测事实：
+    1. assistant tool part 的 ``state.metadata`` 带 ``background: true`` 与
+       ``jobId``/``sessionId``（1.19.3 二者同值，保守两键都认）；
+    2. job 终结时父会话收到一条合成 user 消息
+       ``<task id="..." state="completed|error">...</task>``。
+
+    返回 ``{'jobs': {...}, 'pending': {job: child_sid}, 'awaiting_reply': bool}``。
+    ``awaiting_reply`` = 最后一条终态回注出现在最后一条 assistant 之后
+    （父会话还没回应，不能算收口）。纯函数、无 IO；只在开关开启时被调用
+    （完成门/对账/持久化短路），关闭时零影响。
+    """
+    jobs: dict = {}
+    for idx, m in enumerate(raw or []):
+        for p in (m.get('parts') or m.get('content') or []):
+            if p.get('tool') != 'task':
+                continue
+            meta = (p.get('state') or {}).get('metadata') or {}
+            if not meta.get('background'):
+                continue
+            child = str(meta.get('sessionId') or '')
+            job = str(meta.get('jobId') or child or '')
+            if not job:
+                continue
+            info = jobs.setdefault(job, {
+                'job': job, 'child_sid': child, 'instances': []})
+            if child:
+                info['child_sid'] = child
+            # 每次 task 调用是一条独立实例：复用同一 task_id 续跑/追加时，
+            # 只有发生在它**之后**、且 summary 描述匹配的终态回注才能关闭它。
+            # 旧回注可能**晚于**新实例到达（真实案例：父会话在 B prep 回注
+            # 之前就用同一 task_id 起了 B continue，随后 B prep 的回注才到），
+            # 只看 id+顺序会把新 job 误判成已完成；description 是区分同一
+            # session 上多次 job 的唯一稳定标识。
+            inp = (p.get('state') or {}).get('input') or {}
+            info['instances'].append({
+                'start_idx': idx,
+                'state': 'running',
+                'description': str(inp.get('description') or ''),
+            })
+    if not jobs:
+        return {'jobs': {}, 'pending': {}, 'awaiting_reply': False}
+    id_to_job: dict = {}
+    for job, info in jobs.items():
+        id_to_job[job] = job
+        if info['child_sid']:
+            id_to_job.setdefault(info['child_sid'], job)
+    last_terminal_idx = -1
+    last_assistant_idx = -1
+    for idx, m in enumerate(raw or []):
+        info = m.get('info') or {}
+        role = info.get('role')
+        if role == 'assistant':
+            last_assistant_idx = idx
+            continue
+        if role != 'user':
+            continue
+        text = ''.join(
+            str(p.get('text') or '')
+            for p in (m.get('parts') or m.get('content') or [])
+            if p.get('type') == 'text')
+        sum_match = _BG_TASK_SUMMARY_RE.search(text)
+        inj_desc = (sum_match.group(1) or '').strip() if sum_match else ''
+        for job_id, state in _BG_TASK_TAG_RE.findall(text):
+            job = id_to_job.get(job_id)
+            if not job:
+                continue
+            if state == 'running':
+                continue
+            for inst in jobs[job]['instances']:
+                if inst['start_idx'] >= idx:
+                    continue
+                # 描述可用时按描述精确归属；任一侧为空则退回 id+顺序
+                # （兼容没有 summary 的旧 envelope/测试 fixture）。
+                if inj_desc and inst.get('description') \
+                        and inst['description'] != inj_desc:
+                    continue
+                inst['state'] = state or 'completed'
+            last_terminal_idx = idx
+    for info in jobs.values():
+        running = any(i['state'] == 'running' for i in info['instances'])
+        info['state'] = 'running' if running else (
+            info['instances'][-1]['state'] if info['instances'] else 'completed')
+    pending = {job: info['child_sid'] for job, info in jobs.items()
+               if info['state'] == 'running'}
+    return {'jobs': jobs, 'pending': pending,
+            'awaiting_reply': last_terminal_idx > last_assistant_idx}
+
+
+# `<task id="ses_..." state="completed">` —— OpenCode 的合成回注 envelope。
+# 属性顺序固定，但用宽松匹配防未来小版本换序。
+_BG_TASK_TAG_RE = re.compile(
+    r'<task\b[^>]*\bid="([^"]+)"[^>]*\bstate="([^"]+)"')
+
+# `<summary>Background task completed: B prep</summary>` —— 回注里的 description。
+# 同一子会话可能被 task_id 复用多次，id 相同而 description 不同；这是把回注
+# 归属到具体 job 实例的稳定标识。
+_BG_TASK_SUMMARY_RE = re.compile(
+    r'Background task (?:completed|failed):\s*(.*?)\s*</summary>', re.S)
+
+
+def _has_background_marker(msgs) -> bool:
+    """facade list_messages 形状里是否出现过后台 task（完成门的启用判据）。
+
+    纯内存扫描：没有 background 标记的批 child 不会为完成门多付任何 REST。"""
+    for m in msgs or []:
+        for p in (m.get('content') or []):
+            if p.get('type') == 'tool_use' and p.get('background'):
+                return True
+    return False
+
+
+def _raw_has_open_delegation(raw, include_background: bool = False) -> bool:
     """根会话快照里是否存在未终态的 task part（=委派正在执行）。
 
     快照短路的豁免开关：委派执行期根会话静止（sig 恒等），但子代理树在
-    持续产出消息——此时必须照常全量拉取，否则子代理内容无实时性。"""
+    持续产出消息——此时必须照常全量拉取，否则子代理内容无实时性。
+
+    ``include_background``（平台开关开启时传 True）：后台 task 的 tool part
+    一返回就是 completed，但 job 仍在跑/还没被父会话回应，同样算"开放"。
+    """
     for m in raw or []:
         for p in (m.get('parts') or []):
             if p.get('tool') == 'task':
                 if (p.get('state') or {}).get('status') not in ('completed', 'error'):
                     return True
+    if include_background:
+        bg = _background_job_state(raw)
+        if bg['pending'] or bg['awaiting_reply']:
+            return True
     return False
 
 
@@ -118,6 +241,10 @@ __all__ = [
     'MAX_SUBTASK_DEPTH',
     'discover_subtasks',
     'subtask_status_from_messages',
+    '_background_job_state',
+    '_BG_TASK_TAG_RE',
+    '_BG_TASK_SUMMARY_RE',
+    '_has_background_marker',
     '_raw_has_open_delegation',
     'gate_participates',
     '_require_fencing',

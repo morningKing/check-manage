@@ -12,9 +12,10 @@ from db import get_db
 from auth import login_required, require_permission
 from ai.sessions.ai_query import nl_to_mongo_filter, get_ai_settings, update_ai_settings
 from common.operation_log import log_operation
-from ai.sessions.memory import (
-    reset_memory_singleton, list_memories, delete_memory, add_memory_text, get_memory,
+from ai.sessions.memory_registry import (
+    unavailable_reason, list_memories, delete_memory, add_memory_text,
 )
+from ai.sessions.memory import reset_memory_singleton   # AI 配置页保存后重建 mem0 单例
 from data.mongo_query import translate as mongo_translate, remap_labels, MongoQueryError
 from data.mcp_servers import (
     list_servers, get_server, create_server, update_server, delete_server,
@@ -86,6 +87,9 @@ def get_settings():
 def put_settings():
     """更新 AI 配置"""
     body = request.get_json(force=True)
+    # current 提前取：记忆字段（2026-11-23 迁往「记忆管理」页）不再出现在
+    # 本页载荷里，缺省一律回填当前值——保存模型页绝不能误重置记忆配置。
+    current = get_ai_settings()
 
     enabled = body.get('enabled', False)
     api_key = body.get('apiKey', '').strip()
@@ -103,8 +107,10 @@ def put_settings():
     if not isinstance(max_tokens, int) or max_tokens < 1:
         return jsonify({'error': 'max_tokens 必须为正整数'}), 400
 
-    mem0_enabled = bool(body.get('mem0Enabled', False))
-    embedding_model = (body.get('embeddingModel') or 'text-embedding-v3').strip()
+    mem0_enabled = bool(body.get('mem0Enabled', current.get('mem0Enabled', False)))
+    embedding_model = (body.get('embeddingModel')
+                       or current.get('embeddingModel')
+                       or 'text-embedding-v3').strip()
     default_chat_model = (body.get('defaultChatModel') or '').strip()
 
     max_batch_sessions = body.get('maxBatchSessions', 50)
@@ -113,18 +119,20 @@ def put_settings():
 
     # 嵌入模型提供方（2026-09-29）：api=原 API 端点 / ollama=本地 Ollama 服务。
     # 仅影响 mem0 记忆的 embedder；摘要 LLM 始终走原 API 端点。
-    embedding_provider = (body.get('embeddingProvider') or 'api').strip()
+    embedding_provider = (body.get('embeddingProvider')
+                          or current.get('embeddingProvider') or 'api').strip()
     if embedding_provider not in ('api', 'ollama'):
         return jsonify({'error': "embeddingProvider 只能是 'api' 或 'ollama'"}), 400
-    embedding_ollama_url = (body.get('embeddingOllamaUrl') or 'http://localhost:11434').strip()
+    embedding_ollama_url = (body.get('embeddingOllamaUrl')
+                            or current.get('embeddingOllamaUrl')
+                            or 'http://localhost:11434').strip()
     if embedding_provider == 'ollama' and not embedding_ollama_url:
         return jsonify({'error': 'Ollama 服务地址不能为空'}), 400
-    embedding_dims = body.get('embeddingDims', 1024)
+    embedding_dims = body.get('embeddingDims', current.get('embeddingDims', 1024))
     if not isinstance(embedding_dims, int) or isinstance(embedding_dims, bool)             or not (64 <= embedding_dims <= 4096):
         return jsonify({'error': '向量维度必须是 64-4096 的整数'}), 400
 
     # If api_key is all-masked (unchanged from frontend), keep the old value
-    current = get_ai_settings()
     if api_key and set(api_key[:-4]) == {'*'}:
         api_key = current['apiKey']
 
@@ -134,7 +142,9 @@ def put_settings():
                                   max_batch_sessions=max_batch_sessions,
                                   embedding_provider=embedding_provider,
                                   embedding_ollama_url=embedding_ollama_url,
-                                  embedding_dims=embedding_dims)
+                                  embedding_dims=embedding_dims,
+                                  # 记忆后端属记忆页管辖：模型页保存不得改写（回填当前值）
+                                  memory_backend=current.get('memoryBackend') or 'mem0')
     reset_memory_singleton()
     # Mask before returning
     key = settings.get('apiKey', '')
@@ -164,8 +174,9 @@ def add_my_memory():
         return jsonify({'error': '内容不能为空'}), 400
     if len(text) > 2000:
         return jsonify({'error': '内容过长（上限 2000 字符）'}), 400
-    if get_memory() is None:
-        return jsonify({'error': '记忆功能未配置（缺少 API Key 或未启用底层）',
+    reason = unavailable_reason()
+    if reason:
+        return jsonify({'error': reason,
                         'code': 'MEMORY_UNAVAILABLE'}), 409
     if not add_memory_text(user['userId'], text, infer=not verbatim):
         return jsonify({'error': '写入失败'}), 500

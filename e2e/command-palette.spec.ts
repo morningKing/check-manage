@@ -13,6 +13,16 @@ async function login(page: Page): Promise<void> {
   await expect(page).not.toHaveURL(/login/)
 }
 
+/** 侧栏进入视图默认隐藏：等待展开钮出现后点开（首屏与刷新后均适用）。 */
+async function ensureSidebar(page: Page): Promise<void> {
+  const sidebar = page.locator('.ai-chat__sidebar')
+  if (await sidebar.isVisible().catch(() => false)) return
+  const reveal = page.locator('[data-test="sidebar-reveal"]')
+  await reveal.waitFor({ state: 'visible', timeout: 10_000 })
+  await reveal.click()
+  await sidebar.waitFor({ state: 'visible', timeout: 15_000 })
+}
+
 test('AI 会话页 Ctrl+K 唤起面板：二次按键不丢焦点，Esc 焦点在外也能关', async ({ page }) => {
   const paletteOverlay = page.locator('.command-palette-overlay')
   const paletteInput = page.locator('.command-palette .search-input')
@@ -20,6 +30,7 @@ test('AI 会话页 Ctrl+K 唤起面板：二次按键不丢焦点，Esc 焦点�
 
   await login(page)
   await page.goto('/ai-chat')
+  await ensureSidebar(page)
   // /ai-chat 首屏数据面较重（会话列表/分组/命令面板注册），冷 dev vite 下
   // 会话搜索框出现可超 5s 默认等待——复跑两轮都在这一行翻车（:16/:51 互换），
   // 显式放宽到 30s。
@@ -58,6 +69,7 @@ test('面板打开后焦点漂移（外部聚焦）Esc 仍能关闭，且不误�
 
   await login(page)
   await page.goto('/ai-chat')
+  await ensureSidebar(page)
   // /ai-chat 首屏数据面较重（会话列表/分组/命令面板注册），冷 dev vite 下
   // 会话搜索框出现可超 5s 默认等待——复跑两轮都在这一行翻车（:16/:51 互换），
   // 显式放宽到 30s。
@@ -78,4 +90,28 @@ test('面板打开后焦点漂移（外部聚焦）Esc 仍能关闭，且不误�
   await expect(paletteOverlay).toBeHidden()
   // 面板关闭时的清空逻辑不波及外部输入框
   await expect(sessionSearch).toHaveValue('')
+})
+
+test('Ctrl+K 可搜索设置中心页签并跳转（批量执行 → 执行中心）', async ({ page }) => {
+  const paletteOverlay = page.locator('.command-palette-overlay')
+  const paletteInput = page.locator('.command-palette .search-input')
+
+  await login(page)
+  await page.goto('/ai-chat')
+  await expect(async () => {
+    await page.keyboard.press('Control+k')
+    await expect(paletteOverlay).toBeVisible({ timeout: 1_000 })
+  }).toPass({ timeout: 15_000 })
+  await expect(paletteInput).toBeFocused()
+
+  // 用户口头叫「后台任务管理」：同义词兜底命中批量执行（设置中心静态页签）
+  await paletteInput.fill('后台任务')
+  const batchTab = page.locator('.command-palette .result-item', { hasText: '批量执行' }).first()
+  await expect(batchTab).toBeVisible({ timeout: 10_000 })
+  await expect(batchTab).toContainText('/admin/ai-execution?tab=batches')
+  await batchTab.click()
+
+  await expect(page).toHaveURL(/\/admin\/ai-execution\?tab=batches/, { timeout: 15_000 })
+  // 目标页真实渲染（执行中心的页签标题）
+  await expect(page.getByText('批量执行').first()).toBeVisible({ timeout: 15_000 })
 })

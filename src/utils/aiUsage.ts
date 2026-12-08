@@ -22,9 +22,9 @@ export interface SessionUsage {
   totalTokens: number
   /** 累计费用（USD） */
   cost: number
-  /** 最近一个回合的生成速度（output tokens / 秒）；null = 无有效样本 */
+  /** 最近一个回合的生成速度（output tokens / 生成窗口秒）；null = 无有效样本 */
   lastTokPerSec: number | null
-  /** 会话平均生成速度（Σoutput / Σduration）；null = 无有效样本 */
+  /** 会话平均生成速度（Σoutput / ΣgenerationMs）；null = 无有效样本 */
   avgTokPerSec: number | null
 }
 
@@ -41,7 +41,7 @@ export function computeUsage(messages: AiMessage[] | undefined | null): SessionU
   let context: number | null = null
   let lastTokPerSec: number | null = null
   let sumOutput = 0
-  let sumDurationMs = 0
+  let sumGenerationMs = 0
   for (const m of messages) {
     if (!m || m.role !== 'assistant' || !m.meta) continue
     const tin = m.meta.tokensInput ?? 0
@@ -50,16 +50,19 @@ export function computeUsage(messages: AiMessage[] | undefined | null): SessionU
     total += tin + tout
     cost += m.meta.cost ?? 0
     context = tin + tout
-    // 生成速度样本：output tokens / 回合时长。duration 缺失或为 0 的样本
-    // 不参与（除零/无意义），但不影响上面用量的累计。
-    const dur = m.meta.durationMs ?? 0
-    if (dur > 0 && tout > 0) {
-      lastTokPerSec = (tout / dur) * 1000
+    // 生成速度样本：output tokens / **真实生成窗口**（generationMs）。
+    // 不能用 durationMs——它含工具执行/等待子代理/排队，会把速度严重压低
+    // （2026-12-05 用户报障）。旧消息没有 generationMs → 不出样本，宁缺毋滥。
+    const gen = m.meta.generationMs ?? 0
+    if (gen > 0 && tout > 0) {
+      lastTokPerSec = (tout / gen) * 1000
       sumOutput += tout
-      sumDurationMs += dur
+      sumGenerationMs += gen
     }
   }
-  const avgTokPerSec = sumDurationMs > 0 ? (sumOutput / sumDurationMs) * 1000 : null
+  const avgTokPerSec = sumGenerationMs > 0
+    ? (sumOutput / sumGenerationMs) * 1000
+    : null
   return { contextTokens: context, totalTokens: total, cost,
            lastTokPerSec, avgTokPerSec }
 }

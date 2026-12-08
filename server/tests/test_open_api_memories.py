@@ -54,7 +54,8 @@ def test_add_when_memory_unavailable_is_409(client, mock_conn, mock_cursor):
     _auth_passes(mock_cursor)
     with patch('auth.get_db', lambda: _fake_auth_db(mock_conn)), \
          patch('routes.open_api_memories._current_key', return_value=_key()), \
-         patch('routes.open_api_memories.get_memory', return_value=None):
+         patch('routes.open_api_memories.unavailable_reason',
+               return_value='记忆功能未配置'):
         resp = client.post(BASE, headers=HDR, json={'text': '喜欢简洁的代码'})
     assert resp.status_code == 409
     assert resp.get_json()['code'] == 'MEMORY_UNAVAILABLE'
@@ -64,7 +65,7 @@ def test_add_success(client, mock_conn, mock_cursor):
     _auth_passes(mock_cursor)
     with patch('auth.get_db', lambda: _fake_auth_db(mock_conn)), \
          patch('routes.open_api_memories._current_key', return_value=_key()), \
-         patch('routes.open_api_memories.get_memory', return_value=object()), \
+         patch('routes.open_api_memories.unavailable_reason', return_value=None), \
          patch('routes.open_api_memories.add_memory_text', return_value=True) as amt, \
          patch('routes.open_api_memories.list_memories',
                return_value=[{'id': '1', 'memory': '喜欢简洁的代码'}]):

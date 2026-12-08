@@ -343,6 +343,17 @@ def analyze_session(session_id):
     )
     if detail.get('error_message'):
         analysis_prompt += f'- 错误信息: {detail["error_message"]}\n'
+    # 子代理分析不能靠模型自行判断：调用 analyze_trace 必须显式带上
+    # include_subtask_details=true，否则只能看到子代理元数据（状态/prompt/
+    # 耗时），看不到其内部工具调用序列，失败链会停在「子代理失败」而无法
+    # 指出是哪一步工具出的问题。
+    analysis_prompt += (
+        '\n## 强制要求\n'
+        '- 调用 `analyze_trace` 时必须显式传 `include_subtasks=true` 且 '
+        '`include_subtask_details=true`，逐一分析子代理内部的工具调用序列；'
+        '失败的子代理必须定位到具体工具调用，并在 failure_chain 中写明'
+        '「哪一层子代理 → 哪个工具 → 什么错误」。\n'
+    )
 
     # 7. Persist the analysis user message
     msg_id = 'msg_' + secrets.token_hex(6)
@@ -363,7 +374,7 @@ def analyze_session(session_id):
         model_resolution='session_default' if analysis_model else 'runtime_default',
         raw_user_content=analysis_prompt,
         effective_prompt=analysis_prompt,
-        prompt_version='trace-analysis-v1',
+        prompt_version='trace-analysis-v2',
         augmentations={'skill': analysis_skill, 'skill_hash': skill_hash},
         context_snapshot={'analysis_id': analysis_id,
                           'target_session_id': session_id},

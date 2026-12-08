@@ -33,6 +33,9 @@
       </div>
     </div>
 
+    <!-- AI 任务指标：固定内置区（权限 admin.ai_chat_admin），不写入 dashboard.layout -->
+    <AiTaskMetricsPanel v-if="canViewAiMetrics" ref="aiMetricsRef" />
+
     <div v-if="dashboard && dashboard.layout.length > 0" class="dashboard-grid">
       <div
         v-for="widget in dashboard.layout"
@@ -124,7 +127,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { Close, Delete, Edit, Loading, PieChart, Plus, Refresh } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -137,13 +140,20 @@ import {
   saveDashboard,
 } from '@/api/dashboard'
 import type { AggregateResult, Dashboard, DashboardWidget, MetricDef } from '@/api/dashboard'
+import AiTaskMetricsPanel from '@/components/dashboard/AiTaskMetricsPanel.vue'
 import DataTableWidget from '@/components/dashboard/DataTableWidget.vue'
 import ChartRenderer from '@/components/dashboard/ChartRenderer.vue'
 import MetricCard from '@/components/dashboard/MetricCard.vue'
 import WidgetEditor from '@/components/dashboard/WidgetEditor.vue'
 import { usePageConfigStore } from '@/stores/pageConfig'
+import { useAuthStore } from '@/stores/auth'
 
 const pageConfigStore = usePageConfigStore()
+const authStore = useAuthStore()
+
+/** AI 指标区权限：与后端 require_permission('admin.ai_chat_admin') 对齐 */
+const canViewAiMetrics = computed(() => authStore.can('admin.ai_chat_admin'))
+const aiMetricsRef = ref<{ reload: () => void } | null>(null)
 
 const dashboards = ref<Dashboard[]>([])
 const dashboard = ref<Dashboard | null>(null)
@@ -207,6 +217,8 @@ async function loadWidgetData(widget: DashboardWidget) {
 }
 
 async function refreshAll() {
+  // 内置 AI 指标区独立刷新，不依赖当前是否选中了可配置仪表盘
+  void aiMetricsRef.value?.reload()
   if (!dashboard.value) return
   refreshing.value = true
 

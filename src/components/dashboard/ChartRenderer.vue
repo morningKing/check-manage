@@ -14,9 +14,15 @@ import {
   GraphicComponent,
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
+// 3D（echarts-gl）：bar3D 用。2.0.9 起用 install() 自注册（无独立 GLRenderer
+// 导出）——Grid3D 组件自带 WebGL 渲染挂载；与 CanvasRenderer 共存是官方形态。
+import { Bar3DChart } from 'echarts-gl/charts'
+import { Grid3DComponent } from 'echarts-gl/components'
 import type { AggregateResult, WidgetType, DashboardWidget } from '@/api/dashboard'
+import { getMetricName } from '@/api/dashboard'
 import {
   toCartesianChartModel,
+  toBar3DData,
   toPieChartData,
   toGaugeValue,
   toRadarDataModel,
@@ -37,6 +43,8 @@ echarts.use([
   DataZoomComponent,
   GraphicComponent,
   CanvasRenderer,
+  Bar3DChart,
+  Grid3DComponent,
 ])
 
 const props = defineProps<{
@@ -51,6 +59,7 @@ const chart = shallowRef<echarts.ECharts | null>(null)
 let resizeObserver: ResizeObserver | null = null
 
 const cartesianModel = computed(() => toCartesianChartModel(props.result, props.metricKey))
+const bar3DModel = computed(() => toBar3DData(props.result, props.metricKey))
 const pieData = computed(() => toPieChartData(props.result, props.metricKey))
 const gaugeValue = computed(() => toGaugeValue(props.result))
 const radarData = computed(() => toRadarDataModel(props.result))
@@ -250,6 +259,61 @@ function buildOption(): echarts.EChartsCoreOption {
     }
   }
 
+  // 3D 柱状图（matrix：groupBy + breakdownBy 双分组）
+  if (props.type === 'bar3D') {
+    const model = bar3DModel.value
+    const metricLabel = props.metricKey
+      || getMetricName(props.widget?.config?.metrics?.[0])
+      || '值'
+    return {
+      tooltip: {
+        formatter: (p: any) =>
+          `${model.rows[p.value[0]]} / ${model.columns[p.value[1]]}<br/>${metricLabel}: ${p.value[2]}`,
+      },
+      xAxis3D: {
+        type: 'category',
+        name: '',
+        data: model.rows,
+        axisLabel: { fontSize: 10, hideOverlap: true },
+      },
+      yAxis3D: {
+        type: 'value',
+        axisLabel: { fontSize: 10 },
+      },
+      zAxis3D: {
+        type: 'category',
+        name: '',
+        data: model.columns,
+        axisLabel: { fontSize: 10, hideOverlap: true },
+      },
+      grid3D: {
+        boxWidth: 90,
+        boxDepth: 70,
+        boxHeight: 60,
+        viewControl: {
+          // 默认视角略俯视，可鼠标拖拽旋转 / 滚轮缩放
+          alpha: 26,
+          beta: 40,
+          distance: 220,
+          minDistance: 80,
+          maxDistance: 500,
+        },
+        light: {
+          main: { intensity: 1.2, shadow: true },
+          ambient: { intensity: 0.4 },
+        },
+      },
+      series: [{
+        type: 'bar3D',
+        data: model.data,
+        shading: 'lambert',
+        barSize: 'auto',
+        label: { show: false },
+        emphasis: { label: { show: true, fontSize: 10, formatter: '{c}' } },
+      }],
+    }
+  }
+
   // Bar, Line, Area charts
   const isArea = props.type === 'area'
   const seriesType = props.type === 'bar' ? 'bar' : 'line'
@@ -303,6 +367,9 @@ function hasRenderableData() {
   if (props.type === 'gauge') return gaugeValue.value !== 0 || props.result?.type === 'single'
   if (props.type === 'radar') return radarData.value.dimensions.length > 0
   if (props.type === 'funnel') return funnelData.value.length > 0
+  if (props.type === 'bar3D') {
+    return bar3DModel.value.rows.length > 0 && bar3DModel.value.columns.length > 0
+  }
   return cartesianModel.value.categories.length > 0 && cartesianModel.value.series.length > 0
 }
 

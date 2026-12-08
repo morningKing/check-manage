@@ -34,8 +34,10 @@ function isArtifact(lang: string, code: string): boolean {
 
 /** Diagram/chart langs rendered inline; never lift these into artifacts.
  *  mermaid/echarts 由 md-editor 渲染；plantuml/puml 由 MarkdownView 预处理成
- *  指向 PlantUML 服务器的 <img>（见 components/ai-chat/plantuml.ts）。 */
-const INLINE_RENDER_LANGS = new Set(['mermaid', 'echarts', 'plantuml', 'puml'])
+ *  指向 PlantUML 服务器的 <img>（见 components/ai-chat/plantuml.ts）。
+ *  html（2026-11-29）：由 MarkdownView 预处理成沙箱 iframe 内联预览——
+ *  小游戏/交互 demo 不再因「不足 8 行门槛」退化成静态代码块；统一内联运行。 */
+const INLINE_RENDER_LANGS = new Set(['mermaid', 'echarts', 'plantuml', 'puml', 'html'])
 
 export function isInlineRenderLang(lang: string): boolean {
   return INLINE_RENDER_LANGS.has((lang || '').trim().toLowerCase())

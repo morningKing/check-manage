@@ -13,6 +13,7 @@ BASE = '/ai/logs/tail'
 def test_blueprint_exposes_expected_route(app):
     paths = {str(r) for r in app.url_map.iter_rules()}
     assert BASE in paths
+    assert '/ai/logs/files' in paths
 
 
 def test_anonymous_rejected(client):
@@ -88,3 +89,38 @@ def test_missing_file_state(client, admin_headers, tmp_path, monkeypatch):
     resp = client.get(BASE + '?file=serve', headers=admin_headers)
     assert resp.status_code == 200
     assert resp.get_json()['missing'] is True
+
+
+def test_files_lists_existing_and_missing(client, admin_headers, tmp_path, monkeypatch):
+    """可用日志清单：存在/缺失与大小如实返回（前端据此隐藏空页签）。"""
+    import routes.ai_logs as ai_logs_mod
+    existing = tmp_path / 'a.log'
+    existing.write_bytes(b'hello\n')
+    missing = tmp_path / 'b.log'
+    monkeypatch.setattr(ai_logs_mod, 'LOG_FILES',
+                        {'chat': str(existing), 'serve': str(missing)})
+    monkeypatch.setattr(ai_logs_mod, 'LOG_LABELS',
+                        {'chat': 'ai-chat.log', 'serve': 'oc-serve.log'})
+    resp = client.get('/ai/logs/files', headers=admin_headers)
+    assert resp.status_code == 200
+    files = {f['name']: f for f in resp.get_json()['files']}
+    assert files['chat'] == {'name': 'chat', 'label': 'ai-chat.log',
+                             'exists': True, 'size': 6}
+    assert files['serve'] == {'name': 'serve', 'label': 'oc-serve.log',
+                              'exists': False, 'size': 0}
+
+
+def test_files_requires_permission(client, dev_headers):
+    assert client.get('/ai/logs/files', headers=dev_headers).status_code == 403
+    assert client.get('/ai/logs/files').status_code in (401, 403)
+
+
+def test_whitelist_only_has_files_with_real_writers():
+    """2026-12-05 排障锁定：白名单只保留有真实写侧的日志。
+
+    此前的 flask_stdout/flask_stderr/server.log/proxy-run.log 全仓无写入方，
+    proxy-opencode.log 已停用——它们在查看器里永远显示"暂无日志文件"。"""
+    from routes.ai_logs import LOG_FILES, LOG_LABELS
+    assert set(LOG_FILES) == {'chat', 'serve', 'proxy-backend',
+                              'proxy-mcp', 'proxy-se'}
+    assert set(LOG_LABELS) == set(LOG_FILES)

@@ -14,10 +14,13 @@ vi.mock('@/api/aiChat', () => ({
   clearSession: vi.fn(),
   getMessages: vi.fn(),
   getTurns: vi.fn(async () => ({ turns: [] })),
+  getRuntimeState: vi.fn(),
+  getPendingQuestion: vi.fn(async () => ({ data: null })),
   sendMessage: vi.fn(),
   setMessageFeedback: vi.fn(),
   uploadFile: vi.fn(),
   listFiles: vi.fn(() => Promise.resolve({ files: [] })),
+  searchFiles: vi.fn(() => Promise.resolve({ files: [], truncated: false })),
   getChanges: vi.fn(),
   setPermissionMode: vi.fn(),
   getPendingPermission: vi.fn(),
@@ -122,8 +125,8 @@ describe('useAiChatStore', () => {
     await store.sendUserMessage('how are you')
 
     expect(store.messages['sess_1'][0].role).toBe('user')
-    // args: sessionId, content, attachments, model, agent, agentMentions
-    expect(api.sendMessage).toHaveBeenCalledWith('sess_1', 'how are you', [], '', '', [])
+    // args: sessionId, content, attachments, model, agent, agentMentions, variant
+    expect(api.sendMessage).toHaveBeenCalledWith('sess_1', 'how are you', [], '', '', [], '')
     expect(store.streaming['sess_1']).toBe(true)
   })
 
@@ -144,7 +147,7 @@ describe('useAiChatStore', () => {
     release({ id: 'sess_new', title: '新会话', workspacePath: '/ws' })
     await creating
     await sending
-    expect(api.sendMessage).toHaveBeenCalledWith('sess_new', 'hi', [], '', '', [])
+    expect(api.sendMessage).toHaveBeenCalledWith('sess_new', 'hi', [], '', '', [], '')
     expect(store.messages['sess_new'][0].role).toBe('user')
     expect(store.messages['old_session']).toEqual([])
   })
@@ -310,6 +313,84 @@ describe('useAiChatStore', () => {
     expect(store.uploads['sess_1'].map(f => f.name)).toEqual(['data.csv'])
   })
 
+  // ---- @ 联想服务端搜索（含克隆仓库文件）：mentionSearch 状态与动作 ----
+
+  it('searchMentionFiles stores server results keyed by query', async () => {
+    vi.mocked(api.searchFiles).mockResolvedValue({ files: [
+      { name: 'alpha.py', path: 'repo/src/alpha.py', dir: 'workspace', size: 3 },
+    ], truncated: false })
+
+    const store = useAiChatStore()
+    await store.searchMentionFiles('sess_1', 'alpha')
+
+    expect(api.searchFiles).toHaveBeenCalledWith('sess_1', 'alpha')
+    expect(store.mentionSearch['sess_1']).toEqual({
+      query: 'alpha',
+      files: [{ name: 'alpha.py', path: 'repo/src/alpha.py', dir: 'workspace', size: 3 }],
+    })
+  })
+
+  it('searchMentionFiles drops a stale response whose query is no longer the latest', async () => {
+    let resolveFirst!: (v: Awaited<ReturnType<typeof api.searchFiles>>) => void
+    vi.mocked(api.searchFiles)
+      .mockImplementationOnce(() => new Promise(r => { resolveFirst = r }))
+      .mockResolvedValueOnce({ files: [
+        { name: 'alpha.py', path: 'repo/src/alpha.py', dir: 'workspace', size: 3 },
+      ], truncated: false })
+
+    const store = useAiChatStore()
+    const stale = store.searchMentionFiles('sess_1', 'alp')
+    await store.searchMentionFiles('sess_1', 'alpha')   // 新查询后发先至
+    resolveFirst({ files: [{ name: 'x', path: 'x.py', dir: 'workspace', size: 1 }], truncated: false })
+    await stale; await Promise.resolve()
+
+    // 过期响应不落地——palette 只吃最新 query 的结果
+    expect(store.mentionSearch['sess_1']?.query).toBe('alpha')
+  })
+
+  it('searchMentionFiles failures are non-fatal (local filter fallback stays)', async () => {
+    vi.mocked(api.searchFiles).mockRejectedValue(new Error('boom'))
+    const store = useAiChatStore()
+    await expect(store.searchMentionFiles('sess_1', 'alpha')).resolves.toBeUndefined()
+    expect(store.mentionSearch['sess_1']).toBeUndefined()
+  })
+
+  it('ensureMentionFile records searched files into mentionChips only (drawer\'s outputs untouched)', () => {
+    const store = useAiChatStore()
+    const f = { name: 'alpha.py', path: 'repo/src/alpha.py', dir: 'workspace' as const, size: 3 }
+    store.ensureMentionFile('sess_1', f)
+    store.ensureMentionFile('sess_1', { ...f })   // 按路径去重
+    expect(store.mentionChips['sess_1']).toEqual([f])
+    // 关键契约：outputs 是文件抽屉产出分组的数据源，绝不能被 @ 采纳混入
+    expect(store.outputs['sess_1']).toBeUndefined()
+  })
+
+  it('ensureMentionFile skips files already present in uploads/outputs lists', () => {
+    const store = useAiChatStore()
+    store.uploads['sess_1'] = [{ name: 'in.txt', path: 'uploads/in.txt', dir: 'uploads', size: 1 }]
+    store.outputs['sess_1'] = [{ name: 'out.md', path: 'outputs/out.md', dir: 'outputs', size: 2 }]
+    store.ensureMentionFile('sess_1', { name: 'in.txt', path: 'uploads/in.txt', dir: 'uploads', size: 1 })
+    store.ensureMentionFile('sess_1', { name: 'out.md', path: 'outputs/out.md', dir: 'outputs', size: 2 })
+    expect(store.mentionChips['sess_1']).toEqual([])
+  })
+
+  it('clearSession wipes mentionChips and mentionSearch with the rest of per-session state', async () => {
+    vi.mocked(api.createSession).mockResolvedValue({ id: 'sess_1', title: '新会话', workspacePath: '/ws' })
+    vi.mocked(api.getMessages).mockResolvedValue({ messages: [] })
+    vi.mocked(api.createEventStream).mockImplementation((_id, h) => { void h; return { close: vi.fn() } })
+    ;(api.clearSession as any).mockResolvedValue({ ok: true, status: 'active' })
+    vi.mocked(api.listFiles).mockResolvedValue({ files: [] })
+
+    const store = useAiChatStore()
+    await store.startNewSession()
+    store.ensureMentionFile('sess_1', { name: 'a.py', path: 'repo/a.py', dir: 'workspace', size: 1 })
+    store.mentionSearch['sess_1'] = { query: 'a', files: [] }
+
+    await store.clearSession('sess_1')
+    expect(store.mentionChips['sess_1']).toEqual([])
+    expect(store.mentionSearch['sess_1']).toBeNull()
+  })
+
   it('clearSession wipes local history/files, keeps the session active, and reopens the stream', async () => {
     vi.mocked(api.createSession).mockResolvedValue({ id: 'sess_1', title: '新会话', workspacePath: '/ws' })
     vi.mocked(api.getMessages).mockResolvedValue({ messages: [] })
@@ -444,5 +525,65 @@ describe('permissionMode（bypass）', () => {
     } as never)
     expect(store.pendingPermissions['sess_1']).toHaveLength(1)
     expect(store.autoApproved['sess_1']).toBeUndefined()
+  })
+
+  describe('_syncAfterReconnect 指纹判据（打开会话去重复拉取）', () => {
+    const threeMessages = [
+      { id: 'm1', role: 'user', content: [{ type: 'text', text: 'a' }], createdAt: '', seq: 1 },
+      { id: 'm2', role: 'assistant', content: [{ type: 'text', text: 'b' }], createdAt: '', seq: 2 },
+      { id: 'm3', role: 'assistant', content: [{ type: 'text', text: 'c' }], createdAt: '', seq: 3 },
+    ] as never[]
+
+    function seedAdopted(store: ReturnType<typeof useAiChatStore>, messages: never[]) {
+      store.activeSessionId = 'sess_1'
+      store._adoptHistory('sess_1', { messages, hasMore: false, revert: null } as never)
+    }
+
+    it('内存窗口已覆盖服务端最新消息 → 不再整替（打开 idle 会话只拉一次）', async () => {
+      vi.mocked(api.getMessages).mockResolvedValue({
+        messages: threeMessages, hasMore: false, revert: null,
+      } as never)
+      vi.mocked(api.getRuntimeState).mockResolvedValue({
+        sessionId: 'sess_1', sessionStatus: 'active', turnStatus: 'idle',
+        opencodeSessionId: null, lastMessageId: 'm3', error: null,
+      } as never)
+      const store = useAiChatStore()
+      seedAdopted(store, threeMessages)
+      // openSession 后 _syncAfterReconnect 对 idle 会话还会调 _reloadPersisted——
+      // 窗口指纹（最新消息 id）一致就必须让位，否则打开即两次 200 条整替
+      // （两次全量重渲染，重度会话卡顿大头之一）。
+      await store._syncAfterReconnect('sess_1')
+      expect(api.getMessages).not.toHaveBeenCalled()
+      expect(store.messages['sess_1']).toHaveLength(3)
+    })
+
+    it('服务端有更新（拉取后、订阅前恰好落库）→ 指纹不一致，照旧收敛整替', async () => {
+      vi.mocked(api.getMessages).mockResolvedValue({
+        messages: threeMessages, hasMore: false, revert: null,
+      } as never)
+      vi.mocked(api.getRuntimeState).mockResolvedValue({
+        sessionId: 'sess_1', sessionStatus: 'active', turnStatus: 'idle',
+        opencodeSessionId: null, lastMessageId: 'm_new', error: null,
+      } as never)
+      const store = useAiChatStore()
+      seedAdopted(store, threeMessages)
+      await store._syncAfterReconnect('sess_1')
+      expect(api.getMessages).toHaveBeenCalledTimes(1)
+      expect(store.messages['sess_1']).toHaveLength(3)
+    })
+
+    it('两侧皆空（空会话）→ 跳过整替', async () => {
+      vi.mocked(api.getMessages).mockResolvedValue({
+        messages: [], hasMore: false, revert: null,
+      } as never)
+      vi.mocked(api.getRuntimeState).mockResolvedValue({
+        sessionId: 'sess_1', sessionStatus: 'active', turnStatus: 'idle',
+        opencodeSessionId: null, lastMessageId: null, error: null,
+      } as never)
+      const store = useAiChatStore()
+      seedAdopted(store, [])
+      await store._syncAfterReconnect('sess_1')
+      expect(api.getMessages).not.toHaveBeenCalled()
+    })
   })
 })

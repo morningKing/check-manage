@@ -145,7 +145,7 @@
           placeholder="可选，JSON 格式过滤条件，如：status:active"
         />
       </el-form-item>
-      <el-form-item label="显示数量">
+      <el-form-item v-if="form.content.displayType !== 'calendar'" label="显示数量">
         <el-input-number
           v-model="form.content.dataSource.limit"
           :min="1"
@@ -158,7 +158,28 @@
           <el-radio value="count">统计数</el-radio>
           <el-radio value="list">列表</el-radio>
           <el-radio value="table">表格</el-radio>
+          <el-radio value="calendar">日历视图</el-radio>
         </el-radio-group>
+      </el-form-item>
+      <el-form-item v-if="form.content.displayType === 'calendar'" label="日期字段" required>
+        <el-select
+          v-model="form.content.calendarDateField"
+          filterable
+          clearable
+          placeholder="选择日期字段"
+          style="width: 100%"
+        >
+          <el-option
+            v-for="opt in dateFieldOptions"
+            :key="opt.value"
+            :label="opt.label"
+            :value="opt.value"
+          />
+        </el-select>
+        <div class="form-hint">
+          日历按该字段把记录铺到月份格（仅日期 / 日期时间字段）；日历模式忽略「显示数量」，
+          建议在布局中设为整行（宽 12）、高度 ≥ 10
+        </div>
       </el-form-item>
       <el-form-item label="显示字段">
         <el-select
@@ -491,6 +512,16 @@ const fieldOptions = computed(() => {
   }))
 })
 
+// 日历视图可选的日期字段（仅 date/datetime）
+const dateFieldOptions = computed(() => {
+  const collection = form.value.content?.dataSource?.collection
+  if (!collection) return []
+  const pageConfig = pageConfigStore.pageConfigs.find(p => p.id === `page-${collection}`)
+  return (pageConfig?.fields || [])
+    .filter(f => ['date', 'datetime'].includes(f.controlType))
+    .map(f => ({ value: f.fieldName, label: f.label || f.fieldName }))
+})
+
 // chart 区块所选数据页的字段（用于选择分组字段）
 const chartFieldOptions = computed(() => {
   const collection = form.value.content?.collection
@@ -587,6 +618,9 @@ watch(
       // 确保 data-card 有 dataSource 对象
       if (w.widgetType === 'data-card' && !content.dataSource) {
         content.dataSource = { collection: '', branchId: 'main' }
+      }
+      if (w.widgetType === 'data-card') {
+        content.calendarDateField = content.calendarDateField || ''
       }
       // 确保 image 有基础结构
       if (w.widgetType === 'image') {

@@ -87,6 +87,18 @@ AI_WORKSPACE_ROOT     = os.getenv(
 OPENCODE_BASE_URL     = os.getenv('OPENCODE_BASE_URL', 'http://127.0.0.1:4096')
 MCP_SERVER_URL        = os.getenv('MCP_SERVER_URL',    'http://127.0.0.1:3003')
 AI_SESSION_TTL_HOURS  = _to_int(os.getenv('AI_SESSION_TTL_HOURS'), 24)
+# 历史会话自动归档：非置顶会话超过该天数未使用，即归入侧栏「历史会话」系统
+# 折叠区（按 last_active_at 动态判定，不写库；重新打开会刷新活跃时间自动回到
+# 常用列表）。0/负值视为关闭（换算成约 100 年的超长阈值）。
+AI_SESSION_HISTORY_IDLE_DAYS = _to_int(
+    os.getenv('AI_SESSION_HISTORY_IDLE_DAYS'), 7)
+# MCP token 有效期（小时）——独立于 AI_SESSION_TTL_HOURS：后者 0 的语义是
+# 「会话/工作区永不回收」（编排回收器按 <=0 跳过），但对 token 却是
+# 「签发即过期」——2026-10-27 生产实锤：TTL=0 时批子会话的平台 MCP 工具
+# 整体 401（token 签出即失效，无人值守无续租可救）。0/负值钳制回默认，
+# 两条语义从此解耦。
+_MCP_TOKEN_TTL_RAW = _to_int(os.getenv('AI_MCP_TOKEN_TTL_HOURS'), 24)
+AI_MCP_TOKEN_TTL_HOURS = _MCP_TOKEN_TTL_RAW if _MCP_TOKEN_TTL_RAW > 0 else 24
 # P0 §10.3 执行所有权严格模式的降级开关（默认开启严格模式）：
 # 设为 0/False 时，非终态批子会话的普通发送不再被 409 拒绝（渐进迁移用）。
 AI_BATCH_STRICT_OWNERSHIP = (os.getenv('AI_BATCH_STRICT_OWNERSHIP', '1')
@@ -99,6 +111,17 @@ AI_WORKSPACE_QUOTA_MB = _to_int(os.getenv('AI_WORKSPACE_QUOTA_MB'), 0)
 # P1 §9.3：终态批次工作区保留天数（scheduler 每日回收）；ai_batch_events 保留天数
 AI_WORKSPACE_RETENTION_DAYS = _to_int(os.getenv('AI_WORKSPACE_RETENTION_DAYS'), 30)
 AI_BATCH_EVENT_RETENTION_DAYS = _to_int(os.getenv('AI_BATCH_EVENT_RETENTION_DAYS'), 180)
+# 后台子代理（OpenCode 1.19.3 实验能力）：task(background=true) + task_id 追加。
+# 全局部署级开关，默认关闭。关闭时批任务完成判定/abort/对账走原路径，行为与
+# 历史版本一致；开启后仅对真的出现 background task part 的批 child 启用完成门
+# （未使用 background 的 child 只多一次内存标记扫描，不新增 REST 调用）。
+AI_BACKGROUND_SUBAGENTS = _to_bool(os.getenv('AI_BACKGROUND_SUBAGENTS'), False)
+# 后台 job 总等待上限（秒）：超时 abort 父会话 + pending 子会话，走可重试失败。
+AI_BATCH_BACKGROUND_WAIT_SEC = max(
+    1, _to_int(os.getenv('AI_BATCH_BACKGROUND_WAIT_SEC'), 900))
+# 对账器判定「后台 job 已丢失」的无进展窗口（秒）。
+AI_BATCH_BACKGROUND_LOST_SEC = max(
+    1, _to_int(os.getenv('AI_BATCH_BACKGROUND_LOST_SEC'), 300))
 # Long-turn in-app notification (F9): when an interactive agent turn runs at
 # least this many seconds, the session owner gets a notification-center entry
 # on completion (even if the tab was closed). 0 disables.
@@ -147,6 +170,26 @@ AI_OC_RUNTIME_DEFAULT = (os.getenv('AI_OC_RUNTIME_DEFAULT', 'v1').strip().lower(
                          or 'v1')
 if AI_OC_RUNTIME_DEFAULT not in ('v1', 'v2'):
     AI_OC_RUNTIME_DEFAULT = 'v1'
+
+# 记忆后端双轨并行（2026-11-29）：'mem0'=mem0 语义记忆（依赖 AI 端点的
+# chat/completions + embeddings），'local'=轻量本地关键词记忆（零外部依赖）。
+# 仅作 DB（ai_settings.memory_backend）读取失败时的兜底默认——实际生效值以
+# 管理页「记忆管理」的 DB 设置为准；非法值由 utils/memory_registry 钳回 mem0。
+MEMORY_BACKEND = os.getenv('MEMORY_BACKEND', 'mem0').strip().lower()
+if MEMORY_BACKEND not in ('mem0', 'local'):
+    MEMORY_BACKEND = 'mem0'
+
+
+def background_subagents_active() -> bool:
+    """平台是否启用后台子代理能力（单一判据）。
+
+    两个入口都认：平台的 ``AI_BACKGROUND_SUBAGENTS``，以及 OpenCode 自身的
+    ``OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS``（压测/排障时可能只设了
+    后者）。如果只开 OC 门、平台门没开，就会出现「OC 允许 background，但批
+    完成判定不认识后台 job」的错位；合并判据避免这种半开状态。
+    """
+    return bool(AI_BACKGROUND_SUBAGENTS) or _to_bool(
+        os.getenv('OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS'), False)
 
 
 def get_default_chat_model() -> str:

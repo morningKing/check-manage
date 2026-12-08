@@ -2,8 +2,12 @@
   <div class="log-viewer" data-test="log-viewer">
     <div class="log-viewer__bar">
       <el-radio-group v-model="activeFile" size="small" @change="switchFile">
-        <el-radio-button data-test="file-chat" value="chat">ai-chat.log</el-radio-button>
-        <el-radio-button data-test="file-serve" value="serve">oc-serve.log</el-radio-button>
+        <el-radio-button
+          v-for="opt in availableOptions"
+          :key="opt.value"
+          :data-test="`file-${opt.value}`"
+          :value="opt.value"
+        >{{ opt.label }}</el-radio-button>
       </el-radio-group>
       <!-- data-test 必须挂在包裹层：ElInput 的 $attrs 会落到内部 <input>，
            [data-test="filter-input"] input 这类后代选择器需要外层宿主。 -->
@@ -36,10 +40,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue'
 import { ElButton, ElInput, ElRadioButton, ElRadioGroup, ElSwitch } from 'element-plus'
-import { fetchLogTail } from '@/api/adminLogs'
+import { ADMIN_LOG_OPTIONS, fetchLogFiles, fetchLogTail, type AdminLogFile } from '@/api/adminLogs'
 
 /**
  * 运行日志跟尾页（2026-10-14 spec §5）：1.5s 增量轮询 + 暂停/自动滚动/筛选。
+ * 文件清单来自 ADMIN_LOG_OPTIONS（与后端 LOG_FILES 白名单两侧同步）。
  * 两个常量与轮询契约对齐 spec §4/§5，改动需两侧同步。
  */
 const POLL_MS = 1500
@@ -49,7 +54,14 @@ const DEFAULT_LIMIT = 300
 
 interface LogEntry { kind: 'line' | 'marker'; text: string }
 
-const activeFile = ref<'chat' | 'serve'>('chat')
+const activeFile = ref<AdminLogFile>('chat')
+/** 实际可切换的日志（拉取 /ai/logs/files 后只保留 exists && size>0）。
+ *  后端白名单已移除无写侧的条目；这里再按实际文件过滤，开发直跑（不经 proxy）
+ *  时也不会出现永远"等待产生"的 proxy-* 页签。初始只渲染 chat（必然有写侧），
+ *  避免首次刷新前闪现不存在的页签。 */
+const availableOptions = ref<{ value: AdminLogFile; label: string }[]>([
+  { value: 'chat', label: 'ai-chat.log' },
+])
 const entries = ref<LogEntry[]>([])
 const offsetRef = ref(-1)
 const paused = ref(false)
@@ -130,6 +142,35 @@ function startTimer() {
   if (!timer) timer = setInterval(() => { void poll() }, POLL_MS)
 }
 
+// ---- 可用日志清单（10s 刷新一次；只渲染有内容的文件，消灭空页签） ----
+const FILES_REFRESH_MS = 10_000
+let filesTimer: ReturnType<typeof setInterval> | null = null
+
+async function refreshFiles() {
+  if (document.hidden) return
+  try {
+    const r = await fetchLogFiles()
+    const usable = (r.files || [])
+      .filter(f => f.exists && f.size > 0)
+      .map(f => ({ value: f.name, label: f.label }))
+    // 一个可用文件都没有（日志路径被 AI_CHAT_LOG_FILE 覆写/首次部署）：
+    // 保留 chat 页显示"等待产生"，而不是给一排空页签
+    availableOptions.value = usable.length
+      ? usable
+      : ADMIN_LOG_OPTIONS.filter(o => o.value === 'chat')
+    if (!availableOptions.value.some(o => o.value === activeFile.value)) {
+      activeFile.value = availableOptions.value[0].value
+      switchFile()
+    }
+  } catch { /* 静默：保持上次清单，轮询继续重试 */ }
+}
+function startFilesTimer() {
+  if (!filesTimer) filesTimer = setInterval(() => { void refreshFiles() }, FILES_REFRESH_MS)
+}
+function stopFilesTimer() {
+  if (filesTimer) { clearInterval(filesTimer); filesTimer = null }
+}
+
 function togglePause() {
   paused.value = !paused.value
   if (paused.value) stopTimer()
@@ -164,10 +205,12 @@ function onScroll() {
 }
 
 function onVisibility() {
-  if (document.hidden) stopTimer()
+  if (document.hidden) { stopTimer(); stopFilesTimer() }
   // keep-alive 下导航离开后，切走/切回浏览器 tab 也会触发 visibilitychange；
   // 不校验 active 会在无人查看的缓存页面上复活 1.5s 轮询。
-  else if (active && !paused.value) { startTimer(); void poll() }
+  else if (active && !paused.value) {
+    startTimer(); void poll(); startFilesTimer(); void refreshFiles()
+  }
 }
 
 onMounted(() => {
@@ -175,10 +218,13 @@ onMounted(() => {
   document.addEventListener('visibilitychange', onVisibility)
   startTimer()
   void poll()
+  startFilesTimer()
+  void refreshFiles()
 })
 onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibility)
   stopTimer()
+  stopFilesTimer()
 })
 // ContentArea 用 <keep-alive> 缓存路由组件，导航离开走 deactivated 而非 unmounted，
 // 轮询必须在这条路径上停/续，否则后台会持续每 1.5s 打一次 /ai/logs/tail。
@@ -187,10 +233,13 @@ onUnmounted(() => {
 onDeactivated(() => {
   active = false
   stopTimer()
+  stopFilesTimer()
 })
 onActivated(() => {
   active = true
   if (!paused.value && !timer) { startTimer(); void poll() }
+  startFilesTimer()
+  void refreshFiles()
 })
 </script>
 

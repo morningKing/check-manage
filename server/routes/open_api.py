@@ -371,6 +371,11 @@ def create_collection_item(collection):
         if branch_error:
             return branch_error
 
+        from routes.dynamic import _import_write_guard
+        guard = _import_write_guard(collection, branch_id)
+        if guard:
+            return guard
+
         body = request.get_json(silent=True)
         if not body:
             return jsonify({'error': 'Request body is required'}), 400
@@ -451,6 +456,11 @@ def create_batch_items(collection):
         branch_id, branch_error = get_request_branch_id(cur)
         if branch_error:
             return branch_error
+
+        from routes.dynamic import _import_write_guard
+        guard = _import_write_guard(collection, branch_id)
+        if guard:
+            return guard
 
         body = request.get_json(silent=True)
         if body is None:
@@ -594,6 +604,11 @@ def update_collection_item(collection, item_id):
         branch_id, branch_error = get_request_branch_id(cur)
         if branch_error:
             return branch_error
+
+        from routes.dynamic import _import_write_guard
+        guard = _import_write_guard(collection, branch_id)
+        if guard:
+            return guard
 
         body = request.get_json(silent=True)
         if not body:

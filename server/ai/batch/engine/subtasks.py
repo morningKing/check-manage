@@ -174,7 +174,8 @@ class WorkerSubtasksMixin:
                 # meta，推理段永远只能靠工具间隙推导。with_anchor：批路径的
                 # 行是回合结束后才写的，startedAt（消息自身起始）才是嵌套
                 # 窗口的合法起点。
-                meta = public_meta(meta_from_info(minfo), with_anchor=True)
+                meta = public_meta(meta_from_info(minfo, m.get('parts')),
+                                   with_anchor=True)
                 cur.execute(
                     "INSERT INTO ai_chat_subtask_messages (id, subtask_id, role, content, meta) "
                     "VALUES (%s, %s, 'assistant', %s, %s) "
@@ -272,7 +273,8 @@ class WorkerSubtasksMixin:
                     and not self._persist_open_delegation.get(session_id):
                 return
             self._persist_sig[session_id] = sig
-            self._persist_open_delegation[session_id] = _raw_has_open_delegation(raw)
+            self._persist_open_delegation[session_id] = _raw_has_open_delegation(
+                raw, include_background=self._background_enabled)
 
             # 阶段一：递归发现整棵子代理树 + 各自的当前状态。
             known: dict = {}
@@ -343,7 +345,8 @@ class WorkerSubtasksMixin:
                 if content:
                     # with_anchor：批路径的行是回合结束后才写的——轮次窗口
                     # 的起点必须是消息自身起始（perf 优先读 startedAt）。
-                    meta = public_meta(meta_from_info(info), with_anchor=True)
+                    meta = public_meta(meta_from_info(info, m.get('parts')),
+                                       with_anchor=True)
                     assistant_rows.append((info.get('id') or f'{session_id}:a:{len(assistant_rows)}',
                                            content, meta))
             if not assistant_rows:   # REST gave nothing usable — fall back to final msg

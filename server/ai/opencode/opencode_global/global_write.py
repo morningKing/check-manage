@@ -968,6 +968,11 @@ def _restart_serve_locked() -> dict:
     # serve 必须读取的目录，两侧永不漂移。
     env = opencode_launch.child_env()
     env['OPENCODE_GLOBAL_DIR'] = global_dir()
+    # 后台子代理（OC 1.19.3 实验能力）：管理页重启/看门狗与 proxy 启动必须传
+    # 同一组变量。这里只补新键，不整体切 serve_env()——现有 tool-timeout env
+    # 的管理页重启漂移是独立问题，单独修，避免这次改动扩大影响面。
+    if opencode_launch.background_subagents_enabled():
+        env['OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS'] = 'true'
     # 插件（baize-trace 等）的 console.error 只走 serve 进程 stdio——OC 自带
     # 日志文件不收插件输出，此前 DEVNULL 等于插件侧零日志，无法区分"插件没发
     # 请求"和"服务端没回对"（2026-10-14 门禁生产排查教训）。落盘 oc-serve.log。

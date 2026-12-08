@@ -10,9 +10,9 @@ import {
 } from '../settingsCatalog'
 
 describe('SETTINGS_GROUPS', () => {
-  it('共 7 组 24 条', () => {
+  it('共 7 组 26 条', () => {
     expect(SETTINGS_GROUPS).toHaveLength(7)
-    expect(ALL_SETTINGS_ITEMS).toHaveLength(24)
+    expect(ALL_SETTINGS_ITEMS).toHaveLength(26)
   })
 
   it('条目 id 全局唯一', () => {
@@ -130,9 +130,9 @@ describe('schema：any-of 权限', () => {
 })
 
 describe('AI 组合并', () => {
-  it('共 7 组 24 条', () => {
+  it('共 7 组 26 条', () => {
     expect(SETTINGS_GROUPS).toHaveLength(7)
-    expect(ALL_SETTINGS_ITEMS).toHaveLength(24)
+    expect(ALL_SETTINGS_ITEMS).toHaveLength(26)
   })
   it('被并掉的 5 个旧 id 不再是条目', () => {
     for (const id of ['ai-opencode', 'ai-skillopt', 'ai-batches', 'ai-sessions', 'ai-orchestrations']) {
@@ -144,10 +144,10 @@ describe('AI 组合并', () => {
     expect(tabIds('ai-settings')).toEqual(['model', 'runtime'])
     expect(tabIds('ai-execution')).toEqual(['batches', 'sessions', 'orchestrations'])
   })
-  it('技能广场并入运行时后，ai-skills 单页化为拟合优化', () => {
+  it('技能广场并入运行时后，ai-skills 单页化为性能优化', () => {
     const item = findSettingsItem('ai-skills')!
     expect(item.tabs).toBeUndefined()
-    expect(item.label).toBe('技能拟合优化')
+    expect(item.label).toBe('性能优化')
     expect(item.perm).toBe('admin.ai_chat_admin')
   })
   it('runtime hub tab perm 为 any-of（只有 ai_settings 的用户仍可达平台技能所在页）', () => {

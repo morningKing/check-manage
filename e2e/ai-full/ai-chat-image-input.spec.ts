@@ -51,7 +51,7 @@ test('图片输入：粘贴入口 → 芯片 → 发送 → 气泡图片', async
   }, { timeoutMs: 15_000, intervalMs: 1000 })
 })
 
-test('非契约图片类型：粘贴提示不支持且不产生芯片', async ({ page, request }) => {
+test('非内联图片类型：提示不支持内联，但作为普通文件上传', async ({ page, request }) => {
   // 前置段照抄主用例：建会话 → 定点清理标记 → 打开 → 等 activeId 就绪
   const created = await api(request, 'POST', '/ai/chat/sessions', {})
   const sid = created.json.id
@@ -60,13 +60,19 @@ test('非契约图片类型：粘贴提示不支持且不产生芯片', async ({
   await page.waitForSelector('.composer-input textarea', { timeout: 30_000 })
   await page.waitForSelector('.ai-chat__welcome', { state: 'detached', timeout: 30_000 })
 
-  // bmp 不在 png/jpg/jpeg/webp/gif 契约内：粘贴 → 显式 warning，不静默丢弃
+  // bmp 不在 png/jpg/jpeg/webp/gif 的内联契约内：作为普通文件上传，
+  // 同时明确提示模型看不到图（不再静默丢弃）。
   await page.locator('.composer-input textarea').evaluate((el) => {
     const dt = new DataTransfer()
     dt.items.add(new File([new Uint8Array([1, 2, 3])], 'note.bmp', { type: 'image/bmp' }))
     el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true }))
   })
-  await expect(page.locator('.el-message').filter({ hasText: '不支持的图片格式' }))
+  await expect(page.locator('.el-message').filter({ hasText: '不支持内联识别' }))
     .toBeVisible({ timeout: 10_000 })
-  await expect(page.locator('.attach-chip')).toHaveCount(0)
+  await expect(page.locator('.attach-chip', { hasText: 'note.bmp' }))
+    .toBeVisible({ timeout: 15_000 })
+  // 服务端 uploads/ 已落盘
+  const files = await api(request, 'GET', `/ai/chat/sessions/${sid}/files`)
+  expect((files.json?.files || [])
+    .some((f: any) => f.name === 'note.bmp' || f.path === 'uploads/note.bmp')).toBe(true)
 })

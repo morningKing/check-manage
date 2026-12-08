@@ -19,9 +19,11 @@ import {
   type AiSessionGroup,
   closeSession as apiCloseSession, reopenSession as apiReopenSession,
   deleteSession as apiDeleteSession, clearSession as apiClearSession,
-  getMessages, sendMessage, setMessageFeedback, uploadFile, uploadSkill, listFiles, getChanges,
+  getMessages, sendMessage, setMessageFeedback, uploadFile, uploadSkill, listFiles, searchFiles,
+  getChanges,
   getMcpServices,
   getCommands, postCommand, abortSession, undoToMessage, redoSession as apiRedoSession,
+  forkSession as apiForkSession, getForkJob,
   compactSession as apiCompactSession,
   getSubtaskMessages,
   getLspFormatter,
@@ -35,6 +37,7 @@ import {
   type LspServerStatus, type FormatterStatus,
   type PaletteCommand, type StreamStatus, type AgentInfo, type QuestionRequest,
   type PermissionRequest, type SessionToolCall, type SessionTurn, type RevertState,
+  type ForkJobStatus,
 } from '@/api/aiChat'
 import { parseAgentMentions } from '@/utils/agentMentions'
 import { latestTodosFromMessages, type TodoItem } from '@/utils/todos'
@@ -46,6 +49,17 @@ interface SessionMeta {
   status?: string
   /** 会话级权限模式：ask=弹卡（默认）/ bypass=监听器自动放行（Task 2 端点） */
   permissionMode?: 'ask' | 'bypass'
+  /** 分叉血缘（fork design §2.1）：分叉会话才有；源会话删除后为空 */
+  parentSessionId?: string | null
+  parentTitle?: string | null
+  forkedFromMessageId?: string | null
+}
+
+/** 分叉作业进度（store 轮询态；完成后清空）。 */
+export interface ForkJobState {
+  jobId: string
+  status: 'running' | 'done' | 'failed'
+  phase: string | null
 }
 
 interface PendingAttachment {
@@ -82,6 +96,8 @@ interface State {
   sessionGroupId: Record<string, string | null>
   /** 会话置顶时间（ISO）；null/缺省=未置顶 */
   sessionPinnedAt: Record<string, string | null>
+  /** sessionId → 是否历史归档（非置顶且超过闲置阈值；服务端判定） */
+  sessionHistorical: Record<string, boolean>
   activeSessionId: string | null
   messages: Record<string, AiMessage[]>
   /** 会话历史是否还有更早消息未加载（服务端分页窗口之外，大数据量优化 §1.1） */
@@ -93,6 +109,8 @@ interface State {
   /** 大纲拉取失败标记（面板行内重试；失败保留旧列表） */
   turnsError: Record<string, boolean>
   streaming: Record<string, boolean>
+  /** 分叉作业进度：源会话 id → {jobId,status,phase}（done/failed 后删除） */
+  forkJobs: Record<string, ForkJobState>
   /**
    * 服务端真相的「回合在跑」会话集合（running-states 端点轮询维护）。
    * 本标签页的 streaming 只覆盖自己发出/订阅的回合；跨标签页、页面刷新后
@@ -108,6 +126,12 @@ interface State {
    * Persisted in localStorage by AiChatView (`check-manage:ai-chat:model:<sid>`).
    */
   modelBySession: Record<string, string>
+  /**
+   * Per-session reasoning-effort variant for the composer model (e.g.
+   * low/high/max from /models[].variants). Empty string → model default.
+   * Persisted in localStorage (`check-manage:ai-chat:variant:<sid>`).
+   */
+  variantBySession: Record<string, string>
   /**
    * Per-session agent preference for the composer dropdown.
    * Empty string / missing key → use backend default agent.
@@ -125,6 +149,21 @@ interface State {
   outputs: Record<string, AiFile[]>
   /** 用户上传到会话 uploads/ 目录的文件（与 agent 产出分开列示，实时刷新）。 */
   uploads: Record<string, AiFile[]>
+  /**
+   * @ 联想服务端搜索结果（含克隆仓库文件）。key: 会话 id。query 记录该结果
+   * 对应的 @ 过滤词，palette 仅在 query 与当前 token 匹配时采用；请求本身由
+   * AiChatView 防抖触发，过期响应在 action 里按 seq 丢弃。
+   */
+  mentionSearch: Record<string, { query: string; files: AiFile[] } | null>
+  /** @ 联想搜索的请求序号（防过期响应覆盖新结果）。 */
+  mentionSearchSeq: Record<string, number>
+  /**
+   * @ 联想采纳、但不在 loadFiles 全集里的文件（克隆仓库文件——list 扫描
+   * 跳过嵌套仓库）。单独成组**不进 outputs**：outputs 同时喂文件抽屉的
+   * 产出分组，混入会让抽屉瞬态多出仓库文件。这里只喂气泡 chip 渲染与
+   * palette 本地回退；下一次 loadFiles 不清理（文件真实存在，chip 保留）。
+   */
+  mentionChips: Record<string, AiFile[]>
   changes: Record<string, ChangedFile[]>
   /** 会话全部工具调用时间线（根 + 子代理，agent_tool_calls 账本；大数据量 §1.1 的快查视图） */
   toolCalls: Record<string, SessionToolCall[]>
@@ -216,6 +255,12 @@ const _childAgentBySid: Record<string, Record<string, string>> = {}
 // session.revert 防抖定时器（撤销/重做/提交在爆发期会连发多帧，只重载一次）。
 const _revertReloadTimers: Record<string, ReturnType<typeof setTimeout>> = {}
 
+// 分叉轮询去重：同一源会话同一时刻只允许一个轮询 promise（双击/多入口共享）。
+const _forkPromises = new Map<string, Promise<{
+  sessionId: string; title: string | null; mode: string | null
+}>>()
+const _sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
+
 /** 从事件 payload 提取该事件所属的 OpenCode sessionID（与后端
  * chat_persist.event_session_id 同构：props.sessionID / part / info）。 */
 function _eventSessionId(data: any): string | null {
@@ -258,6 +303,7 @@ export const useAiChatStore = defineStore('aiChat', {
     groups: [],
     sessionGroupId: {},
     sessionPinnedAt: {},
+    sessionHistorical: {},
     activeSessionId: null,
     messages: {},
     hasMoreMessages: {} as Record<string, boolean>,
@@ -265,16 +311,22 @@ export const useAiChatStore = defineStore('aiChat', {
     turnsBySession: {} as Record<string, SessionTurn[]>,
     turnsError: {} as Record<string, boolean>,
     streaming: {},
+    /** 分叉作业进度：sourceSessionId → {jobId,status,phase}（完成后删除） */
+    forkJobs: {} as Record<string, ForkJobState>,
     runningSessions: {},
     reasoning: {},
     thinking: {},
     attachments: {},
     modelBySession: {},
+    variantBySession: {} as Record<string, string>,
     agentBySession: {} as Record<string, string>,
     subagents: [] as AgentInfo[],
     subtaskTodoGroups: {} as Record<string, Record<string, SubtaskTodoGroup>>,
     outputs: {},
     uploads: {},
+    mentionSearch: {},
+    mentionSearchSeq: {},
+    mentionChips: {},
     changes: {} as Record<string, ChangedFile[]>,
     toolCalls: {} as Record<string, SessionToolCall[]>,
     toolCallsLoading: {} as Record<string, boolean>,
@@ -315,6 +367,13 @@ export const useAiChatStore = defineStore('aiChat', {
     },
     activeUploads(state): AiFile[] {
       return state.activeSessionId ? state.uploads[state.activeSessionId] ?? [] : []
+    },
+    /** 当前会话的 @ 联想服务端搜索结果（query 匹配由 view 校验）。 */
+    activeMentionSearch(state): { query: string; files: AiFile[] } | null {
+      return state.activeSessionId ? state.mentionSearch[state.activeSessionId] ?? null : null
+    },
+    activeMentionChips(state): AiFile[] {
+      return state.activeSessionId ? state.mentionChips[state.activeSessionId] ?? [] : []
     },
     activeChanges(state): ChangedFile[] {
       return state.activeSessionId ? state.changes[state.activeSessionId] ?? [] : []
@@ -357,17 +416,28 @@ export const useAiChatStore = defineStore('aiChat', {
         .sort((a, b) =>
           (state.sessionPinnedAt[b.id] || '').localeCompare(state.sessionPinnedAt[a.id] || ''))
     },
+    /** 历史会话（非置顶且超过闲置阈值）；保持服务端顺序（last_active 倒序） */
+    historicalSessions(state) {
+      return state.sessions.filter(
+        s => state.sessionHistorical[s.id] && !state.sessionPinnedAt[s.id])
+    },
   },
 
   actions: {
     async loadSessions() {
       const { sessions, groups, analysisSessions } = await listSessions()
       this.sessions = sessions.map(s => ({
-        id: s.id, title: s.title, status: s.status, permissionMode: s.permissionMode }))
+        id: s.id, title: s.title, status: s.status,
+        permissionMode: s.permissionMode,
+        parentSessionId: s.parentSessionId ?? null,
+        parentTitle: s.parentTitle ?? null,
+        forkedFromMessageId: s.forkedFromMessageId ?? null }))
       this.sessionGroupId = Object.fromEntries(
         sessions.map(s => [s.id, s.groupId ?? null]))
       this.sessionPinnedAt = Object.fromEntries(
         sessions.map(s => [s.id, s.pinnedAt ?? null]))
+      this.sessionHistorical = Object.fromEntries(
+        sessions.map(s => [s.id, !!s.historical]))
       this.groups = groups || []
       this.analysisSessions = (analysisSessions || []).map(s => ({
         id: s.id, title: s.title, status: s.status,
@@ -396,7 +466,9 @@ export const useAiChatStore = defineStore('aiChat', {
     // 置顶会话不进未分组/分组列表（它们单独展示在侧栏置顶区）
     groupedSessions(groupId: string | null) {
       return this.sessions.filter(
-        s => (this.sessionGroupId[s.id] ?? null) === groupId && !this.sessionPinnedAt[s.id])
+        s => (this.sessionGroupId[s.id] ?? null) === groupId
+          && !this.sessionPinnedAt[s.id]
+          && !this.sessionHistorical[s.id])
     },
     async createGroup(name: string, icon?: string) {
       const g = await createSessionGroup(name, icon)
@@ -456,6 +528,9 @@ export const useAiChatStore = defineStore('aiChat', {
       this.streaming[id] = this.streaming[id] ?? false
       this._resetStreamState(id)
       const history = await getMessages(id, { limit: 200 })
+      // 打开会话会刷新服务端 last_active_at（_load_session_for_user）——
+      // 历史归档按活跃时间动态判定，这里同步清标记，侧栏立即回到常用列表。
+      this.sessionHistorical[id] = false
       this._adoptHistory(id, history)
       this._recomputeUsage(id)
       this.loadFiles(id)
@@ -602,6 +677,33 @@ export const useAiChatStore = defineStore('aiChat', {
         // 用户上传的输入文件（uploads/）单独成组，上传后实时可见。
         this.uploads[id] = files.filter(f => f.dir === 'uploads')
       } catch { /* non-fatal */ }
+    },
+
+    /**
+     * @ 联想服务端搜索（含克隆仓库文件，listFiles 扫描跳过嵌套仓库）。
+     * 结果记 query 落 mentionSearch[sid]；响应返回时若已有更新的请求在途
+     * （seq 不匹配）则丢弃，防止慢响应覆盖新 query 的结果。失败非致命——
+     * palette 回退本地 filterFileItems。
+     */
+    async searchMentionFiles(id: string, q: string) {
+      const seq = (this.mentionSearchSeq[id] ?? 0) + 1
+      this.mentionSearchSeq[id] = seq
+      try {
+        const { files } = await searchFiles(id, q)
+        if (this.mentionSearchSeq[id] !== seq) return   // 过期响应
+        this.mentionSearch[id] = { query: q, files }
+      } catch { /* non-fatal */ }
+    },
+
+    /** 把 @ 采纳的文件（可能来自服务端搜索，不在 loadFiles 全集里）记入
+     *  mentionChips（不进 outputs——那是文件抽屉产出分组的数据源，混入会
+     *  让抽屉瞬态多出仓库文件）。供气泡 chip（knownPaths）与本地回退解析。 */
+    ensureMentionFile(id: string, f: AiFile) {
+      const list = this.mentionChips[id] ?? (this.mentionChips[id] = [])
+      const dup = list.some(x => x.path === f.path)
+        || (this.uploads[id] ?? []).some(x => x.path === f.path)
+        || (this.outputs[id] ?? []).some(x => x.path === f.path)
+      if (!dup) list.push({ ...f })
     },
 
     async loadChanges(id: string): Promise<boolean> {
@@ -877,10 +979,20 @@ export const useAiChatStore = defineStore('aiChat', {
       // Empty string → backend falls back to OPENCODE_MODEL config (which itself
       // may be empty, in which case OpenCode picks its own default).
       const model = this.modelBySession[sid] || ''
+      const variant = this.variantBySession[sid] || ''
       const agent = this.agentBySession[sid] || ''
       const known = new Set(this.subagents.map((a) => a.name))
       const agentMentions = parseAgentMentions(content, known)
-      const { messageId } = await sendMessage(sid, content, paths, model, agent, agentMentions)
+      const { messageId } = await sendMessage(
+        sid, content, paths, model, agent, agentMentions, variant)
+      // 会话仍用默认标题时，后端在首条消息落库时已把它改成首条用户输入；
+      // 本地同步一次，侧栏无需等下一次列表刷新才显示（用户改过标题则不覆盖）。
+      const s = this.sessions.find(x => x.id === sid)
+      if (s && (!s.title || s.title === '新会话')) {
+        const text = content.replace(/\s+/g, ' ').trim()
+          || (paths[0] ? paths[0].split('/').pop() || '' : '')
+        if (text) s.title = text.slice(0, 500)
+      }
       // 新回合提交成功 → 撤销/重做窗口关闭（服务端已在提交点清撤销态）
       this.revertState[sid] = null
       // adopt the real DB id so Edit/Retry can target this row server-side
@@ -903,6 +1015,30 @@ export const useAiChatStore = defineStore('aiChat', {
           // P0 §8.2：补发失败同样收敛为可重试失败态，而不是永远"正在回复"。
           this._failTurn(sid, e, item.content, item.paths, item.localId)
         })
+    },
+
+    /**
+     * 撤回一条尚未发出的运行中插话：从队列和本地消息列表移除，返回被移除项
+     * （供 UI 回填输入框/附件）。已被 _drainQueue 取走的消息返回 null。
+     */
+    cancelQueuedMessage(sid: string, localId: string): QueuedMessage | null {
+      const queue = this.queuedBySession[sid]
+      const idx = queue ? queue.findIndex((q) => q.localId === localId) : -1
+      const item = idx >= 0 ? queue!.splice(idx, 1)[0] : null
+      const msgs = this.messages[sid]
+      if (msgs) {
+        const mi = msgs.findIndex((m) => m.id === localId)
+        if (mi >= 0) msgs.splice(mi, 1)
+      }
+      return item
+    },
+
+    /** 把撤回/编辑的排队消息附件放回待发送区（同路径去重）。 */
+    restoreAttachments(sid: string, files: { name: string; path: string }[]) {
+      const cur = this.attachments[sid] ?? (this.attachments[sid] = [])
+      for (const f of files) {
+        if (!cur.some((x) => x.path === f.path)) cur.push({ name: f.name, path: f.path })
+      }
     },
 
     /** 真撤销到某条用户消息之前（服务端权威：以响应窗口为准）。失败上抛。
@@ -940,6 +1076,71 @@ export const useAiChatStore = defineStore('aiChat', {
       this._recomputeUsage(id)
       void this.loadChanges(id)
       void this.loadFiles(id)
+    },
+
+    /** 从某条消息分叉（2026-12-01 fork design）：POST 起异步作业后每 1s
+     *  轮询，完成后刷新会话列表并自动打开新会话。同源并发调用共享同一
+     *  promise（双击/多入口不重复起作业——服务端也有 running 唯一索引兜底）。
+     *  失败上抛（结构化错误 message/code 透传；网络抖动容忍 5 次）。 */
+    forkSession(sourceId: string, msgId: string, opts: {
+      maxWaitMs?: number
+    } = {}): Promise<{ sessionId: string; title: string | null; mode: string | null }> {
+      const existing = _forkPromises.get(sourceId)
+      if (existing) return existing
+      const run = (async () => {
+        const start = await apiForkSession(sourceId, msgId)
+        this.forkJobs[sourceId] = {
+          jobId: start.jobId, status: 'running', phase: start.phase ?? null,
+        }
+        const deadline = Date.now() + (opts.maxWaitMs ?? 15 * 60 * 1000)
+        let networkErrors = 0
+        for (;;) {
+          await _sleep(1000)
+          if (Date.now() > deadline) {
+            delete this.forkJobs[sourceId]
+            throw new Error('分叉任务超时，请稍后在会话列表查看结果')
+          }
+          let job: ForkJobStatus
+          try {
+            job = await getForkJob(sourceId, start.jobId)
+          } catch (e: any) {
+            if (e?.response?.status === 404) {
+              delete this.forkJobs[sourceId]
+              throw new Error('分叉任务状态丢失（服务可能已重启），请重试')
+            }
+            networkErrors += 1
+            if (networkErrors >= 5) {
+              delete this.forkJobs[sourceId]
+              throw e
+            }
+            continue
+          }
+          networkErrors = 0
+          if (job.status === 'running') {
+            this.forkJobs[sourceId] = {
+              jobId: start.jobId, status: 'running', phase: job.phase ?? null,
+            }
+            continue
+          }
+          delete this.forkJobs[sourceId]
+          if (job.status === 'failed') {
+            const err = new Error(job.error?.message || '分叉失败') as Error & {
+              code?: string
+            }
+            err.code = job.error?.code
+            throw err
+          }
+          await this.loadSessions()
+          if (job.newSessionId) await this.openSession(job.newSessionId)
+          return {
+            sessionId: job.newSessionId || '',
+            title: job.title ?? null,
+            mode: job.mode ?? null,
+          }
+        }
+      })().finally(() => { _forkPromises.delete(sourceId) })
+      _forkPromises.set(sourceId, run)
+      return run
     },
 
     /** /undo：撤销最后一个用户轮，文本装回输入框（对齐 OC TUI）。 */
@@ -1093,6 +1294,28 @@ export const useAiChatStore = defineStore('aiChat', {
       } catch { /* ignore */ }
     },
 
+    /**
+     * Update the composer's reasoning-effort variant for a session and persist
+     * to localStorage (same lifetime/semantics as the model selection).
+     */
+    setSessionVariant(sessionId: string, variant: string) {
+      this.variantBySession[sessionId] = variant
+      try {
+        const key = `check-manage:ai-chat:variant:${sessionId}`
+        if (variant) localStorage.setItem(key, variant)
+        else localStorage.removeItem(key)
+      } catch { /* private mode etc. */ }
+    },
+
+    /** Hydrate `variantBySession[id]` from localStorage when a session is opened. */
+    hydrateSessionVariant(sessionId: string) {
+      if (this.variantBySession[sessionId] !== undefined) return
+      try {
+        const stored = localStorage.getItem(`check-manage:ai-chat:variant:${sessionId}`)
+        if (stored) this.variantBySession[sessionId] = stored
+      } catch { /* ignore */ }
+    },
+
     /** Update the composer's selected agent for a session; persist to localStorage. */
     setSessionAgent(sessionId: string, agent: string) {
       this.agentBySession[sessionId] = agent
@@ -1166,6 +1389,9 @@ export const useAiChatStore = defineStore('aiChat', {
       this.uploads[id] = []
       this.changes[id] = []
       this.attachments[id] = []
+      this.mentionChips[id] = []      // 工作区已重建，@ 联想 chip/搜索缓存一并作废
+      this.mentionSearch[id] = null
+      this.mentionSearchSeq[id] = 0
       this.streaming[id] = false
       this.thinking[id] = false
       this.usageBySession[id] = { ...EMPTY_USAGE }  // 上下文重置，用量归零
@@ -1232,7 +1458,16 @@ export const useAiChatStore = defineStore('aiChat', {
         if (st.turnStatus !== 'running') {
           this.loadFiles(sid)
           this.loadChanges(sid)
-          await this._reloadPersisted(sid)
+          // 指纹判据：内存窗口的最新消息 id 已等于服务端最新消息 → 刚 openSession
+          // 拉过的窗口就是当前持久化终态，不再整替一遍（否则打开 idle 会话 =
+          // 两次 200 条拉取 + 两次全量重渲染，重度会话卡顿大头之一）。lastMessageId
+          // 不一致（离开期间/订阅间隙有新落库）或两侧皆空才照旧收敛——不会误吞
+          // 「拉取后、订阅前」回合恰好完成的窗口（此时 id 必不一致）。
+          const msgs = this.messages[sid] ?? []
+          const newest = msgs[msgs.length - 1]
+          if (st.lastMessageId !== (newest?.id ?? null)) {
+            await this._reloadPersisted(sid)
+          }
         }
       } catch { /* non-fatal */ }
     },

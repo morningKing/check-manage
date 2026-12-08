@@ -14,7 +14,11 @@ from psycopg2.extras import RealDictCursor
 
 from db import get_db
 
+from config import (AI_BATCH_BACKGROUND_WAIT_SEC,
+                    AI_BATCH_BACKGROUND_LOST_SEC, background_subagents_active)
+
 from .exceptions import _SessionTimeout, _TurnFailed
+from .discovery import _background_job_state
 from .lifecycle import _recompute_batch_status
 from .facade import opencode_client, execution_lease_ttl
 from .runner import WorkerRunnerMixin
@@ -78,6 +82,11 @@ class WorkerLifecycleMixin:
     # （tool-calls 裁决间隙 / autocontinue 与「回合真结束」的单点快照不可
     # 区分）。1 = 回退旧的单点判定语义。
     FINISH_CONFIRM_POLLS = max(1, int(os.getenv('AI_BATCH_FINISH_CONFIRM_POLLS', '2') or 2))
+    # 后台子代理（OC 1.19.3 实验能力，全局开关）：父回合结束但后台 job 未收口
+    # 时，完成门最多再等这么久；超时 abort 父会话 + pending 子会话，走可重试
+    # 失败。对账器用 LOST_SEC 判定「无进展的后台 job 已丢失」（serve 重启即丢）。
+    BACKGROUND_WAIT_TIMEOUT_SEC = AI_BATCH_BACKGROUND_WAIT_SEC
+    BACKGROUND_LOST_SEC = AI_BATCH_BACKGROUND_LOST_SEC
     # 放行后 best-effort abort 主会话与在跑的 task 子代理再返回——回合真
     # 结束时为幂等 no-op，判定过早时杀死 zombie。不变式「completed ⟹ OC
     # 回合已终结」由它硬保证。0 = 回退旧行为（不 abort）。
@@ -146,6 +155,13 @@ class WorkerLifecycleMixin:
         # （session_id -> {'sig', 'since'}）。同一签名稳定超过
         # RECOVER_AMBIGUOUS_STABLE_SEC 才判空闲，避免单次采样把活回合重排。
         self._recover_ambiguous: dict = {}
+        # 后台子代理（全局开关）：启动时取一次判据；改 .env 需重启后端让
+        # worker 重新读取。关闭时所有新增分支都不进入，行为与历史版本一致。
+        self._background_enabled = bool(background_subagents_active())
+        # 对账器后台 job 活体探针（session_id -> {'sig', 'since'}）：父回合
+        # idle、后台 job 在跑时，按父+子会话的消息签名判断是否仍有进展；行
+        # 离开 stale 集时清理。
+        self._background_probe: dict = {}
         self._lease_thread: threading.Thread | None = None
         # 租约被占时的后台重试（快速重启的 TTL 窗口内不永久放弃 dispatcher）
         self._acquire_retry_thread: threading.Thread | None = None
@@ -662,7 +678,7 @@ class WorkerLifecycleMixin:
         """
         if isinstance(exc, _SessionTimeout):
             return exc.reason in ('stalled (no progress)', 'tool stuck',
-                                  'poll unreachable')
+                                  'poll unreachable', 'background wait')
         if isinstance(exc, _TurnFailed):
             return exc.name in BatchWorker.RETRYABLE_TURN_FAILED
         if isinstance(exc, requests.exceptions.RequestException):
@@ -835,6 +851,77 @@ class WorkerLifecycleMixin:
             logger.warning('batch abort failed oc=%s (%s); turn may keep '
                            'running', oc_session_id, why or '', exc_info=True)
 
+    def _background_gate(self, oc_session_id: str, sid: str, directory: str,
+                         *, batch_id: str | None,
+                         wait_since: float | None):
+        """后台 job 完成门的一次判定。
+
+        返回 ``(pending, wait_since, bg)``。``pending=True`` 表示父回合虽已
+        完结但后台 job 仍未收口（仍在跑，或回注后父会话还没回应），调用方应
+        延后收口并抑制 stall 看门狗。超过 ``BACKGROUND_WAIT_TIMEOUT_SEC`` 时
+        abort 父 + pending 子会话、写 ``child.background_timeout``，抛可重试
+        ``_SessionTimeout``。仅在开关开启且消息里出现 background 标记时调用。
+        """
+        try:
+            bg = opencode_client.background_state(
+                oc_session_id, directory=directory)
+        except Exception:  # noqa: BLE001 —— 辅助检查抖动不阻塞正常完成
+            logger.warning('[background] state probe failed sid=%s (fail-open)',
+                           sid, exc_info=True)
+            return False, wait_since, None
+        pending_jobs = bg.get('pending') or {}
+        if not (pending_jobs or bg.get('awaiting_reply')):
+            return False, None, bg
+        now = time.time()
+        if wait_since is None:
+            wait_since = now
+        waited = now - wait_since
+        if waited >= self.BACKGROUND_WAIT_TIMEOUT_SEC:
+            self._abort_background_jobs(bg, oc_session_id, directory=directory)
+            self._emit_background_timeout(sid, batch_id, bg, waited)
+            raise _SessionTimeout(
+                int(waited), reason='background wait',
+                diagnosis={
+                    'backgroundJobs': sorted(pending_jobs),
+                    'childSids': sorted({v for v in pending_jobs.values() if v}),
+                    'awaitingReply': bool(bg.get('awaiting_reply')),
+                })
+        logger.debug('[background] waiting sid=%s waited=%.0fs jobs=%s '
+                     'awaitingReply=%s', sid, waited, sorted(pending_jobs),
+                     bg.get('awaiting_reply'))
+        return True, wait_since, bg
+
+    def _abort_background_jobs(self, bg: dict, oc_session_id: str,
+                               directory: str = '') -> None:
+        """abort 父会话 + 所有 pending 后台子会话（best-effort）。"""
+        targets = [oc_session_id]
+        targets += [v for v in (bg.get('pending') or {}).values() if v]
+        for target in dict.fromkeys(targets):
+            try:
+                opencode_client.abort_session(target, directory=directory)
+                logger.info('[background] abort issued oc=%s', target)
+            except Exception:  # noqa: BLE001
+                logger.warning('[background] abort %s failed', target,
+                               exc_info=True)
+
+    def _emit_background_timeout(self, sid: str, batch_id: str | None,
+                                 bg: dict, waited: float) -> None:
+        if not batch_id:
+            return
+        try:
+            from ai.batch import batch_events
+            pending = bg.get('pending') or {}
+            batch_events.append_event(
+                batch_id, 'child.background_timeout',
+                aggregate_type='session', aggregate_id=sid,
+                payload={'session_id': sid, 'waitedSec': int(waited),
+                         'pendingJobs': sorted(pending),
+                         'childSids': sorted({v for v in pending.values() if v}),
+                         'awaitingReply': bool(bg.get('awaiting_reply'))})
+        except Exception:  # noqa: BLE001 —— 取证 best-effort
+            logger.warning('[background] timeout event failed sid=%s', sid,
+                           exc_info=True)
+
     def _reconcile_stale_running(self) -> None:
         """运行中对账器（P1 恢复决策，spec §4.2/§6.3）。
 
@@ -951,6 +1038,48 @@ class WorkerLifecycleMixin:
                             fencing_token=fencing_token)
                         self._emit_recovered(batch_id, sid, 'failed_no_progress')
                         continue
+                # 后台子代理（全局开关）：父回合 idle 不代表 child 完结。
+                # job 在 OpenCode 内存里，worker/serve 重启后可能已经丢了——
+                # 有进展就保持 running；无进展超过 BACKGROUND_LOST_SEC 判丢失，
+                # abort 残留子会话后走既有重排续跑。
+                if self._background_enabled:
+                    bg = _background_job_state(raw_msgs)
+                    if bg.get('pending') or bg.get('awaiting_reply'):
+                        if self._background_probe_alive(
+                                sid, bg, raw_msgs, directory=ws or ''):
+                            self._emit_recovered(batch_id, sid,
+                                                 'background_running')
+                            continue
+                        self._abort_background_jobs(bg, oc,
+                                                    directory=ws or '')
+                        if batch_id:
+                            try:
+                                from ai.batch import batch_events
+                                pending = bg.get('pending') or {}
+                                batch_events.append_event(
+                                    batch_id, 'child.background_lost',
+                                    aggregate_type='session', aggregate_id=sid,
+                                    payload={
+                                        'session_id': sid,
+                                        'pendingJobs': sorted(pending),
+                                        'childSids': sorted(
+                                            {v for v in pending.values() if v}),
+                                        'awaitingReply': bool(
+                                            bg.get('awaiting_reply')),
+                                    })
+                            except Exception:
+                                logger.warning(
+                                    '[background] lost event failed sid=%s',
+                                    sid, exc_info=True)
+                        self._background_probe.pop(sid, None)
+                        self._recover_defer_since.pop(sid, None)
+                        self._recover_ambiguous.pop(sid, None)
+                        self._requeue_lost(sid, continue_on_same=True,
+                                           batch_id=batch_id,
+                                           oc_session_id=oc,
+                                           directory=ws or '')
+                        self._emit_recovered(batch_id, sid, 'background_lost')
+                        continue
                 # F5（pending-flip 修复）：OC 回合仍在飞行中 → 本轮跳过。
                 # 重启/失联窗口里 OpenCode 是独立进程、回合还在正常生成——
                 # 立即重排会让行翻 pending（状态说谎）且新 claim 向同一会话
@@ -985,6 +1114,10 @@ class WorkerLifecycleMixin:
         self._recover_ambiguous = {
             k: v for k, v in self._recover_ambiguous.items()
             if k in stale_seen}
+        # 后台 job 探针同理：只保留仍在 stale 集里的会话，防无界增长。
+        self._background_probe = {
+            k: v for k, v in self._background_probe.items()
+            if k in stale_seen}
 
     def _emit_recovered(self, batch_id: str | None, sid: str, decision: str):
         if batch_id:
@@ -992,6 +1125,33 @@ class WorkerLifecycleMixin:
             batch_events.append_event(
                 batch_id, 'child.recovered', aggregate_type='child',
                 aggregate_id=sid, payload={'decision': decision})
+
+    def _background_probe_alive(self, sid: str, bg: dict, raw_msgs: list,
+                                directory: str = '') -> bool:
+        """对账器：后台 job 是否仍有进展（父或任一 pending 子会话签名变化）。
+
+        只处理 worker 已失联（对账器接管）的 running 行：有进展就保持
+        running；无进展超过 BACKGROUND_LOST_SEC 才判丢失（serve 重启后 job
+        在内存里已丢，靠这个窗口兜底）。子会话读不到按"无进展"计——已经有
+        父会话签名作为主信号，不需要额外的错误预算。
+        """
+        sig_parts = [self._raw_progress_signature(raw_msgs)]
+        for child in (bg.get('pending') or {}).values():
+            if not child:
+                continue
+            try:
+                child_raw = opencode_client.get_messages(
+                    child, directory=directory) or []
+            except Exception:
+                child_raw = []
+            sig_parts.append(self._raw_progress_signature(child_raw))
+        sig = tuple(sig_parts)
+        now = time.time()
+        prev = self._background_probe.get(sid)
+        if prev is None or prev.get('sig') != sig:
+            self._background_probe[sid] = {'sig': sig, 'since': now}
+            return True
+        return (now - prev.get('since', now)) < self.BACKGROUND_LOST_SEC
 
     def _recover_turn_state(self, sid: str, raw_msgs: list,
                             has_persisted_history: bool = False) -> str | None:
@@ -1074,7 +1234,29 @@ class WorkerLifecycleMixin:
         重排/失败前先 abort OpenCode 回合（2026-11-03）：对账器判「工作线程
         丢失」依据的是租约，OpenCode 回合是独立进程、可能还在正常生成。
         不 abort 会同时留下两个问题——行已 pending/failed 但会话继续输出，
-        以及重排后的 continue 提示词排进这个活回合（同回合双发）。"""
+        以及重排后的 continue 提示词排进这个活回合（同回合双发）。
+
+        后台子代理（全局开关）：pending 的后台子会话也要一起 abort，否则
+        父行重排/失败后子会话继续烧 token，稍后还会往父会话回注。"""
+        if self._background_enabled and oc_session_id:
+            try:
+                raw = opencode_client.get_messages(
+                    oc_session_id, directory=directory) or []
+                bg = _background_job_state(raw)
+                for child in dict.fromkeys(
+                        (bg.get('pending') or {}).values()):
+                    if not child:
+                        continue
+                    try:
+                        opencode_client.abort_session(
+                            child, directory=directory)
+                    except Exception:
+                        logger.warning(
+                            '[background] requeue abort child=%s failed',
+                            child, exc_info=True)
+            except Exception:
+                logger.warning('[background] requeue probe failed sid=%s',
+                               session_id, exc_info=True)
         self._abort_oc_quietly(oc_session_id, directory=directory,
                                why='reconcile requeue/fail')
         lost_reason = ('执行工作进程与该子任务失去联系（可能因服务重启或崩溃），'

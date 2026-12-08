@@ -1,0 +1,12 @@
+项目约定（最小 Python 工程）：
+- 运行时：Python 3.12，仅标准库，不引入第三方依赖。
+- 源码放 app/，测试放 tests/，测试框架用 unittest。
+- /health 的契约：health() 返回 {"status": "ok", "version": "1.0"}；
+  render_health_json() 返回等价 JSON 字符串。
+- 命令行入口：python -m app.main 输出健康 JSON。
+- README 需包含：接口行为、运行方式、测试命令与结果。
+
+本次交付物：
+1) app/health.py + app/main.py
+2) tests/test_health.py（unittest，可运行）
+3) README.md

@@ -8,7 +8,7 @@ from config import DB_CONFIG
 from scripts.seed_data import MENUS, PAGE_CONFIGS, DYNAMIC_DATA
 from db_schema import (DDL, DATA_FILES_DDL, AI_CHAT_PROMPT_TEMPLATES_DDL,
                       AI_CHAT_BATCHES_DDL, AI_CHAT_SESSIONS_BATCH_COLUMNS_DDL,
-                      AI_SCAN_TASKS_DDL, GLOBAL_SKILLS_DDL, RBAC_DDL)
+                      AI_SCAN_TASKS_DDL, IMPORT_JOBS_DDL, GLOBAL_SKILLS_DDL, RBAC_DDL)
 from common.search_text import compute_search_text
 import json
 
@@ -179,6 +179,11 @@ def init_db():
         _create_search_text_trgm_index()
         _create_search_text_pending_index()
         _backfill_search_text(conn)
+
+        # 服务端大文件导入（设置中心「大文件导入」）
+        cur.execute(IMPORT_JOBS_DDL)
+        conn.commit()
+        print("import_jobs tables created.")
 
         # Data-page file/image field storage (replaces blob: URLs)
         cur.execute(DATA_FILES_DDL)

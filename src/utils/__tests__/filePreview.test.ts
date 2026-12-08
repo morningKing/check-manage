@@ -7,6 +7,7 @@ describe('previewKind', () => {
     expect(previewKind('report.docx')).toBe('docx')
     expect(previewKind('data.xlsx')).toBe('excel')
     expect(previewKind('data.xls')).toBe('excel')
+    expect(previewKind('data.xlsm')).toBe('excel')
     expect(previewKind('deck.pptx')).toBe('pptx')
     expect(previewKind('doc.pdf')).toBe('pdf')
   })

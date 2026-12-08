@@ -54,7 +54,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, defineAsyncComponent } from 'vue'
 import { Document } from '@element-plus/icons-vue'
 // @ts-ignore - @vue-office 无类型声明
 import VueOfficeDocx from '@vue-office/docx'
@@ -69,6 +69,12 @@ import VueOfficePdf from '@vue-office/pdf'
 import MarkdownPreview from './MarkdownPreview.vue'
 import { authedDataFileUrl } from '@/api/dataFiles'
 import { previewKind } from '@/utils/filePreview'
+
+// xlsx/xlsm 走保真渲染器（exceljs + HTML 表格）：@vue-office/excel
+// （x-spreadsheet 画布）画不出单元格内富文本 runs 的颜色，主题色也是硬编码
+// 色表。exceljs 只进这个懒加载 chunk，不影响预览弹窗首次加载。
+// .xls（BIFF）exceljs 不支持，保留 @vue-office/excel 渲染。
+const XlsxPreview = defineAsyncComponent(() => import('./XlsxPreview.vue'))
 
 interface PreviewFile { name?: string; url?: string; type?: string }
 
@@ -90,10 +96,13 @@ const errorMsg = ref('')
 const authedUrl = computed(() => (props.file?.url ? authedDataFileUrl(props.file.url) : ''))
 const kind = computed(() => previewKind(props.file?.name))
 
+// xlsx/xlsm → XlsxPreview；其余（含 .xls）→ @vue-office/excel 等既有渲染器。
+const isXlsx = computed(() => /\.(xlsx|xlsm)$/i.test(props.file?.name || ''))
+
 const officeComponent = computed(() => {
   switch (kind.value) {
+    case 'excel': return isXlsx.value ? XlsxPreview : VueOfficeExcel
     case 'docx': return VueOfficeDocx
-    case 'excel': return VueOfficeExcel
     case 'pptx': return VueOfficePptx
     case 'pdf': return VueOfficePdf
     default: return null

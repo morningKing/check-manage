@@ -276,6 +276,7 @@ import {
   PieChart as PieChartIcon,
   DataLine,
   Grid,
+  Box,
 } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import {
@@ -308,6 +309,7 @@ const iconMap: Record<string, any> = {
   PieChart: PieChartIcon,
   DataLine,
   Grid,
+  Box,
 }
 
 interface RangeFormItem {
@@ -441,7 +443,7 @@ const needMetricField = computed(() =>
 )
 
 const supportsGrouping = computed(() => form.type !== 'metric')
-const supportsBreakdown = computed(() => ['bar', 'line', 'area', 'dataTable'].includes(form.type))
+const supportsBreakdown = computed(() => ['bar', 'line', 'area', 'dataTable', 'bar3D'].includes(form.type))
 const metricSubtitle = computed(() => METRIC_TYPE_OPTIONS.find(item => item.value === form.metricType)?.label || '')
 const previewMetricKey = computed(() => getMetricName({
   type: form.metricType,

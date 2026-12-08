@@ -59,7 +59,7 @@ from projects.workspace import (
 from projects.workspace_changes import (git_changes, file_diff, expand_untracked_dir,
                                      read_file_preview, record_session_files,
                                      get_session_files)
-from projects.workspace_outputs import list_session_files
+from projects.workspace_outputs import list_session_files, search_session_files
 from ai.sessions.mention_files import inline_file_mentions
 from ai.sessions.session_file_import import import_recorded_files, MAX_IMPORT_PATHS
 from ai.sessions.session_history import render_history_block
@@ -68,6 +68,7 @@ from data.mcp_servers import enabled_mcp_config, internal_mcp_enabled, \
 from ai.batch import ledger as agent_ledger
 from ai.sessions import ai_revert as ai_revert
 from ai.sessions import session_event_bus as session_event_bus
+from ai.sessions import session_fork
 from ai.sessions.chat_persist import (
     ensure_listener, stop_listener, new_state, apply_event, persist_turn, event_session_id,
     has_listener, live_listener_sids,
@@ -79,11 +80,12 @@ from data.data_export import (
 )
 from common.py_runner import run_python_in_workspace
 from ai.skills.skill_upload import extract_skill_zip, SkillUploadError
-from ai.sessions.memory import search_memory, render_memory_block
+from ai.sessions.memory import render_memory_block
+from ai.sessions.memory_registry import search_memory
 from common.operation_log import log_operation
 from config import (
     AI_WORKSPACE_ROOT, OPENCODE_BASE_URL, MCP_SERVER_URL,
-    AI_SESSION_TTL_HOURS, get_default_chat_model,
+    AI_MCP_TOKEN_TTL_HOURS, AI_SESSION_HISTORY_IDLE_DAYS, get_default_chat_model,
 )
 
 logger = logging.getLogger(__name__)
@@ -182,6 +184,9 @@ _AGENT_DIRECTIVE = (
     "拉取远端代码时用 `git clone <url> <子目录>/` 克隆到子目录（保留其 .git），"
     "切勿在工作区根目录执行 git init/clone/reset/checkout 或替换根 .git（会破坏变更跟踪、"
     "导致所有文件被误报删除）。"
+    "若用户在对话中透露值得长期记住的个人偏好、事实或约定（如称呼、偏好、常用信息），"
+    "或明确要求你记住某事，调用 memory_add 工具保存一条简明人称陈述句记忆；"
+    "回答前若可能与用户历史有关，可先用 memory_search 工具检索长期记忆。"
     "直接给最终结果，简洁作答，不要复述本规则、不要输出你的思考或计划过程。\n\n"
 )
 
@@ -221,7 +226,7 @@ def create_session():
              '_pending_', project_menu_id, _oc_kind),
         )
     # 2) overwrite the token via the dedicated utility (single source of truth for TTL math)
-    token = generate_token(session_id, AI_SESSION_TTL_HOURS)
+    token = generate_token(session_id, AI_MCP_TOKEN_TTL_HOURS)
 
     # 3) write opencode.json into the workspace so OpenCode (scoped to this dir)
     #    connects to our MCP server with this session's token. OpenCode has no
@@ -241,7 +246,32 @@ def create_session():
     # 4) ask OpenCode to start a session bound to this workspace (directory query param)
     # OC2 适配：按刚落库的栈取 client（v2 时 create_session 打到 V2 serve）
     client = _oc_registry.runtime_for(_oc_kind).get_client()
-    opencode_session_id = client.create_session(directory=workspace_path, title='新会话')
+    try:
+        opencode_session_id = client.create_session(directory=workspace_path, title='新会话')
+    except Exception:
+        # 不留孤儿行：OC 创建失败（serve 未起/超时）时删掉刚落库的会话与工作区。
+        # 否则侧栏会留下 opencode_session_id=NULL 的 active 会话，用户点开时
+        # 辅助扫描会拿 None 拼 /session/None/message，换回 OC 500 + ERROR 栈。
+        logger.exception('create_session: opencode create failed session=%s', session_id)
+        try:
+            with get_db() as conn:
+                conn.cursor().execute(
+                    "DELETE FROM ai_chat_sessions WHERE id = %s AND user_id = %s",
+                    (session_id, user['userId']))
+        except Exception:
+            logger.warning('create_session: orphan row cleanup failed session=%s',
+                           session_id, exc_info=True)
+        try:
+            cleanup_session_workspace(AI_WORKSPACE_ROOT, user['userId'], session_id)
+        except Exception:
+            logger.warning('create_session: workspace cleanup failed session=%s',
+                           session_id, exc_info=True)
+        return jsonify({
+            'error': '创建 AI 会话失败，请稍后重试',
+            'code': 'OPENCODE_SESSION_CREATE_FAILED',
+            'retryable': True,
+            'operation': 'create_session',
+        }), 502
 
     # 5) persist opencode_session_id
     with get_db() as conn:
@@ -260,6 +290,27 @@ def create_session():
     }), 201
 
 
+def _model_variants(mdef: dict) -> list:
+    """Normalize OpenCode model variants to a sorted string list.
+
+    V1 `/provider` exposes `variants` as {name: settings}; V2 exposes a list
+    of variant objects (or plain strings). The composer only needs the names.
+    """
+    raw = (mdef or {}).get('variants') or {}
+    names = []
+    if isinstance(raw, dict):
+        names = list(raw.keys())
+    elif isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                name = item.get('id') or item.get('name')
+            else:
+                name = item
+            if name:
+                names.append(name)
+    return sorted({str(n) for n in names if str(n).strip()})
+
+
 @ai_chat_bp.route('/models', methods=['GET'])
 @login_required
 def list_models():
@@ -268,7 +319,8 @@ def list_models():
     Flattens OpenCode's /provider response into:
       { "models": [{ "id": "<providerID>/<modelID>", "label": "<provider> / <model>",
                      "providerID": "...", "modelID": "...", "connected": bool,
-                     "contextLimit": int|null }],
+                     "contextLimit": int|null,
+                     "variants": ["low", "high", ...] }],
         "default": "<configured_default>" or empty string,
         "openCodeDefaults": { providerID: modelID } }
     Only connected providers are surfaced. `default` is the server-side
@@ -306,6 +358,8 @@ def list_models():
                 # context window size, for the chat's 上下文水位线 (F1);
                 # None when the provider doesn't declare a limit.
                 'contextLimit': (mdef.get('limit') or {}).get('context'),
+                # 推理档位（reasoning effort）变体，见 _model_variants。
+                'variants': _model_variants(mdef),
             })
     # stable ordering for the UI: provider name then model name
     models.sort(key=lambda m: (m['label'].lower(), m['id']))
@@ -356,6 +410,18 @@ def _session_title(stored_title, batch_id, batch_input_file):
         basename = batch_input_file.rsplit('/', 1)[-1]
         return f'[批] {basename}'
     return '新会话'
+
+
+def _auto_session_title(content, attachments=None):
+    """首条用户消息 → 默认会话标题（仅用于仍叫「新会话」的普通会话）。
+
+    单行化并截断到 500（title VARCHAR(500)）：前端悬停时横向滚动展示这段
+    文本，因此这里保存用户原话而不是 AI 摘要。纯附件消息回退首个附件名。
+    """
+    text = ' '.join((content or '').split()).strip()
+    if not text and attachments:
+        text = os.path.basename(str(attachments[0]))
+    return text[:500]
 
 
 def _ilike_pattern(q: str) -> str:
@@ -415,50 +481,23 @@ BATCH_CHILD_SEARCH_STATUSES = (
 # ── 会话自定义分组（sidebar grouping） ──────────────────────────────────
 # 轨迹分析（kind=trace_analysis）是系统分组，不入表、不可移动/删除。
 
-_LEGACY_BUCKET_MIN = 15  # 存量未分组普通会话达到该数才自动收纳（小库不武断）
-
-
-def _maybe_bucket_legacy_sessions(cur, user_id):
-    """惰性初始化：用户从未建过分组 && 存量未分组普通会话较多时，
-    自动建「历史会话」分组并全部收纳——存量会话即刻有归属，可重命名/
-    删除/再移动。幂等：一旦用户存在任意分组即不再触发。"""
-    cur.execute("SELECT 1 FROM ai_chat_session_groups WHERE user_id = %s LIMIT 1",
-                (user_id,))
-    if cur.fetchone():
-        return
-    cur.execute(
-        "SELECT count(*) FROM ai_chat_sessions "
-        "WHERE user_id = %s AND COALESCE(kind, 'chat') = 'chat' "
-        "  AND status IN ('active', 'closed') AND group_id IS NULL",
-        (user_id,))
-    row = cur.fetchone()
-    if ((row[0] if row else 0) or 0) < _LEGACY_BUCKET_MIN:
-        return
-    gid = 'sg_' + secrets.token_hex(6)
-    cur.execute(
-        "INSERT INTO ai_chat_session_groups (id, user_id, name) "
-        "VALUES (%s, %s, %s)",
-        (gid, user_id, '历史会话'))
-    cur.execute(
-        "UPDATE ai_chat_sessions SET group_id = %s "
-        "WHERE user_id = %s AND COALESCE(kind, 'chat') = 'chat' "
-        "  AND status IN ('active', 'closed') AND group_id IS NULL",
-        (gid, user_id))
-
-
 @ai_chat_bp.route('/session-groups', methods=['GET'])
 @login_required
 def list_session_groups():
     """本人的自定义分组 + 各组会话计数。"""
     user = flask_g.current_user
+    idle_days = _history_idle_days()
     with get_db() as conn:
         cur = conn.cursor()
         cur.execute(
             "SELECT g.id, g.name, g.icon, g.created_at, "
             "  (SELECT count(*) FROM ai_chat_sessions s "
-            "   WHERE s.group_id = g.id AND s.status IN ('active','closed')) "
+            "   WHERE s.group_id = g.id AND s.status IN ('active','closed') "
+            "     AND s.pinned_at IS NULL "
+            "     AND COALESCE(s.last_active_at, s.created_at) >= "
+            "         NOW() - (%s * INTERVAL '1 day')) "
             "FROM ai_chat_session_groups g WHERE g.user_id = %s "
-            "ORDER BY g.created_at", (user['userId'],))
+            "ORDER BY g.created_at", (idle_days, user['userId']))
         rows = cur.fetchall()
     return jsonify({'groups': [
         {'id': r[0], 'name': r[1], 'icon': r[2] or 'Folder',
@@ -593,6 +632,12 @@ def pin_session(sid):
     return jsonify({'ok': True, 'pinned': pinned})
 
 
+def _history_idle_days() -> int:
+    """历史会话归档阈值（天）。0/负值视为关闭（≈100 年，永不归档）。"""
+    days = AI_SESSION_HISTORY_IDLE_DAYS
+    return days if days > 0 else 36500
+
+
 @ai_chat_bp.route('/sessions', methods=['GET'])
 @login_required
 def list_sessions():
@@ -602,20 +647,34 @@ def list_sessions():
     sessions are intentionally excluded — they live inside their batch group
     (collapsible) in the unified sidebar and are managed there (a batch is
     hard-deleted as a unit), not as individually-closeable list items.
+
+    非置顶会话超过 AI_SESSION_HISTORY_IDLE_DAYS 天未活跃时标记 historical=true，
+    前端把它们收进「历史会话」系统折叠区（动态判定、不写库；重新打开会话会
+    刷新 last_active_at 并自动回到常用列表）。
     """
     user = flask_g.current_user
+    idle_days = _history_idle_days()
     with get_db() as conn:
         cur = conn.cursor()
-        _maybe_bucket_legacy_sessions(cur, user['userId'])
         cur.execute(
-            "SELECT id, title, last_active_at, batch_id, batch_input_file, "
-            "       status, group_id, pinned_at, permission_mode "
-            "FROM ai_chat_sessions "
-            "WHERE user_id = %s "
-            "  AND status IN ('active', 'closed') "
-            "  AND COALESCE(kind, 'chat') <> 'trace_analysis' "
-            "ORDER BY pinned_at DESC NULLS LAST, last_active_at DESC NULLS LAST, id DESC",
-            (user['userId'],),
+            "SELECT s.id, s.title, s.last_active_at, s.batch_id, "
+            "       s.batch_input_file, s.status, s.group_id, s.pinned_at, "
+            "       s.permission_mode, f.source_session_id, p.title, "
+            "       f.forked_from_message_id, "
+            "       CASE WHEN s.pinned_at IS NULL AND "
+            "                 COALESCE(s.last_active_at, s.created_at) < "
+            "                 NOW() - (%s * INTERVAL '1 day') "
+            "            THEN TRUE ELSE FALSE END AS historical "
+            "FROM ai_chat_sessions s "
+            "LEFT JOIN ai_chat_session_forks f "
+            "  ON f.new_session_id = s.id AND f.status = 'done' "
+            "LEFT JOIN ai_chat_sessions p ON p.id = f.source_session_id "
+            "WHERE s.user_id = %s "
+            "  AND s.status IN ('active', 'closed') "
+            "  AND COALESCE(s.kind, 'chat') <> 'trace_analysis' "
+            "ORDER BY s.pinned_at DESC NULLS LAST, "
+            "         s.last_active_at DESC NULLS LAST, s.id DESC",
+            (idle_days, user['userId']),
         )
         rows = cur.fetchall()
         # 轨迹分析会话单独分组返回（默认折叠展示，不与普通会话混排）
@@ -633,9 +692,12 @@ def list_sessions():
         cur.execute(
             "SELECT g.id, g.name, g.icon, g.created_at, "
             "  (SELECT count(*) FROM ai_chat_sessions s "
-            "   WHERE s.group_id = g.id AND s.status IN ('active','closed')) "
+            "   WHERE s.group_id = g.id AND s.status IN ('active','closed') "
+            "     AND s.pinned_at IS NULL "
+            "     AND COALESCE(s.last_active_at, s.created_at) >= "
+            "         NOW() - (%s * INTERVAL '1 day')) "
             "FROM ai_chat_session_groups g WHERE g.user_id = %s "
-            "ORDER BY g.created_at", (user['userId'],))
+            "ORDER BY g.created_at", (idle_days, user['userId']))
         group_rows = cur.fetchall()
 
     import re as _re
@@ -655,7 +717,14 @@ def list_sessions():
              # 会话级权限模式（bypass spec §2.4）：前端 store 据此恢复开关钮
              # 状态与 bypass 自动放行 chip 流；列 DEFAULT 'ask' 不应为 NULL，
              # 兜底 'ask' 防 NULL 穿透到前端类型。
-             'permissionMode': r[8] or 'ask'}
+             'permissionMode': r[8] or 'ask',
+             # 分叉血缘（fork design §2.1）：仅 done 作业可 JOIN 出父会话；
+             # 源会话被删则 parentSessionId/parentTitle 自然为空。
+             'parentSessionId': r[9],
+             'parentTitle': r[10],
+             'forkedFromMessageId': r[11],
+             # 历史归档标记：前端据此收进「历史会话」折叠区（置顶永远 false）
+             'historical': bool(r[12])}
             for r in rows
         ],
         'groups': groups,
@@ -962,7 +1031,7 @@ def _load_session_for_user(session_id: str, user_id: str):
     batch_id, orchestration_run_id) or None.
 
     On a successful load, also bump `last_active_at` and extend `token_expires_at`
-    by `AI_SESSION_TTL_HOURS` — every user action keeps the session's MCP token
+    by `AI_MCP_TOKEN_TTL_HOURS` — every user action keeps the session's MCP token
     alive so the chat doesn't 401 partway through a long day, and feeds the
     sidebar's recency sort (which previously only saw creation time).
     """
@@ -982,7 +1051,7 @@ def _load_session_for_user(session_id: str, user_id: str):
             "UPDATE ai_chat_sessions "
             "SET last_active_at = NOW(), token_expires_at = NOW() + %s "
             "WHERE id = %s",
-            (timedelta(hours=AI_SESSION_TTL_HOURS), session_id),
+            (timedelta(hours=AI_MCP_TOKEN_TTL_HOURS), session_id),
         )
         return row
 
@@ -1088,6 +1157,16 @@ def send_message(sid):
     if not content and not attachments:
         return jsonify({'error': 'content required', 'code': 'CONTENT_REQUIRED'}), 400
 
+    # 推理档位（模型变体）：OC 1.19.3 的 prompt_async 支持顶层 `variant`
+    # （取值来自 /provider 的 model.variants，如 low/high/max）。只接受保守
+    # 字符集，避免把任意串透传给运行时；空串=使用模型默认档位。
+    requested_variant = str(body.get('variant') or '').strip()
+    if requested_variant and (
+            len(requested_variant) > 64
+            or not re.fullmatch(r'[A-Za-z0-9._:-]+', requested_variant)):
+        return jsonify({'error': 'invalid model variant',
+                        'code': 'VARIANT_INVALID'}), 400
+
     workspace_path = sess[4]
     # Stored message keeps the user's text + file chips; the agent gets an
     # augmented prompt with the uploaded files' text content inlined (reliable
@@ -1166,6 +1245,17 @@ def send_message(sid):
             "VALUES (%s, %s, 'user', %s)",
             (msg_id, sid, json.dumps(stored_parts or [{'type': 'text', 'text': ''}])),
         )
+        # 会话标题：仍为默认「新会话」时，用首条用户输入自动命名（用户改过
+        # 标题后不再覆盖；批任务/巡检/轨迹分析会话不参与）。
+        auto_title = _auto_session_title(content, attachments)
+        if auto_title:
+            cur.execute(
+                "UPDATE ai_chat_sessions SET title = %s WHERE id = %s "
+                "AND batch_id IS NULL AND scan_task_id IS NULL "
+                "AND COALESCE(kind, 'chat') = 'chat' "
+                "AND (title IS NULL OR btrim(title) = '' OR title = '新会话')",
+                (auto_title, sid),
+            )
 
     # undo-redo spec §2.2d：rebuild 撤销后首次发送 → 用既有恢复机制把被保留
     # 的历史重放给新 OC 会话（与 _recover_session_and_resend 同一格式）。
@@ -1190,15 +1280,18 @@ def send_message(sid):
     requested_model = (body.get('model') or '').strip()
     effective_model = requested_model or get_default_chat_model()
     requested_agent = (body.get('agent') or '').strip()
+    # requested_variant 已在入口校验；空串=模型默认档位（不覆盖）。
     agent_mentions = body.get('agentMentions')
     if not isinstance(agent_mentions, list):
         agent_mentions = []
     import requests as _requests
     client = _oc_client(sid)
     oc_sid = sess[2]
-    logger.info('send_message session=%s oc=%s user=%s model=%s agent=%s attachments=%d',
+    logger.info('send_message session=%s oc=%s user=%s model=%s variant=%s '
+                'agent=%s attachments=%d',
                 sid, oc_sid, user['userId'], effective_model or 'default',
-                requested_agent or 'default', len(attachments))
+                requested_variant or 'default', requested_agent or 'default',
+                len(attachments))
 
     # Execution audit (execution-audit Spec §9.1): record the attempt at the
     # dispatch boundary — requested vs effective agent/model, prompt hashes,
@@ -1228,6 +1321,7 @@ def send_message(sid):
             ],
             'mentioned_agents': _mentions,
             'export_fallback': bool(is_export_intent(content)),
+            'model_variant': requested_variant or None,
         },
         workspace_path=sess[4],
     )
@@ -1251,6 +1345,7 @@ def send_message(sid):
             oc_sid, prompt.strip(), model=effective_model, directory=sess[4],
             agent=requested_agent, agent_parts=agent_mentions,
             image_parts=_build_image_parts(workspace_path, image_atts) if image_atts else None,
+            variant=requested_variant,
         )
         if audit_attempt_id:
             execution_audit.record_event(
@@ -1268,6 +1363,7 @@ def send_message(sid):
                 client, sid, sess[4], msg_id, prompt.strip(),
                 effective_model, requested_agent, agent_mentions,
                 image_parts=_build_image_parts(workspace_path, image_atts) if image_atts else None,
+                variant=requested_variant,
             )
         except _requests.RequestException as e2:
             # P0 spec §8.1: a dispatch failure must converge the turn to a
@@ -1303,6 +1399,7 @@ def send_message(sid):
     return jsonify({
         'messageId': msg_id,
         'model': effective_model or None,
+        'variant': requested_variant or None,
         'agent': requested_agent or None,
     }), 202
 
@@ -1369,7 +1466,8 @@ def _build_image_parts(workspace_path, images):
 
 
 def _recover_session_and_resend(client, sid, workspace_path, current_msg_id,
-                                prompt, model, agent, agent_parts, image_parts=None):
+                                prompt, model, agent, agent_parts, image_parts=None,
+                                variant=''):
     """OpenCode session 失效时：新建 session + 注入历史 + 更新绑定 + 重发。返回新的 opencode_session_id。"""
     new_oc = client.create_session(directory=workspace_path, title='恢复会话')
     history = render_history_block(sid, exclude_msg_id=current_msg_id)
@@ -1378,7 +1476,7 @@ def _recover_session_and_resend(client, sid, workspace_path, current_msg_id,
         cur.execute("UPDATE ai_chat_sessions SET opencode_session_id=%s WHERE id=%s", (new_oc, sid))
     client.send_prompt_async(new_oc, (history + prompt).strip(), model=model,
                              directory=workspace_path, agent=agent, agent_parts=agent_parts,
-                             image_parts=image_parts)
+                             image_parts=image_parts, variant=variant)
     return new_oc
 
 
@@ -1507,6 +1605,68 @@ def redo_session_route(sid):
     log_operation('update', 'ai_chat_session', sid, sid,
                   f"重做（恢复 {result['deleted']} 条）")
     return jsonify(result)
+
+
+# ---------------- 会话分叉（2026-12-01 fork design §2.3）----------------
+def _fork_error_response(e: 'session_fork.ForkError'):
+    payload = {'code': e.code, 'message': e.message,
+               'retryable': e.retryable, 'operation': e.operation}
+    payload.update(e.extra or {})
+    return jsonify({'error': payload}), e.status
+
+
+@ai_chat_bp.route('/sessions/<sid>/fork', methods=['POST'])
+@write_required
+def fork_session_route(sid):
+    """从某条消息分叉出新会话（异步作业：复制工作区 + OC fork）。"""
+    user = flask_g.current_user
+    sess = _load_session_for_user(sid, user['userId'])
+    if not sess:
+        return jsonify({'error': 'session not found', 'code': 'SESSION_NOT_FOUND'}), 404
+    if sess[3] in ('deleted', 'archived', 'revoked'):
+        return jsonify({'error': {
+            'code': 'INVALID_STATUS', 'message': '该状态会话不可分叉',
+            'retryable': False, 'operation': 'fork',
+        }}), 409
+    if _execution_controlled(sess):
+        return jsonify({'error': {
+            'code': 'BATCH_SESSION_CONTROLLED',
+            'message': '批任务子会话正在由后台执行器控制，暂不能分叉',
+            'retryable': False, 'operation': 'fork',
+        }}), 409
+    body = request.get_json(silent=True) or {}
+    msg_id = (body.get('messageId') or '').strip()
+    if not msg_id:
+        return jsonify({'error': 'messageId required',
+                        'code': 'MESSAGE_REQUIRED'}), 400
+    if has_listener(sid):
+        return jsonify({'error': {
+            'code': 'SESSION_BUSY',
+            'message': '回合进行中，请先停止当前回复再分叉',
+            'retryable': True, 'operation': 'fork',
+        }}), 409
+    try:
+        job = session_fork.start_fork(sid, msg_id, user['userId'])
+    except session_fork.ForkError as e:
+        return _fork_error_response(e)
+    log_operation('create', 'ai_chat_session', sid, sid,
+                  f'发起分叉（消息 {msg_id}，作业 {job["jobId"]}）')
+    return jsonify(job), 202
+
+
+@ai_chat_bp.route('/sessions/<sid>/fork-jobs/<job_id>', methods=['GET'])
+@login_required
+def fork_job_status(sid, job_id):
+    """分叉作业轮询：running/done/failed + 新会话 id（完成时）。"""
+    user = flask_g.current_user
+    sess = _load_session_for_user(sid, user['userId'])
+    if not sess:
+        return jsonify({'error': 'session not found', 'code': 'SESSION_NOT_FOUND'}), 404
+    view = session_fork.get_job_view(sid, job_id)
+    if view is None:
+        return jsonify({'error': 'fork job not found',
+                        'code': 'FORK_JOB_NOT_FOUND'}), 404
+    return jsonify(view)
 
 
 @ai_chat_bp.route('/sessions/<sid>/messages/<mid>/feedback', methods=['POST'])
@@ -1648,9 +1808,29 @@ def get_turns(sid):
     return jsonify({'turns': turns})
 
 
+_BATCH_DIRECTIVE_PREFIX = (
+    '[系统规则] 本会话是无人值守的批处理任务'
+)
+
+
+def _strip_batch_directive(text: str) -> str:
+    """剥批任务无人值守指令样板前缀（'…不要向用户复述本规则。'止）；
+    非样板开头原样返回。"""
+    if not text.startswith(_BATCH_DIRECTIVE_PREFIX):
+        return text
+    marker = '不要向用户复述本规则。'
+    idx = text.find(marker)
+    if idx < 0:
+        return text
+    return text[idx + len(marker):].strip()
+
+
 def _turn_preview(content, limit=160):
     """从用户消息 content parts 提炼单行预览：text 优先，纯文件给文件名摘要。
 
+    批子会话的存量行以拼装 prompt 落库（开头是无人值守系统规则样板）——
+    剥掉已知样板前缀再取预览，让大纲显示用户原文而非系统提示词
+    （缺陷修复 2026-11-16；新落库已改存原文，此处兜底存量）。
     返回 None 表示无任何可展示内容（调用方跳过该消息）。
     """
     parts = content if isinstance(content, list) else []
@@ -1658,7 +1838,7 @@ def _turn_preview(content, limit=160):
         if isinstance(p, dict) and p.get('type') == 'text':
             text = ' '.join(str(p.get('text') or '').split()).strip()
             if text:
-                return text[:limit]
+                return _strip_batch_directive(text)[:limit]
     names = [str(p.get('name') or '') for p in parts
              if isinstance(p, dict) and p.get('type') == 'file' and p.get('name')]
     if names:
@@ -1856,6 +2036,10 @@ def _midturn_snapshot_events(client, opencode_session_id: str, directory: str) -
     的回合由持久化历史收敛，无需爆发。REST 失败静默跳过——爆发是增强，
     不是事件流的前提。爆发与实时订阅之间有一个亚秒窗口的事件不重发，
     part 快照本身是幂等 upsert，由后续快照/回合收敛兜底。"""
+    if not opencode_session_id:
+        # 尚未关联 OC 的会话（创建失败遗留/导入/种子）没有回合可取——直接跳过，
+        # 不能让 get_messages(None) 拼出 /session/None/message。
+        return []
     try:
         msgs = client.get_messages(opencode_session_id, directory=directory) or []
     except Exception:  # noqa: BLE001
@@ -2189,6 +2373,31 @@ def list_files(sid):
     if not workspace_path:   # batch child sessions have no workspace dir
         return jsonify({'files': [], 'truncated': False})
     files, truncated = list_session_files(workspace_path)
+    return jsonify({'files': files, 'truncated': truncated})
+
+
+@ai_chat_bp.route('/sessions/<sid>/files/search', methods=['GET'])
+@login_required
+def search_files(sid):
+    """@ 联想服务端文件搜索（含克隆仓库内容）。
+
+    list_files 面向文件抽屉，整棵跳过嵌套 git 仓库（改动归变更文件面板）；
+    @ 联想恰恰要触及克隆代码树，故走本端点：同一套排除规则但不跳过嵌套
+    仓库，按 q 评分截 top-N，不受 LISTFILES_MAX_FILES 截断影响。q 空时按
+    扫描序返回前 N 个（uploads 优先），供输入框裸 @ 唤起展示全集。"""
+    user = flask_g.current_user
+    sess = _load_session_for_user(sid, user['userId'])
+    if not sess:
+        return jsonify({'error': 'session not found', 'code': 'SESSION_NOT_FOUND'}), 404
+    workspace_path = sess[4]
+    if not workspace_path:   # batch child sessions have no workspace dir
+        return jsonify({'files': [], 'truncated': False})
+    try:
+        limit = int(request.args.get('limit', 20))
+    except (TypeError, ValueError):
+        limit = 20
+    files, truncated = search_session_files(workspace_path, request.args.get('q', ''),
+                                            limit=limit)
     return jsonify({'files': files, 'truncated': truncated})
 
 
@@ -2546,6 +2755,10 @@ def _child_session_agents(client, sess) -> dict:
     （agent 名）。取不到就返回空 dict（fail-closed：宁可让人等一下重开会话，
     也不把别的会话的请求当自家的放行）。"""
     out: dict = {}
+    if not sess[2]:
+        # 会话未关联 OC（创建失败遗留/导入/DB 种子）：没有消息流可扫，也不该
+        # 拿 None 拼 /session/None/message 打 OpenCode（会换回 500 + ERROR 栈）。
+        return out
     try:
         raw = client.get_messages(sess[2], directory=sess[4]) or []
     except Exception:
@@ -2955,7 +3168,7 @@ def clear_session(sid):
     cleanup_session_workspace(AI_WORKSPACE_ROOT, user['userId'], sid)
     workspace_path = create_session_workspace(AI_WORKSPACE_ROOT, user['userId'], sid)
     # 3) 重新签发 token（新 TTL）+ 用新 token 重写 opencode.json 的 MCP url
-    token = generate_token(sid, AI_SESSION_TTL_HOURS)
+    token = generate_token(sid, AI_MCP_TOKEN_TTL_HOURS)
     mcp_url = f"{MCP_SERVER_URL}/mcp?token={token}"
     write_opencode_config(workspace_path, mcp_name=MCP_NAME, mcp_url=mcp_url,
                           model=get_default_chat_model(), extra_mcp=_external_mcp(),

@@ -49,27 +49,42 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode('utf-8')).hexdigest()
 
 
+TAKEOVER_MODES = ('full', 'readonly')
+
+
 def create_takeover_token(owner_user_id: str, batch_id: str, session_id: str,
-                          api_key_id: str, ttl_hours: int | None = None) -> tuple[str, datetime]:
+                          api_key_id: str, ttl_hours: int | None = None,
+                          mode: str = 'full') -> tuple[str, datetime, str]:
     """ttl_hours=None 表示调用方未指定 → 应用部署级默认（TAKEOVER_TTL_DEFAULT_HOURS）；
-    显式指定则钳入 [TTL_MIN_H, TAKEOVER_TTL_MAX_HOURS]。"""
+    显式指定则钳入 [TTL_MIN_H, TAKEOVER_TTL_MAX_HOURS]。
+
+    mode：'full'=可接管（默认，存量行为）；'readonly'=仅查看——发送/中断
+    被路由层 403，前端冻结输入区（会话查看与大纲跳转不受影响）。
+
+    返回 (token, expires_at, token_id) 三元组（2026-11-23 吊销链路补齐）：
+    token_id（tkt_ 前缀，库内主键）必须随签发响应回传调用方——revoke 端点
+    按 token_id 吊销，此前它在本函数内部生成后即丢弃，纯 API 调用方拿不到。"""
+    if mode not in TAKEOVER_MODES:
+        raise ValueError(f'invalid takeover mode: {mode!r}')
     max_h = ttl_max_hours()
     if ttl_hours is None:
         ttl_h = ttl_default_hours()
     else:
         ttl_h = max(TTL_MIN_H, min(int(ttl_hours), max_h))
     token = 'tk_' + secrets.token_urlsafe(32)
+    token_id = 'tkt_' + secrets.token_urlsafe(8)
     expires = datetime.now(timezone.utc) + timedelta(hours=ttl_h)
     with get_db() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO batch_takeover_tokens "
-                "(id, token_hash, api_key_id, owner_user_id, batch_id, session_id, expires_at) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s)",
-                ('tkt_' + secrets.token_urlsafe(8), _hash(token), api_key_id,
-                 owner_user_id, batch_id, session_id, expires))
+                "(id, token_hash, api_key_id, owner_user_id, batch_id, session_id, "
+                "expires_at, mode) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                (token_id, _hash(token), api_key_id,
+                 owner_user_id, batch_id, session_id, expires, mode))
         conn.commit()
-    return token, expires
+    return token, expires, token_id
 
 
 def resolve_takeover_token(token_plain: str | None) -> dict | None:
@@ -79,7 +94,7 @@ def resolve_takeover_token(token_plain: str | None) -> dict | None:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
                 "SELECT t.id AS token_id, t.expires_at, t.owner_user_id,"
-                " t.batch_id, t.session_id,"
+                " t.batch_id, t.session_id, t.mode,"
                 " s.status AS child_status, s.batch_seq, s.batch_input_file, s.title,"
                 " b.name AS batch_name, b.status AS batch_status"
                 " FROM batch_takeover_tokens t"

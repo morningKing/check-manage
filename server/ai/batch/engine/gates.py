@@ -451,6 +451,15 @@ class WorkerGatesMixin:
         footer = ('\n不要为这些 agent 新建全新会话重复已完成的工作。'
                   '对同一 agent 的多次委派必须严格串行：上一次委派完全结束后才能发起'
                   '下一次（并行委派会绕过会话复用机制，导致上下文丢失）。\n\n')
+        if self._background_enabled:
+            # 后台子代理开启后，OC 的 BackgroundJob.extend 允许在上一次委派
+            # 尚未结束时用同一 task_id 追加（排队执行），这是能力本身依赖的
+            # 语义；旧措辞会误导模型把这条路径当成违规。
+            footer = ('\n不要为这些 agent 新建全新会话重复已完成的工作。'
+                      '对同一 agent 的多次委派必须携带同一个 task_id；上一次委派'
+                      '尚未结束时，追加内容会由 OpenCode 排队到同一后台任务，'
+                      '不会丢失上下文。禁止不带 task_id 的并行委派——那会新建'
+                      '会话并丢失上下文。\n\n')
         return header + '\n'.join(lines) + footer
 
     def _audit_reuse_violations(self, session_id: str, batch_id: str | None,

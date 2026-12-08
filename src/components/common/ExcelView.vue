@@ -8,10 +8,17 @@
  *   与编辑对话框一致的更新链路落库（单字段 + _version 乐观锁）
  * - 支持列筛选、列宽拖拽、冻结窗格
  * - 双击单元格触发导航事件（可编辑标量列的双击进入单元格编辑，不导航）
- * - 支持跨路由及刷新后的状态缓存（筛选、样式等，存储在 sessionStorage）
+ * - 格式状态（着色/列宽/冻结/合并/筛选）提取为「格式叠加层」：
+ *   本地 sessionStorage 快速恢复 + 服务端按 (用户, 页面) 持久化，跨设备/刷新保留；
+ *   数据永远用最新拉取结果重建，格式按坐标叠加，不把旧快照的数据值带旧。
  */
 <template>
-  <div class="excel-view">
+  <div ref="excelRootRef" class="excel-view" :data-format-applied="appliedCellCount">
+    <!-- 等待服务端/本地格式状态时的轻量占位（数据已就绪，仅差格式合并） -->
+    <div v-if="!workbookReady" class="excel-state-loading">
+      <span class="excel-state-loading__spinner" aria-hidden="true"></span>
+      <span>正在加载 Excel 视图…</span>
+    </div>
     <!-- Univer 容器 -->
     <div ref="univerContainerRef" class="univer-container"></div>
   </div>
@@ -29,8 +36,14 @@ import {
   formatCellValue,
   parseCellEdit,
   cellToTarget,
-  isEditableControlType
+  isEditableControlType,
+  extractFormatState,
+  applyFormatState,
+  mergeFormatStates,
+  countStyledCells,
+  type ExcelFormatState
 } from '@/utils/univerHelper'
+import { getExcelViewState, saveExcelViewState } from '@/api/excelViewState'
 
 // 导入 Univer 样式
 import '@univerjs/preset-sheets-core/lib/index.css'
@@ -43,18 +56,25 @@ import sheetsCoreZhCN from '@univerjs/preset-sheets-core/lib/locales/zh-CN'
 // @ts-ignore - locale files exist at runtime
 import sheetsFilterZhCN from '@univerjs/preset-sheets-filter/lib/locales/zh-CN'
 
-// ==================== sessionStorage 快照缓存 ====================
+// ==================== 本地格式缓存（sessionStorage 快速路径/离线兜底） ====================
 
 const CACHE_PREFIX = 'check-manage:excel-snapshot:'
 const CACHE_INDEX_KEY = 'check-manage:excel-snapshot-index'
 const MAX_CACHE_ENTRIES = 20
+/** 格式变更后多久落一次（合并连续操作，避免每次点工具栏都做整簿快照） */
+const FORMAT_SAVE_DEBOUNCE_MS = 1000
+/** 与服务端 excel_view_states 的 2MB 上限对齐 */
+const MAX_STATE_BYTES = 2 * 1024 * 1024
 
-interface CacheEntry {
-  snapshot: any
-  dataHash: string
+interface LocalFormatEntry {
+  /** 格式叠加层（新形态） */
+  format: ExcelFormatState
+  savedAt: number
+  /** 上次服务端保存失败，下次加载优先用本地 */
+  pending?: boolean
 }
 
-/** 生成数据 hash（简单基于记录数和第一条数据） */
+/** 生成数据 hash（简单基于记录数和第一条数据）——只用于判断是否重建 workbook */
 function generateDataHash(data: DynamicRecord[]): string {
   if (data.length === 0) return 'empty'
   const first = data[0]
@@ -76,25 +96,44 @@ function writeCacheIndex(index: string[]) {
   sessionStorage.setItem(CACHE_INDEX_KEY, JSON.stringify(index))
 }
 
-/** 从 sessionStorage 读取缓存 */
-function readSnapshotCache(collectionId: string): CacheEntry | null {
+/**
+ * 读取本地格式缓存。
+ * 兼容历史形态 { snapshot, dataHash }：从完整快照里抽取格式层（旧版本的
+ * 着色等格式不丢），新形态直接返回。
+ */
+function readLocalFormat(): LocalFormatEntry | null {
+  if (!props.collectionId) return null
   try {
-    const raw = sessionStorage.getItem(CACHE_PREFIX + collectionId)
-    return raw ? JSON.parse(raw) : null
+    const raw = sessionStorage.getItem(CACHE_PREFIX + props.collectionId)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (parsed?.format && typeof parsed.format === 'object') {
+      return parsed as LocalFormatEntry
+    }
+    if (parsed?.snapshot) {
+      const format = extractFormatState(parsed.snapshot)
+      return format ? { format, savedAt: 0 } : null
+    }
+    return null
   } catch {
     return null
   }
 }
 
-/** 写入缓存并维护 LRU */
-function writeSnapshotCache(collectionId: string, entry: CacheEntry) {
+/** 写入本地格式缓存并维护 LRU */
+function writeLocalFormat(format: ExcelFormatState, flags: { pending?: boolean } = {}) {
+  if (!props.collectionId) return
+  const entry: LocalFormatEntry = {
+    format,
+    savedAt: Date.now(),
+    pending: !!flags.pending
+  }
   try {
-    const json = JSON.stringify(entry)
-    sessionStorage.setItem(CACHE_PREFIX + collectionId, json)
+    sessionStorage.setItem(CACHE_PREFIX + props.collectionId, JSON.stringify(entry))
 
     // 更新 LRU 索引：将当前 id 提到最前
-    const index = readCacheIndex().filter(id => id !== collectionId)
-    index.unshift(collectionId)
+    const index = readCacheIndex().filter(id => id !== props.collectionId)
+    index.unshift(props.collectionId)
 
     // 淘汰超出上限的旧条目
     while (index.length > MAX_CACHE_ENTRIES) {
@@ -113,9 +152,9 @@ function writeSnapshotCache(collectionId: string, entry: CacheEntry) {
     const trimmed = index.slice(0, half)
     writeCacheIndex(trimmed)
     try {
-      sessionStorage.setItem(CACHE_PREFIX + collectionId, JSON.stringify(entry))
+      sessionStorage.setItem(CACHE_PREFIX + props.collectionId, JSON.stringify(entry))
     } catch {
-      // 仍然失败则放弃缓存
+      // 仍然失败则放弃缓存（格式仍已尝试推服务端）
     }
   }
 }
@@ -167,11 +206,25 @@ const emit = defineEmits<{
 
 // ==================== State ====================
 
+const excelRootRef = ref<HTMLElement>()
 const univerContainerRef = ref<HTMLElement>()
 // @ts-ignore used for cleanup reference
 let univerInstance: any = null // eslint-disable-line @typescript-eslint/no-unused-vars
 let univerAPI: any = null
 let currentDataHash = ''
+/** 当前生效的格式叠加层（内存态；每次保存时刷新） */
+let currentFormat: ExcelFormatState | null = null
+/** 当前 workbook 构建时的行/列数（含表头/序号列）：捕获合并时界定「范围内」 */
+let workbookBounds = { rowCount: 0, columnCount: 0 }
+/** 格式事件防抖计时器 */
+let formatSaveTimer: ReturnType<typeof setTimeout> | null = null
+/** 是否已有 workbook 可展示（等待格式状态合并完成） */
+const workbookReady = ref(false)
+/** 初始格式/服务端状态加载中：期间忽略 data watch 的重建与格式捕获，避免
+ *  用「尚未叠加格式的临时 workbook」覆盖服务端状态（首帧竞态） */
+let initializing = true
+/** 已叠加的样式单元格数（供 E2E/排查观察，不参与业务逻辑） */
+const appliedCellCount = ref(0)
 
 // ==================== Lifecycle ====================
 
@@ -179,24 +232,28 @@ onMounted(() => {
   if (univerContainerRef.value) {
     initUniver()
   }
-  window.addEventListener('beforeunload', saveSnapshotToCache)
+  window.addEventListener('beforeunload', handleBeforeUnload)
 })
 
 onBeforeUnmount(() => {
-  // 保存快照到缓存
-  saveSnapshotToCache()
-  window.removeEventListener('beforeunload', saveSnapshotToCache)
+  // 保存最后一次格式（本地同步 + 服务端异步），再销毁实例
+  captureAndPersist()
+  if (formatSaveTimer) {
+    clearTimeout(formatSaveTimer)
+    formatSaveTimer = null
+  }
+  window.removeEventListener('beforeunload', handleBeforeUnload)
   disposeUniver()
 })
 
-// 监听数据变化，重新加载 workbook（仅当数据实际变化时）
+// 监听数据变化，重新加载 workbook（仅当数据实际变化时）。
+// 样式不随数据重建丢失：重建后会用 currentFormat 重新叠加。
 watch(() => props.data, (newData) => {
-  if (!univerAPI) return
+  if (!univerAPI || initializing) return
 
   const newHash = generateDataHash(newData)
   // 如果数据 hash 变化，才重新加载
   if (newHash !== currentDataHash) {
-    currentDataHash = newHash
     reloadWorkbook()
   }
 }, { deep: false })
@@ -232,9 +289,6 @@ function initUniver() {
   univerInstance = _univer
   univerAPI = api
 
-  // 加载初始数据（优先使用缓存）
-  loadWorkbook()
-
   // 设置编辑门禁（只读或按字段放行）
   setupEditGate()
 
@@ -243,75 +297,72 @@ function initUniver() {
 
   // 监听单元格双击事件
   setupCellClickListener()
+
+  // 监听格式变更，防抖持久化
+  setupFormatChangeListeners()
+
+  // 异步加载格式状态（本地兜底 + 服务端权威），再创建 workbook
+  void loadInitialWorkbook()
 }
 
 /**
- * 加载 Workbook 数据
+ * 加载初始格式并创建 workbook。
+ *
+ * 顺序：本地「上次保存失败(pending)」→ 服务端 → 本地 → 无格式。
+ * 服务端不可用/未升级时静默回退本地缓存；服务端有状态时本地只做快速路径，
+ * 跨设备以服务端为准。
  */
-function loadWorkbook() {
+async function loadInitialWorkbook() {
   if (!univerAPI) return
 
-  const dataHash = generateDataHash(props.data)
-  currentDataHash = dataHash
+  const local = readLocalFormat()
+  let remote: ExcelFormatState | null = null
+  if (props.collectionId) {
+    try {
+      const resp = await getExcelViewState(props.collectionId)
+      remote = (resp?.state as ExcelFormatState) || null
+    } catch (e) {
+      console.warn('读取 Excel 视图格式失败，使用本地缓存:', e)
+    }
+  }
+  if (!univerAPI) return // 组件已卸载
 
-  // 检查是否有缓存
-  const cached = props.collectionId ? readSnapshotCache(props.collectionId) : null
+  const chosen = local?.pending ? local.format : (remote ?? local?.format ?? null)
+  currentFormat = chosen
+  initializing = false
+  createWorkbookWithCurrentData()
+  workbookReady.value = true
 
-  if (cached && cached.dataHash === dataHash) {
-    // 数据未变化，恢复快照（保留筛选、样式等）
-    univerAPI.createWorkbook(cached.snapshot)
-  } else {
-    // 数据变化或无缓存，创建新 workbook
-    const workbookData = buildWorkbookData(props.fields, props.data)
-    univerAPI.createWorkbook(workbookData)
+  if (remote) {
+    // 服务端状态是权威：同步回本地（清掉可能残留的 pending 标记）
+    writeLocalFormat(remote, { pending: false })
+  }
+  if (local?.pending && chosen) {
+    // 上次保存失败：优先用本地，并补推服务端
+    void pushState(chosen)
+  } else if (!remote && local?.format) {
+    // 服务端还没有该页的状态（首次启用/服务端清空）：把本地格式补传一次
+    void pushState(local.format)
   }
 }
 
-/**
- * 保存快照到缓存
- */
-function saveSnapshotToCache() {
-  if (!univerAPI || !props.collectionId) return
-
-  const activeWorkbook = univerAPI.getActiveWorkbook()
-  if (!activeWorkbook) return
-
-  try {
-    const snapshot = activeWorkbook.save()
-    writeSnapshotCache(props.collectionId, {
-      snapshot,
-      dataHash: currentDataHash
-    })
-  } catch (e) {
-    console.warn('Failed to save Excel snapshot:', e)
-  }
-}
-
-/**
- * 重新加载 Workbook（数据变化时）
- */
-function reloadWorkbook() {
+/** 用当前最新数据 + 当前格式重建 workbook */
+function createWorkbookWithCurrentData() {
   if (!univerAPI) return
+  // 防御：数据 watch 可能先于初始格式加载创建过临时 workbook，
+  // Univer 不允许同 id 重复 create，先销毁旧的再建。
+  const existing = univerAPI.getActiveWorkbook()
+  if (existing) univerAPI.disposeUnit(existing.getId())
 
-  // 销毁旧的 workbook
-  const activeWorkbook = univerAPI.getActiveWorkbook()
-  if (activeWorkbook) {
-    univerAPI.disposeUnit(activeWorkbook.getId())
+  currentDataHash = generateDataHash(props.data)
+  const visibleFieldCount = props.fields.filter(f => !f.hidden).length
+  workbookBounds = {
+    rowCount: props.data.length + 1,
+    columnCount: visibleFieldCount + 1
   }
-
-  // 加载新数据（编辑门禁/提交监听在 initUniver 注册一次即可，
-  // 回调内动态读取 props，数据重载无需重复注册，避免重复回写）
-  loadWorkbook()
-}
-
-/**
- * 该单元格是否允许编辑：数据区（非表头/序号列）+ 标量字段。
- * 引用字段展开出的继承虚拟列（disabled=true）同样是派生展示，不在回写范围。
- */
-function isEditableCell(row: number, col: number): boolean {
-  const target = cellToTarget(row, col, props.fields, props.data)
-  if (!target || target.field.disabled) return false
-  return isEditableControlType(target.field.controlType)
+  const base = buildWorkbookData(props.fields, props.data)
+  univerAPI.createWorkbook(applyFormatState(base, currentFormat))
+  appliedCellCount.value = countStyledCells(currentFormat)
 }
 
 /**
@@ -391,6 +442,178 @@ function setupCellClickListener() {
 }
 
 /**
+ * 监听格式相关事件 → 防抖保存。
+ *
+ * - SheetValueChanged：着色/字体/边框/对齐/数字格式（都走 set-range-values mutation）
+ * - SheetSkeletonChanged：列宽/行高/隐藏列行
+ * - SheetRangeFiltered / SheetRangeFilterCleared：筛选条件
+ * - CommandExecuted 里匹配 frozen/merge 的命令：冻结/合并（无专属事件）
+ *
+ * 事件名按 preset 组合可能缺失，逐个判空注册，避免初始化直接报错。
+ */
+function setupFormatChangeListeners() {
+  if (!univerAPI) return
+  const events = univerAPI.Event || {}
+
+  const listen = (name: string, handler: (params?: any) => void = scheduleFormatSave) => {
+    const ev = events[name]
+    if (!ev) return
+    try {
+      univerAPI.addEvent(ev, handler)
+    } catch {
+      // 某些 preset 组合下事件未注册：忽略，兜底仍会在切视图/卸载时保存
+    }
+  }
+
+  listen('SheetValueChanged')
+  listen('SheetSkeletonChanged')
+  listen('SheetRangeFiltered')
+  listen('SheetRangeFilterCleared')
+  listen('CommandExecuted', (params: any) => {
+    const id = String(params?.id || '')
+    if (/frozen|merge/i.test(id)) scheduleFormatSave()
+  })
+}
+
+/** 格式变更防抖：连续操作只在停手 1s 后做一次整簿提取 */
+function scheduleFormatSave() {
+  if (formatSaveTimer) clearTimeout(formatSaveTimer)
+  formatSaveTimer = setTimeout(() => {
+    formatSaveTimer = null
+    captureAndPersist()
+  }, FORMAT_SAVE_DEBOUNCE_MS)
+}
+
+/**
+ * 提取当前 workbook 的格式叠加层并持久化：内存 → 本地 → 服务端。
+ * options.unload=true 时（页面关闭/刷新）改用 keepalive fetch，尽力在
+ * 卸载过程中把最后状态送给服务端。
+ */
+function captureAndPersist(options: { unload?: boolean } = {}) {
+  if (!univerAPI || initializing) return
+  const activeWorkbook = univerAPI.getActiveWorkbook()
+  if (!activeWorkbook) return
+
+  let state: ExcelFormatState | null = null
+  try {
+    const extracted = extractFormatState(activeWorkbook.save())
+    // 与内存态合并：当前 workbook 建得比数据早（首帧空数据竞态）时，
+    // 不能把范围外的历史样式/列宽当成「用户清除」而丢掉
+    state = extracted ? mergeFormatStates(currentFormat, extracted, workbookBounds) : null
+  } catch (e) {
+    console.warn('提取 Excel 格式状态失败:', e)
+    return
+  }
+  if (!state) return
+
+  currentFormat = state
+  appliedCellCount.value = countStyledCells(state)
+  writeLocalFormat(state, { pending: !!props.collectionId })
+
+  if (!props.collectionId) return
+  if (options.unload) {
+    pushStateKeepalive(state)
+  } else {
+    void pushState(state)
+  }
+}
+
+/**
+ * 推送格式状态到服务端。
+ *
+ * 串行化：格式事件防抖之外的「切视图 flush」可能与在途请求重叠，并发 PUT
+ * 到达顺序不定会让旧状态覆盖新状态——这里排队，始终按产生顺序写。
+ * 成功清 pending；失败保留本地 pending 供下次进入优先恢复。
+ */
+let pushInFlight = false
+let queuedPush: ExcelFormatState | null = null
+
+async function pushState(state: ExcelFormatState) {
+  if (!props.collectionId) return
+  if (isOversize(state)) {
+    console.warn('Excel 格式状态超过 2MB，已跳过服务端保存（本地缓存仍保留）')
+    return
+  }
+  queuedPush = state
+  if (pushInFlight) return
+  pushInFlight = true
+  let lastAttempt: ExcelFormatState | null = null
+  try {
+    while (queuedPush) {
+      const next = queuedPush
+      queuedPush = null
+      lastAttempt = next
+      await saveExcelViewState(props.collectionId, next)
+      writeLocalFormat(next, { pending: false })
+    }
+  } catch (e) {
+    const failed = queuedPush || lastAttempt
+    if (failed) writeLocalFormat(failed, { pending: true })
+    queuedPush = null
+    console.warn('Excel 格式保存到服务端失败（已保留本地缓存）:', e)
+  } finally {
+    pushInFlight = false
+  }
+}
+
+/** 卸载期的尽力推送（keepalive 允许请求在页面销毁后继续） */
+function pushStateKeepalive(state: ExcelFormatState) {
+  if (!props.collectionId || isOversize(state)) return
+  const token = readAuthToken()
+  if (!token) return
+  try {
+    void fetch(`/api/excel-view-states/${encodeURIComponent(props.collectionId)}`, {
+      method: 'PUT',
+      keepalive: true,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify({ state })
+    }).catch(() => {
+      // 卸载期失败无需提示：本地缓存已落，下次进入会补推
+    })
+  } catch {
+    // fetch 不可用（极老浏览器）时忽略
+  }
+}
+
+/** 从 localStorage 读取 token（与 request.ts 的解析逻辑保持一致） */
+function readAuthToken(): string | null {
+  const raw = localStorage.getItem('check-manage:token')
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw)
+    if (typeof parsed === 'string' && parsed) return parsed
+  } catch {
+    return raw
+  }
+  return null
+}
+
+function isOversize(state: ExcelFormatState): boolean {
+  try {
+    return JSON.stringify(state).length > MAX_STATE_BYTES
+  } catch {
+    return true
+  }
+}
+
+function handleBeforeUnload() {
+  captureAndPersist({ unload: true })
+}
+
+/**
+ * 该单元格是否允许编辑：数据区（非表头/序号列）+ 标量字段。
+ * 引用字段展开出的继承虚拟列（disabled=true）同样是派生展示，不在回写范围。
+ */
+function isEditableCell(row: number, col: number): boolean {
+  const target = cellToTarget(row, col, props.fields, props.data)
+  if (!target || target.field.disabled) return false
+  return isEditableControlType(target.field.controlType)
+}
+
+/**
  * 处理单元格双击
  */
 function handleCellDoubleClick() {
@@ -464,6 +687,23 @@ function handleCellDoubleClick() {
 }
 
 /**
+ * 重新加载 Workbook（数据变化时）
+ *
+ * 先捕获旧 workbook 的格式（落入 currentFormat/本地/服务端），再用新数据 +
+ * currentFormat 重建，保证「着色不因数据刷新而丢」。
+ */
+function reloadWorkbook() {
+  if (!univerAPI) return
+
+  captureAndPersist()
+
+  // 销毁与重建统一由 createWorkbookWithCurrentData 处理（含 dispose），
+  // 编辑门禁/提交监听/格式监听在 initUniver 注册一次即可，
+  // 回调内动态读取 props，数据重载无需重复注册，避免重复回写
+  createWorkbookWithCurrentData()
+}
+
+/**
  * 销毁 Univer 实例
  */
 function disposeUniver() {
@@ -473,6 +713,11 @@ function disposeUniver() {
 
   univerInstance = null
   univerAPI = null
+  currentFormat = null
+  if (formatSaveTimer) {
+    clearTimeout(formatSaveTimer)
+    formatSaveTimer = null
+  }
 }
 
 // 暴露方法（保持接口兼容）
@@ -480,8 +725,8 @@ defineExpose({
   clearAllFilters: () => {
     // Univer 的筛选通过 UI 操作，这里不需要实现
   },
-  /** 手动保存快照（供父组件在视图切换时调用） */
-  saveSnapshot: saveSnapshotToCache,
+  /** 手动保存格式（供父组件在视图切换时调用） */
+  saveSnapshot: () => captureAndPersist(),
   /**
    * 还原单元格显示文本（回写失败/版本冲突时由父组件调用，
    * 避免单元格上残留未落库的编辑值）
@@ -504,6 +749,33 @@ defineExpose({
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  position: relative;
+}
+
+.excel-state-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--el-bg-color, #fff);
+  color: var(--el-text-color-secondary, #909399);
+  font-size: 13px;
+}
+
+.excel-state-loading__spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--el-border-color-light, #e4e7ed);
+  border-top-color: var(--el-color-primary, #409eff);
+  border-radius: 50%;
+  animation: excel-state-spin 0.8s linear infinite;
+}
+
+@keyframes excel-state-spin {
+  to { transform: rotate(360deg); }
 }
 
 .univer-container {

@@ -58,7 +58,7 @@ def test_analyze_success(client, admin_headers, mock_conn):
          patch('config.get_default_chat_model', return_value={'provider': 'p', 'model': 'm'}), \
          patch('ai.skills.global_skills.inject_global_skills'), \
          patch('ai.skills.global_skills.inject_single_skill', return_value='/tmp/skill-src'), \
-         patch('ai.batch.execution_audit.create_attempt', return_value=None), \
+         patch('ai.batch.execution_audit.create_attempt', return_value=None) as create_attempt, \
          patch('ai.batch.execution_audit.save_manifests'), \
          patch('ai.batch.execution_audit.record_event'), \
          patch('ai.batch.execution_audit.finish_latest_running'), \
@@ -80,6 +80,13 @@ def test_analyze_success(client, admin_headers, mock_conn):
     # listener attaches before the prompt is dispatched (ordering fix C-2 family)
     assert ensure_listener.call_count == 1
     oc_client.send_prompt_async.assert_called_once()
+    # 子代理内部细节必须强制开启：prompt 里显式要求两个参数，避免模型
+    # 只看子代理元数据、failure_chain 停在「子代理失败」这一层。
+    prompt = oc_client.send_prompt_async.call_args.args[1]
+    assert 'include_subtasks=true' in prompt
+    assert 'include_subtask_details=true' in prompt
+    # prompt 内容变更同步 bump 审计版本
+    assert create_attempt.call_args.kwargs.get('prompt_version') == 'trace-analysis-v2'
     # prompt persisted + oc session id recorded
     executed = [c.args[0] for c in mock_conn.cursor().execute.call_args_list]
     assert any('INSERT INTO ai_chat_messages' in sql for sql in executed)

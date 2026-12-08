@@ -19,7 +19,8 @@ from flask import Blueprint, g, jsonify, request
 from auth import api_key_required, require_bound_key
 from common.api_errors import (INTERNAL_ERROR, INVALID_ARGUMENT, NOT_FOUND, err,
                               register_error_handlers)
-from ai.sessions.memory import add_memory_text, delete_memory, get_memory, list_memories
+from ai.sessions.memory_registry import (add_memory_text, delete_memory,
+                                         list_memories, unavailable_reason)
 from common.operation_log import log_api_operation
 
 open_api_memories_bp = Blueprint(
@@ -51,8 +52,9 @@ def add_my_memory():
         return err('内容不能为空', INVALID_ARGUMENT, 400)
     if len(text) > 2000:
         return err('内容过长（上限 2000 字符）', INVALID_ARGUMENT, 400)
-    if get_memory() is None:
-        return jsonify({'error': '记忆功能未配置（缺少 API Key 或未启用底层）',
+    reason = unavailable_reason()
+    if reason:
+        return jsonify({'error': reason,
                         'code': 'MEMORY_UNAVAILABLE'}), 409
     if not add_memory_text(owner, text, infer=not verbatim):
         return err('写入失败', INTERNAL_ERROR, 500)

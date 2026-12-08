@@ -78,7 +78,7 @@ def _prepare_workspace(user_id: str, session_id: str,
     # 批子会话整体不可用，模型调用被 OC 记 invalid（当日 R4 实测），账本里
     # 批会话的 check-manage_* 调用自 9-29 后为零。先写 MCP/model，再由
     # ensure_batch_permissions 幂等合并 permission 键（不动 MCP 段）。
-    from config import (AI_SESSION_TTL_HOURS, MCP_SERVER_URL,
+    from config import (AI_MCP_TOKEN_TTL_HOURS, MCP_SERVER_URL,
                         get_default_chat_model)
     from data.mcp_servers import enabled_mcp_config, internal_mcp_enabled, \
         INTERNAL_MCP_NAME as MCP_NAME
@@ -88,7 +88,7 @@ def _prepare_workspace(user_id: str, session_id: str,
     write_opencode_config(
         ws, mcp_name=_mcp_name,
         mcp_url=(f'{MCP_SERVER_URL}/mcp?token='
-                 f'{generate_token(session_id, AI_SESSION_TTL_HOURS)}'),
+                 f'{generate_token(session_id, AI_MCP_TOKEN_TTL_HOURS)}'),
         model=get_default_chat_model(),
         extra_mcp=enabled_mcp_config(reserved_names=[_mcp_name]),
         include_internal=internal_mcp_enabled())
@@ -101,12 +101,25 @@ def _prepare_workspace(user_id: str, session_id: str,
     if not staged_file_path:
         return ws
     paths = staged_file_path if isinstance(staged_file_path, list) else [staged_file_path]
+    _import_staged_files(ws, paths)
+    return ws
+
+
+def _import_staged_files(ws: str, paths: list) -> None:
+    """Copy staged input files into <ws>/uploads/ (single source for the
+    fresh-run import in _prepare_workspace AND the continue-turn attachment
+    import in _run_one — 2026-11-20; keep their semantics byte-identical).
+
+    Staged paths are stored relative to the batch root; resolve across both
+    the unified and the legacy workspace root. Raises FileNotFoundError if a
+    staged input is gone (staging swept after its 24h TTL) — callers turn
+    that into a failed child, never a silent no-attachment run.
+    """
     up = Path(ws) / 'uploads'
     up.mkdir(parents=True, exist_ok=True)
     for rel in paths:
-        # Staged paths are stored relative to the batch root. Sessions staged
-        # before the root unification still point into the legacy tree, so
-        # resolve across both — no data migration needed.
+        # Sessions staged before the root unification still point into the
+        # legacy tree, so resolve across both — no data migration needed.
         src = Path(resolve_batch_data_path(
             rel, roots=(_workspace_root(), legacy_batch_workspace_root())))
         # On Windows, copying a just-created staging dir can intermittently raise
@@ -127,7 +140,6 @@ def _prepare_workspace(user_id: str, session_id: str,
                 time.sleep(0.3)
         if last_err is not None:
             raise last_err
-    return ws
 
 
 def _recompute_batch_status(batch_id: str, anchor_sid: str | None = None) -> None:
@@ -306,6 +318,7 @@ def _notify_callback(batch_id, status, callback_url, callback_secret,
 __all__ = [
     '_workspace_root',
     '_prepare_workspace',
+    '_import_staged_files',
     '_recompute_batch_status',
     '_cleanup_batch_oc_sessions',
     '_notify_callback',

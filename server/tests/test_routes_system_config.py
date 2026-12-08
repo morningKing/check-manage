@@ -6,6 +6,7 @@
 
 import sys
 import os
+import io
 import json
 import pytest
 from unittest.mock import MagicMock, patch
@@ -142,3 +143,103 @@ class TestUpdateSystemConfig:
             headers=admin_h
         )
         assert resp.status_code == 404
+
+class TestEasterEggMusic:
+    """彩蛋音乐端点：磁盘即状态，测试用 tmp_path 隔离音乐目录。"""
+
+    @pytest.fixture
+    def music_dir(self, tmp_path):
+        d = tmp_path / 'theme' / 'music'
+        with patch('routes.system_config._MUSIC_DIR', d), \
+             patch('routes.system_config._MUSIC_MAX_MB', 1):
+            yield d
+
+    def _upload(self, client, headers, name='song.mp3', content=b'ID3fakeaudio'):
+        return client.post('/system-config/music',
+                           data={'file': (io.BytesIO(content), name)},
+                           content_type='multipart/form-data', headers=headers)
+
+    def test_upload_list_serve_delete_roundtrip(self, setup, music_dir):
+        client, _, admin_h, _ = setup
+        resp = self._upload(client, admin_h)
+        assert resp.status_code == 200, resp.get_json()
+        track = resp.get_json()['track']
+        assert track['name'] == 'song.mp3'
+        assert (music_dir / 'song.mp3').read_bytes() == b'ID3fakeaudio'
+
+        # 列表（登录可见）
+        lst = client.get('/system-config/music', headers=admin_h)
+        assert lst.status_code == 200
+        assert [t['name'] for t in lst.get_json()['tracks']] == ['song.mp3']
+
+        # 播放：整文件 + Range（拖动进度依赖 206）
+        full = client.get('/system-config/music/song.mp3', headers=admin_h)
+        assert full.status_code == 200
+        assert full.data == b'ID3fakeaudio'
+        part = client.get('/system-config/music/song.mp3',
+                          headers={**admin_h, 'Range': 'bytes=0-3'})
+        assert part.status_code == 206
+        assert part.data == b'ID3f'
+        # Windows 上 send_file 的文件句柄随响应关闭才释放；不关则 DELETE 会
+        # 撞上 PermissionError（测试假象，真实浏览器端按请求收尾）
+        full.close()
+        part.close()
+
+        # 删除
+        assert client.delete('/system-config/music/song.mp3',
+                             headers=admin_h).status_code == 200
+        assert not (music_dir / 'song.mp3').exists()
+        assert client.get('/system-config/music/song.mp3',
+                          headers=admin_h).status_code == 404
+
+    def test_upload_requires_admin(self, setup, music_dir):
+        client, _, _, dev_h = setup
+        assert self._upload(client, dev_h).status_code == 403
+        assert not music_dir.exists() or not list(music_dir.iterdir())
+
+    def test_list_requires_login(self, setup, music_dir):
+        client, _, _, _ = setup
+        assert client.get('/system-config/music').status_code == 401
+        music_dir.mkdir(parents=True)
+        (music_dir / 'song.mp3').write_bytes(b'x')
+        assert client.get('/system-config/music/song.mp3').status_code == 401
+
+    def test_reject_non_audio_extension(self, setup, music_dir):
+        client, _, admin_h, _ = setup
+        resp = self._upload(client, admin_h, name='evil.exe')
+        assert resp.status_code == 400
+        assert 'mp3' in resp.get_json()['error']
+
+    def test_reject_empty_and_oversized(self, setup, music_dir):
+        client, _, admin_h, _ = setup
+        assert self._upload(client, admin_h, content=b'').status_code == 400
+        big = self._upload(client, admin_h, content=b'x' * (1024 * 1024 + 1))
+        assert big.status_code == 413
+        # 失败上传不残留文件
+        assert not music_dir.exists() or not list(music_dir.iterdir())
+
+    def test_same_name_gets_suffix(self, setup, music_dir):
+        client, _, admin_h, _ = setup
+        assert self._upload(client, admin_h).status_code == 200
+        second = self._upload(client, admin_h)
+        assert second.get_json()['track']['name'] == 'song (2).mp3'
+        names = [t['name'] for t in
+                 client.get('/system-config/music', headers=admin_h).get_json()['tracks']]
+        assert len(names) == 2
+
+    def test_path_traversal_rejected(self, setup, music_dir):
+        client, _, admin_h, _ = setup
+        music_dir.mkdir(parents=True)
+        (music_dir.parent / 'secret.mp3').write_bytes(b'secret')
+        assert client.get('/system-config/music/..%2Fsecret.mp3',
+                          headers=admin_h).status_code == 404
+        assert client.delete('/system-config/music/..%2Fsecret.mp3',
+                             headers=admin_h).status_code == 404
+        assert (music_dir.parent / 'secret.mp3').exists()
+
+    def test_non_audio_file_on_disk_is_ignored(self, setup, music_dir):
+        client, _, admin_h, _ = setup
+        music_dir.mkdir(parents=True)
+        (music_dir / 'note.txt').write_text('x')
+        lst = client.get('/system-config/music', headers=admin_h)
+        assert lst.get_json()['tracks'] == []

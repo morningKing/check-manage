@@ -115,10 +115,11 @@ describe('TakeoverSessionPage', () => {
     expect(mdStubs).toHaveLength(1)
     expect(mdStubs[0].text()).toBe('好的，**报表**已生成。')
 
-    // reasoning / tool part 折叠为一行灰色标记
-    const skips = w.findAll('.msg__skip')
-    expect(skips).toHaveLength(1)
-    expect(skips[0].text()).toBe('（内部过程，略）')
+    // reasoning / tool part 折叠为「内部过程」面板（默认收起，N 项计数）
+    const panel = w.find('[data-test="internal-panel"]')
+    expect(panel.exists()).toBe(true)
+    expect(panel.text()).toContain('内部过程 2 项')
+    expect(w.find('[data-test="internal-body"]').exists()).toBe(false)
 
     // 其余 role（system）跳过
     expect(w.findAll('.msg')).toHaveLength(2)
@@ -300,5 +301,278 @@ describe('TakeoverSessionPage', () => {
     document.dispatchEvent(new Event('visibilitychange'))
     await vi.advanceTimersByTimeAsync(0)
     expect(calls()).toBe(countAfterLoad + 3)
+  })
+
+  // -------------------------------------------------------------------------
+  // 体验增强（2026-11-28）：断线横幅 / 截断提示 / 时间戳 / 智能滚动 /
+  // 404 草稿保留 / 乐观 UI / 字数上限 / 过期分级
+  // -------------------------------------------------------------------------
+
+  it('disconnect banner: single failure silent, 2 consecutive show, retry clears', async () => {
+    vi.useFakeTimers()
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        { path: '/takeover/session', component: TakeoverSessionPage },
+      ],
+    })
+    router.push(`/takeover/session?t=${TOKEN}`)
+    await router.isReady()
+    const w = mount(TakeoverSessionPage, {
+      global: { plugins: [router], stubs: { MarkdownView: MdStub } },
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    const banner = () => w.find('[data-test="disconnect-banner"]')
+    expect(banner().exists()).toBe(false)
+
+    // 第 1 轮失败：静默（防一次抖动闪烁）
+    vi.mocked(api.getTakeoverMessages).mockRejectedValueOnce({ request: {} })
+    await vi.advanceTimersByTimeAsync(3000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(banner().exists()).toBe(false)
+
+    // 第 2 轮连续失败：亮横幅
+    vi.mocked(api.getTakeoverMessages).mockRejectedValueOnce({ request: {} })
+    await vi.advanceTimersByTimeAsync(3000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(banner().exists()).toBe(true)
+    expect(banner().text()).toContain('连接中断')
+
+    // 「立即重试」当场拉一轮，成功即清
+    await banner().find('[data-test="retry-now-btn"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(banner().exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('truncated payload shows hint with total count', async () => {
+    const msgs = [
+      { id: 'm1', role: 'user', content: 'a', createdAt: null },
+      { id: 'm2', role: 'assistant', content: 'b', createdAt: null },
+    ]
+    vi.mocked(api.getTakeoverMessages).mockResolvedValue({
+      childStatus: 'paused', messages: msgs, total: 250, truncated: true,
+    })
+    const w = await mountAt()
+    const hint = w.find('[data-test="truncated-hint"]')
+    expect(hint.exists()).toBe(true)
+    expect(hint.text()).toContain('最近 2 条')
+    expect(hint.text()).toContain('共 250 条')
+    w.unmount()
+  })
+
+  it('renders message timestamps when createdAt present', async () => {
+    const msgs = [
+      { id: 'm1', role: 'user', content: 'q', createdAt: '2026-11-28T21:30:00' },
+      { id: 'm2', role: 'assistant', content: 'r', createdAt: '2026-11-27T09:05:00' },
+    ]
+    vi.mocked(api.getTakeoverMessages).mockResolvedValue(messagesPayload('paused', msgs))
+    const w = await mountAt()
+    const times = w.findAll('.msg__time')
+    expect(times).toHaveLength(2)
+    expect(times[0].text()).toBe('11-28 21:30')
+    expect(times[1].text()).toBe('11-27 09:05')
+    w.unmount()
+  })
+
+  it('scrolling up keeps position on new messages and offers jump-to-latest', async () => {
+    // rAF 同步执行，让 pinToBottom 的二次校准可观测
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { cb(0); return 1 })
+    const w = await mountAt()
+    const list = w.find('[data-test="messages"]').element as HTMLElement
+    Object.defineProperty(list, 'scrollHeight', { value: 2000, configurable: true })
+    Object.defineProperty(list, 'clientHeight', { value: 300, configurable: true })
+    let st = 0
+    // 模拟浏览器钳制：scrollTop 写入值被夹到 [0, scrollHeight - clientHeight]
+    const MAX_SCROLL = 1700   // 2000 - 300
+    Object.defineProperty(list, 'scrollTop', {
+      get: () => st,
+      set: (v: number) => { st = Math.min(Math.max(0, v), MAX_SCROLL) },
+      configurable: true,
+    })
+
+    // 用户上翻离开贴底阈值
+    st = 500
+    await w.find('[data-test="messages"]').trigger('scroll')
+    expect(w.find('[data-test="jump-latest"]').exists()).toBe(false)
+
+    // 新消息到达：不强制拽底，累计未读并浮出「回到底部」按钮
+    vi.mocked(api.getTakeoverMessages).mockResolvedValue(messagesPayload('paused', [
+      { id: 'm1', role: 'user', content: 'q', createdAt: null },
+      { id: 'm2', role: 'assistant', content: 'r', createdAt: null },
+    ]))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    const jump = w.find('[data-test="jump-latest"]')
+    expect(jump.exists()).toBe(true)
+    expect(jump.text()).toContain('1 条新消息')
+    expect(st).toBe(500)
+
+    // 点击回到底部：强制吸附并清零未读
+    await jump.trigger('click')
+    await flushPromises()
+    expect(st).toBe(1700)
+    expect(w.find('[data-test="jump-latest"]').exists()).toBe(false)
+    vi.unstubAllGlobals()
+    w.unmount()
+  })
+
+  it('404 mid-session keeps draft and reload restores the card with it', async () => {
+    const w = await mountAt()
+    await w.find('textarea').setValue('重新核对数字')
+
+    // 轮询撞 404 → 整页错误卡，但草稿保留并明示
+    vi.mocked(api.getTakeoverMessages).mockRejectedValueOnce({
+      response: { status: 404, data: { error: { code: 'NOT_FOUND', message: 'session not found' } } },
+    })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(w.find('[data-test="error-card"]').exists()).toBe(true)
+    expect(w.find('textarea').exists()).toBe(false)
+    expect(w.find('[data-test="draft-kept"]').text()).toContain('6 字')
+
+    // 重新加载成功 → 主卡恢复，草稿原样保留
+    await w.find('[data-test="retry-btn"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-test="error-card"]').exists()).toBe(false)
+    expect((w.find('textarea').element as HTMLTextAreaElement).value).toBe('重新核对数字')
+    w.unmount()
+  })
+
+  it('internal panel: expands to tool command/result, reasoning, subtask; collapses back', async () => {
+    const msgs = [
+      {
+        id: 'm2', role: 'assistant', createdAt: null,
+        content: [
+          { type: 'reasoning', text: '先确认环境' },
+          { type: 'tool_use', name: 'bash', title: 'pwd && ls',
+            input: { command: 'pwd && ls' }, result: 'workspace 文件列表',
+            status: 'completed', durationMs: 378 },
+          { type: 'subtask_use', agent: 'general', description: 'Generate slogans', status: 'completed' },
+          { type: 'text', text: '已完成。' },
+        ],
+      },
+    ]
+    vi.mocked(api.getTakeoverMessages).mockResolvedValue(messagesPayload('paused', msgs))
+    const w = await mountAt()
+    expect(w.find('[data-test="internal-body"]').exists()).toBe(false)
+    expect(w.find('[data-test="internal-panel"]').text()).toContain('内部过程 3 项')
+
+    // 展开：按 part 原始顺序渲染思考/工具/子代理条目
+    await w.find('[data-test="internal-panel"] .msg__internal-toggle').trigger('click')
+    const body = w.find('[data-test="internal-body"]')
+    expect(body.exists()).toBe(true)
+    const items = body.findAll('.internal-item')
+    expect(items).toHaveLength(3)
+    expect(items[0].text()).toContain('先确认环境')
+    expect(items[1].text()).toContain('bash · pwd && ls')
+    expect(items[1].text()).toContain('workspace 文件列表')
+    expect(items[1].text()).toContain('378ms')
+    expect(items[2].text()).toContain('子代理 general：Generate slogans')
+    // text 段仍走 MarkdownView
+    expect(w.find('.mdv-stub').text()).toBe('已完成。')
+
+    // 再点收起
+    await w.find('[data-test="internal-panel"] .msg__internal-toggle').trigger('click')
+    expect(w.find('[data-test="internal-body"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('optimistic send: pending bubble at once, removed when server catches up', async () => {
+    const w = await mountAt()
+    await w.find('textarea').setValue('请核对三季度的数')
+    await w.find('textarea').trigger('keydown.enter')
+    await flushPromises()
+
+    // 202 后立即出现本地「发送中…」气泡，输入已清空
+    const badge = w.find('[data-test="pending-badge"]')
+    expect(badge.exists()).toBe(true)
+    expect(badge.text()).toBe('发送中…')
+    expect(w.find('.msg--user .msg__bubble').text()).toBe('请核对三季度的数')
+    expect((w.find('textarea').element as HTMLTextAreaElement).value).toBe('')
+
+    // 服务端落库同文 user 消息 → 本地副本对账移除
+    vi.mocked(api.getTakeoverMessages).mockResolvedValue(messagesPayload('paused', [
+      { id: 'm1', role: 'user', content: '请核对三季度的数', createdAt: null },
+    ]))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(w.find('[data-test="pending-badge"]').exists()).toBe(false)
+    expect(w.findAll('.msg')).toHaveLength(1)
+    w.unmount()
+  })
+
+  it('optimistic send: unmatched after 3 reconciles marks 未确认送达, keeps text', async () => {
+    const w = await mountAt()
+    await w.find('textarea').setValue('这条可能丢')
+    await w.find('textarea').trigger('keydown.enter')
+    await flushPromises()
+    expect(w.find('[data-test="pending-badge"]').text()).toBe('发送中…')   // 对账 1 次
+
+    // 连续 3 轮未在服务端消息中现身 → 标记「未确认送达」，原文保留可复制重发
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(w.find('[data-test="pending-badge"]').text()).toBe('发送中…')   // 对账 2 次
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(w.find('[data-test="pending-badge"]').text()).toBe('未确认送达') // 对账 3 次
+    expect(w.find('.msg--user .msg__bubble').text()).toBe('这条可能丢')
+    w.unmount()
+  })
+
+  it('char counter: warns near limit, blocks send over 20000', async () => {
+    const w = await mountAt()
+    const counter = w.find('[data-test="char-count"]')
+    expect(counter.text()).toBe('0/20000')
+
+    // >90% 琥珀预警
+    await w.find('textarea').setValue('x'.repeat(18001))
+    expect(counter.classes()).toContain('is-warn')
+    expect(counter.classes()).not.toContain('is-over')
+
+    // 超限红字 + 发送禁用（按钮与 Enter 双通道都不出请求）
+    await w.find('textarea').setValue('x'.repeat(20001))
+    expect(counter.classes()).toContain('is-over')
+    expect(w.find('.takeover-composer__send').attributes('disabled')).toBeDefined()
+    await w.find('.takeover-composer__send').trigger('click')
+    await w.find('textarea').trigger('keydown.enter')
+    await flushPromises()
+    expect(api.sendTakeoverMessage).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
+  it('expiry hint levels: normal / expiring / expired', async () => {
+    // 组件按本地时区解析 naive ISO，测试同样本地构造，避免时区偏移
+    const localIso = (d: Date) => {
+      const p = (n: number) => String(n).padStart(2, '0')
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+    }
+
+    vi.mocked(api.getTakeoverSession).mockResolvedValue({
+      ...sessionInfo,
+      expiresAt: localIso(new Date(Date.now() + 30 * 60000)),
+    })
+    let w = await mountAt()
+    let exp = w.find('.takeover-topbar__expires')
+    expect(exp.classes()).toContain('is-expiring')
+    expect(exp.text()).toContain('链接将于')
+    w.unmount()
+
+    vi.mocked(api.getTakeoverSession).mockResolvedValue({
+      ...sessionInfo,
+      expiresAt: localIso(new Date(Date.now() + 5 * 60000)),
+    })
+    w = await mountAt()
+    expect(w.find('.takeover-topbar__expires').classes()).toContain('is-expired')
+    w.unmount()
+
+    vi.mocked(api.getTakeoverSession).mockResolvedValue({
+      ...sessionInfo,
+      expiresAt: localIso(new Date(Date.now() - 60000)),
+    })
+    w = await mountAt()
+    expect(w.find('.takeover-topbar__expires').text()).toContain('链接已过期')
+    w.unmount()
   })
 })

@@ -1,6 +1,6 @@
 ﻿import { get, post, put, del } from '@/utils/request'
 
-export type WidgetType = 'metric' | 'bar' | 'line' | 'pie' | 'area' | 'dataTable' | 'ring' | 'gauge' | 'radar' | 'funnel'
+export type WidgetType = 'metric' | 'bar' | 'line' | 'pie' | 'area' | 'dataTable' | 'ring' | 'gauge' | 'radar' | 'funnel' | 'bar3D'
 export type MetricType = 'count' | 'sum' | 'avg' | 'min' | 'max' | 'uniqueCount' | 'arrayLengthSum' | 'arrayLengthAvg' | 'arrayLengthMax' | 'arrayLengthMin' | 'relationCountSum' | 'relationCountAvg' | 'relationCountMax' | 'relationCountMin'
 export type GroupByType = 'terms' | 'dateHistogram' | 'histogram' | 'range' | 'exists'
 export type SortType = 'value_desc' | 'value_asc' | 'key_desc' | 'key_asc'
@@ -102,6 +102,7 @@ export const WIDGET_TYPE_OPTIONS: { label: string; value: WidgetType; icon: stri
   { label: '仪表盘', value: 'gauge', icon: 'Odometer' },
   { label: '雷达图', value: 'radar', icon: 'Aim' },
   { label: '漏斗图', value: 'funnel', icon: 'Filter' },
+  { label: '3D柱状图', value: 'bar3D', icon: 'Box' },
   { label: '数据表', value: 'dataTable', icon: 'Grid' },
 ]
 
