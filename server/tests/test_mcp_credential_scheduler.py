@@ -149,23 +149,17 @@ def test_tick_continues_when_one_server_fails(monkeypatch):
     assert sorted(seen) == ['mcp-test-sched-boom', 'mcp-test-sched-next']
 
 
-def test_start_registers_every_minute_job_and_needs_lease(monkeypatch):
+def test_start_uses_interval_worker_every_minute_and_needs_lease(monkeypatch):
     import utils.mcp_credential_scheduler as sched
-    created = []
 
-    class _FakeScheduler:
-        def __init__(self, **kw):
-            self.kwargs, self.jobs, self.started = kw, [], False
-
-        def add_job(self, func, trigger, **kw):
-            self.jobs.append((func, trigger, kw))
+    class _FakeWorker:
+        def __init__(self, fn, interval_sec, **kw):
+            self.fn, self.interval_sec, self.kwargs, self.started = fn, interval_sec, kw, False
 
         def start(self):
             self.started = True
 
-    import utils.ai_scan_scheduler as scan   # 同骨架：apscheduler 的导入方式一致
-    assert scan.BackgroundScheduler is not None
-    monkeypatch.setattr(sched, 'BackgroundScheduler', _FakeScheduler, raising=False)
+    monkeypatch.setattr(sched, 'IntervalWorker', _FakeWorker)
     sched._scheduler = None
 
     _lease(monkeypatch, ok=False)
@@ -174,10 +168,8 @@ def test_start_registers_every_minute_job_and_needs_lease(monkeypatch):
 
     _lease(monkeypatch, ok=True)
     sched.start_mcp_credential_scheduler(None)
-    assert sched._scheduler is not None and sched._scheduler.started
-    assert len(sched._scheduler.jobs) == 1
-    func, trigger, kw = sched._scheduler.jobs[0]
-    assert func is sched._tick and trigger == 'interval'
-    assert kw['minutes'] == 1 and kw['max_instances'] == 1 and kw['coalesce'] is True
-    assert kw['id'] == sched.TICK_JOB_ID
+    worker = sched._scheduler
+    assert worker is not None and worker.started
+    assert worker.fn is sched._tick and worker.interval_sec == 60
+    assert worker.kwargs['name'] == 'mcp-credential-tick'
     sched._scheduler = None

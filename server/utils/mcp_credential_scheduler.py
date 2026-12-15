@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 """外部 MCP 请求头凭据的定时兜底。
 
-沿用 ai_scan_scheduler 的骨架：APScheduler 每分钟 tick + DB 租约（多实例部署只有
-一份在跑）+ 按服务加锁。每个开了自动刷新的服务按各自的间隔判定一次：需要就跑
-刷新脚本并更新库（utils.mcp_credentials）。
+沿用 scan/status_badge 调度器的骨架：DB 租约（多实例部署只有一份在跑）+ 按服务
+加锁；tick 用 IntervalWorker 不重叠线程循环（跑完一轮再等 60s——刷新脚本超时可到
+数分钟，一轮可能超过 1 分钟，APScheduler 会因此刷「maximum number of running
+instances」告警）。每个开了自动刷新的服务按各自的间隔判定一次：需要就跑刷新脚本
+并更新库（utils.mcp_credentials）。
 
 硬约束：**只更新库，绝不向运行中的会话推送**。推送会关闭旧连接，而某一步的工具
 在步首已绑定旧连接——回合进行中推送会让那一步的调用得到 Not connected
@@ -15,11 +17,11 @@ import logging
 import threading
 from datetime import datetime, timezone
 
-from apscheduler.schedulers.background import BackgroundScheduler
+from utils.interval_worker import IntervalWorker
 
 logger = logging.getLogger(__name__)
 
-TICK_JOB_ID = 'ai_mcp_credential_tick'
+TICK_INTERVAL_SEC = 60
 
 _scheduler = None
 _locks: dict = {}
@@ -113,7 +115,6 @@ def start_mcp_credential_scheduler(app):
         logger.warning('mcp credential scheduler lease NOT acquired; '
                        'disabled in this process')
         return
-    _scheduler = BackgroundScheduler(daemon=True)
-    _scheduler.add_job(_tick, 'interval', minutes=1, id=TICK_JOB_ID,
-                       max_instances=1, coalesce=True)
+    _scheduler = IntervalWorker(
+        _tick, TICK_INTERVAL_SEC, name='mcp-credential-tick', logger=logger)
     _scheduler.start()
