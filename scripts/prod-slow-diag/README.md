@@ -32,6 +32,7 @@ python ..\scripts\prod-slow-diag\db_diag.py
 | API 401 探针 | 平均 >500ms（401 不走库！） | 慢在线程/内存/调度层，不是慢查询 |
 | DB 连接 | idle in transaction >5 / 等锁 >0 | 事务泄漏、锁链 |
 | DB 表 | 死行 >> 活行（尤其 dynamic_data / ai_chat_messages） | 更新膨胀，vacuum 跟不上 |
+| 索引覆盖（db_diag.py 末段） | 任一条热点查询带 `[!]`（大表且无索引路径） | 外部查询热路径缺索引；小表顺扫是正常的，不用处理 |
 
 ## 已知背景（排查会话已确认的代码事实）
 
