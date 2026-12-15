@@ -13,7 +13,7 @@
     </template>
 
     <p class="hint hint--block">
-      此处管理 AI 会话可用的 MCP 服务，均会合并进每个 AI 会话的 <code>opencode.json</code>。修改后对**新建 / 清空（重置）**的会话生效，已有会话不回改。
+      此处管理 AI 会话可用的 MCP 服务，均会合并进每个 AI 会话的 <code>opencode.json</code>。修改后对**新建 / 清空（重置）**的会话生效，已有会话不回改。开启了「请求头凭据托管」的服务例外：凭据刷新后，各会话在下一回合开始时自动用上新值。
     </p>
 
     <!-- 平台内置 MCP：与外部服务同一张卡片里管理（开关 + 连接健康） -->
@@ -54,6 +54,22 @@
           <span class="mono">{{ row.type === 'remote' ? row.url : row.command.join(' ') }}</span>
         </template>
       </el-table-column>
+      <el-table-column label="凭据" min-width="190">
+        <template #default="{ row }">
+          <div v-if="credentialOf(row)" class="cred-cell">
+            <el-tag size="small" :type="credentialOf(row)!.lastStatus === 'failed' ? 'danger' : 'info'">
+              托管
+            </el-tag>
+            <span class="cred-cell__meta">v{{ credentialOf(row)!.version }}</span>
+            <span v-if="credentialOf(row)!.lastStatus === 'failed'" class="cred-cell__error"
+                  :title="credentialOf(row)!.lastError || ''">上次刷新失败</span>
+            <el-button size="small" text :loading="refreshing === row.id" @click="refreshCredential(row)">
+              刷新
+            </el-button>
+          </div>
+          <span v-else class="cred-cell__none">—</span>
+        </template>
+      </el-table-column>
       <el-table-column label="启用" width="80">
         <template #default="{ row }">
           <el-switch :model-value="row.enabled" @change="(v: string | number | boolean) => toggleMcp(row, !!v)" />
@@ -86,6 +102,7 @@
         <el-input v-model="mcpForm.headersText" type="textarea" :rows="3"
           placeholder="每行一个 KEY=值（可选），如 Authorization=Bearer xxx" />
       </el-form-item>
+      <McpCredentialSection v-if="mcpForm.type === 'remote'" v-model="mcpForm.credential" />
       <el-form-item v-if="mcpForm.type === 'local'" label="命令" required>
         <el-input v-model="mcpForm.commandText" type="textarea" :rows="3"
           placeholder="每行一个参数，例如：&#10;npx&#10;-y&#10;some-mcp-server" />
@@ -100,6 +117,9 @@
     </el-form>
     <template #footer>
       <el-button @click="mcpDialog.open = false">取消</el-button>
+      <el-button v-if="mcpDialog.id && credentialActive" :loading="mcpSaving" @click="testCredential">
+        测试脚本
+      </el-button>
       <el-button type="primary" :loading="mcpSaving" @click="saveMcp">保存</el-button>
     </template>
   </el-dialog>
@@ -108,24 +128,30 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   listMcpServers, createMcpServer, updateMcpServer, deleteMcpServer,
-  getInternalMcpHealth, setInternalMcpEnabled,
-  type McpServer, type InternalMcp, type InternalMcpHealth,
+  getInternalMcpHealth, setInternalMcpEnabled, refreshMcpCredential, credentialOf,
+  type McpServer, type InternalMcp, type InternalMcpHealth, type McpCredentialRefreshStatus,
+  type McpCredential, type McpCredentialInput,
 } from '@/api/aiMcpServers'
 import McpToolGovernanceDrawer from './McpToolGovernanceDrawer.vue'
+import McpCredentialSection from './McpCredentialSection.vue'
 
 // --- External MCP servers ---------------------------------------------------
 const mcpServers = ref<McpServer[]>([])
 const mcpLoading = ref(false)
 const mcpSaving = ref(false)
+const refreshing = ref<string | null>(null)
 const mcpDialog = reactive<{ open: boolean; id: string | null }>({ open: false, id: null })
 const mcpForm = reactive({
   name: '', type: 'remote' as 'remote' | 'local', url: '',
   headersText: '', commandText: '', envText: '', enabled: true,
+  // 请求头凭据托管配置；{} = 未托管。配置段回传的只有配置键，运行态由后端合并
+  credential: {} as McpCredentialInput,
 })
+const credentialActive = computed(() => Object.keys(mcpForm.credential || {}).length > 0)
 
 // --- Internal (platform) MCP server -----------------------------------------
 const internalMcp = ref<InternalMcp>({ name: 'check-manage', url: '', enabled: true })
@@ -201,6 +227,7 @@ function openMcpDialog(row?: McpServer) {
     mcpForm.commandText = (row.command || []).join('\n')
     mcpForm.envText = kvToText(row.environment)
     mcpForm.enabled = row.enabled
+    mcpForm.credential = { ...(row.credential || {}) }
   } else {
     mcpDialog.id = null
     mcpForm.name = ''
@@ -210,6 +237,7 @@ function openMcpDialog(row?: McpServer) {
     mcpForm.commandText = ''
     mcpForm.envText = ''
     mcpForm.enabled = true
+    mcpForm.credential = {}
   }
   mcpDialog.open = true
 }
@@ -223,25 +251,80 @@ function mcpPayload() {
     headers: mcpForm.type === 'remote' ? parseKv(mcpForm.headersText) : {},
     environment: mcpForm.type === 'local' ? parseKv(mcpForm.envText) : {},
     enabled: mcpForm.enabled,
+    // 凭据托管只支持远程服务：本地类型一律传 {}（= 取消托管）
+    credential: mcpForm.type === 'remote' ? mcpForm.credential : {},
   }
 }
 
-async function saveMcp() {
+/** 返回需要提示的问题；null = 可以保存。 */
+function validateMcp(body: ReturnType<typeof mcpPayload>): string | null {
+  if (!body.name) return '请填写名称'
+  if (body.type === 'remote' && !body.url) return '请填写 URL'
+  if (body.type === 'local' && !body.command.length) return '请填写命令'
+  const cred = body.credential as Partial<McpCredential> | undefined
+  if (cred && Object.keys(cred).length) {
+    if (!String(cred.header || '').trim() || !(cred.refresh?.command?.length)) {
+      return '凭据托管已开启：请填写凭据请求头与刷新脚本，或关闭托管'
+    }
+  }
+  return null
+}
+
+/** 校验并落库；成功返回 true。弹窗的开合与提示由调用方决定。 */
+async function persistMcp(): Promise<boolean> {
   const body = mcpPayload()
-  if (!body.name) { ElMessage.warning('请填写名称'); return }
-  if (body.type === 'remote' && !body.url) { ElMessage.warning('请填写 URL'); return }
-  if (body.type === 'local' && !body.command.length) { ElMessage.warning('请填写命令'); return }
+  const problem = validateMcp(body)
+  if (problem) { ElMessage.warning(problem); return false }
   mcpSaving.value = true
   try {
     if (mcpDialog.id) await updateMcpServer(mcpDialog.id, body)
     else await createMcpServer(body)
-    ElMessage.success('已保存')
-    mcpDialog.open = false
-    await loadMcp()
+    return true
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.error || '保存失败')
+    return false
   } finally {
     mcpSaving.value = false
+  }
+}
+
+async function saveMcp() {
+  if (!(await persistMcp())) return
+  ElMessage.success('已保存')
+  mcpDialog.open = false
+  await loadMcp()
+}
+
+const REFRESH_TEXT: Record<McpCredentialRefreshStatus, string> = {
+  refreshed: '已刷新',
+  unchanged: '脚本输出与当前值一致',
+  cooldown: '刚刷新过，已复用当前值',
+  'dry-run': '脚本可用',
+}
+
+/** 手动刷新：跳过冷却窗口。只更新服务配置；各会话在下一回合开始时用上新值。 */
+async function refreshCredential(row: McpServer) {
+  refreshing.value = row.id
+  try {
+    const r = await refreshMcpCredential(row.id, { force: true })
+    ElMessage.success(`${REFRESH_TEXT[r.status]}：${r.header} = ${r.headerValue}（v${r.version}）`)
+    await loadMcp()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.error || '刷新失败')
+  } finally {
+    refreshing.value = null
+  }
+}
+
+/** 测试脚本：先把表单保存成当前配置，再试跑一次（不写回请求头）。 */
+async function testCredential() {
+  if (!(await persistMcp()) || !mcpDialog.id) return
+  try {
+    const r = await refreshMcpCredential(mcpDialog.id, { dryRun: true })
+    ElMessage.success(`脚本可用，输出（脱敏）：${r.headerValue}`)
+    await loadMcp()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.error || '测试失败')
   }
 }
 
@@ -330,5 +413,27 @@ onMounted(() => {
   font-size: 12px;
   color: var(--el-text-color-secondary);
   line-height: 1.5;
+}
+
+/* 外部服务表格的「凭据」列：托管标记 + 版本 + 手动刷新 */
+.cred-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cred-cell__meta {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.cred-cell__error {
+  font-size: 12px;
+  color: var(--el-color-danger);
+}
+
+.cred-cell__none {
+  color: var(--el-text-color-placeholder);
 }
 </style>
