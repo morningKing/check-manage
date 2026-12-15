@@ -36,6 +36,7 @@ from urllib.parse import quote, urlsplit
 import requests
 
 from utils.opencode_client import OpenCodeError  # 上层 except 兼容同一异常
+from utils.runtime.base import RuntimeCapabilityError
 
 logger = logging.getLogger(__name__)
 
@@ -652,6 +653,11 @@ class OpenCodeClientV2:
             st = (s.get('status') or {}).get('status') or ''
             out[name] = {'status': st}
         return out
+
+    def push_mcp(self, directory: str = "", name: str = "", config: dict | None = None) -> dict:
+        """V1 的 POST /mcp（运行时 add）在 V2 没有实测过的对应端点：显式报不支持。
+        调用方（utils.mcp_credentials）据此回落为只改工作区文件。"""
+        raise RuntimeCapabilityError('push_mcp not supported by this runtime')
 
     def list_lsp(self, directory: str = "") -> list:
         """V2 无 LSP（官方移除）——恒空列表，调用方按空降级。"""

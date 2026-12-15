@@ -186,7 +186,10 @@ ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS memory_backend VARCHAR(10) NOT 
 -- External MCP servers registered by an admin and merged into every AI-chat
 -- session's opencode.json (alongside the platform's own MCP). `name` is the key
 -- used in opencode.json's `mcp` map. `type` is 'remote' (url + headers) or
--- 'local' (command argv + environment).
+-- 'local' (command argv + environment). `credential` describes the expiring
+-- request-header credential the platform manages for a remote server (which
+-- header, how to fetch a fresh value, when to auto-refresh) plus runtime state;
+-- '{}' = not managed. See utils/mcp_credentials.py.
 CREATE TABLE IF NOT EXISTS ai_mcp_servers (
     id          VARCHAR(64) PRIMARY KEY,
     name        VARCHAR(100) NOT NULL UNIQUE,
@@ -196,9 +199,12 @@ CREATE TABLE IF NOT EXISTS ai_mcp_servers (
     headers     JSONB NOT NULL DEFAULT '{}'::jsonb,
     environment JSONB NOT NULL DEFAULT '{}'::jsonb,
     enabled     BOOLEAN NOT NULL DEFAULT TRUE,
+    credential  JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at  TIMESTAMPTZ DEFAULT NOW(),
     updated_at  TIMESTAMPTZ DEFAULT NOW()
 );
+-- 已有库幂等补列（全新库由上面的 CREATE 直接带上）
+ALTER TABLE ai_mcp_servers ADD COLUMN IF NOT EXISTS credential JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 -- ==================== system_config 表 ====================
 CREATE TABLE IF NOT EXISTS system_config (

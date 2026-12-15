@@ -270,6 +270,103 @@ def test_mcp_server_delete():
     assert out['deleted'] is True
 
 
+_MANAGED = {
+    'id': 'srv1', 'name': 'my-mcp', 'type': 'remote', 'url': 'https://m', 'enabled': True,
+    'command': [], 'headers': {'Authorization': 'Bearer ' + 'secret' * 3},
+    'environment': {},
+    'credential': {'header': 'Authorization', 'trigger': 'probe', 'version': 2,
+                   'expiresAt': None, 'lastStatus': 'ok', 'lastRefreshAt': '2026-12-15T10:00:00+00:00',
+                   'lastRefreshBy': 'scheduler', 'lastError': None,
+                   'refresh': {'type': 'command', 'command': ['python', 'C:/ops/refresh.py'],
+                               'timeoutSec': 60, 'extract': 'trim'},
+                   'autoRefresh': {'enabled': True, 'intervalMinutes': 10, 'leadMinutes': 5}},
+}
+_LISTING = {'servers': [_MANAGED], 'internal': {'name': 'check-manage'}}
+
+
+def test_mcp_credential_refresh_forwards_session_and_tells_model_to_retry():
+    """模型在会话里看到鉴权失败 → 调本工具 → 带 source=llm 与触发会话走真实路由。"""
+    from tools.mcp_credential_refresh import handle
+    result = {'id': 'srv1', 'name': 'my-mcp', 'status': 'refreshed', 'headerValue': '****cret',
+              'version': 3, 'expiresAt': None, 'lastRefreshAt': None, 'lastRefreshBy': 'llm',
+              'session': {'pushed': True, 'status': 'connected', 'error': None}}
+    with patch('tools.mcp_credential_refresh.forward_admin',
+               side_effect=[_LISTING, result]) as fw:
+        out = json.loads(handle({'server': 'my-mcp'}, ADMIN))
+    assert fw.call_args_list[0].args[1:] == ('GET', '/ai/mcp-servers')
+    assert fw.call_args_list[1].args[1:] == (
+        'POST', '/ai/mcp-servers/srv1/credential/refresh', {'source': 'llm', 'sessionId': 's1'})
+    assert out['ok'] is True and out['status'] == 'refreshed' and out['version'] == 3
+    assert out['session']['status'] == 'connected'
+    assert '重新调用' in out['next']                   # 明确告诉模型下一步做什么
+    assert 'secret' not in json.dumps(out)            # 原始请求头值/脚本不进模型上下文
+
+
+def test_mcp_credential_refresh_accepts_id_and_reports_reconnect_failure():
+    from tools.mcp_credential_refresh import handle
+    result = {'id': 'srv1', 'name': 'my-mcp', 'status': 'unchanged', 'headerValue': '****cret',
+              'version': 2, 'session': {'pushed': True, 'status': 'failed',
+                                        'error': 'SSE error: Non-200 status code (401)'}}
+    with patch('tools.mcp_credential_refresh.forward_admin',
+               side_effect=[_LISTING, result]):
+        out = json.loads(handle({'server': 'srv1'}, ADMIN))
+    assert out['status'] == 'unchanged' and out['ok'] is True
+    assert 'failed' in out['next'] and '401' in out['next']   # 重连失败如实告知
+
+    result['session'] = {'pushed': False, 'status': None, 'error': 'ConnectionError'}
+    with patch('tools.mcp_credential_refresh.forward_admin',
+               side_effect=[_LISTING, result]):
+        out = json.loads(handle({'server': 'srv1'}, ADMIN))
+    assert out['ok'] is True and 'ConnectionError' in out['next']
+
+
+def test_mcp_credential_refresh_rejects_unknown_unmanaged_and_readonly():
+    from tools.mcp_credential_refresh import handle
+    with pytest.raises(ValueError, match='server'):
+        handle({}, ADMIN)
+    with patch('tools.mcp_credential_refresh.forward_admin', return_value=_LISTING):
+        with pytest.raises(ValueError, match='my-mcp'):           # 未知名字：提示候选
+            handle({'server': 'nope'}, ADMIN)
+        with pytest.raises(ValueError, match='内置'):              # 内置服务不可触碰
+            handle({'server': 'check-manage'}, ADMIN)
+    plain = {'servers': [{**_MANAGED, 'name': 'plain', 'credential': {}}], 'internal': {}}
+    with patch('tools.mcp_credential_refresh.forward_admin', return_value=plain):
+        with pytest.raises(ValueError, match='凭据托管'):
+            handle({'server': 'plain'}, ADMIN)
+    with patch('tools.mcp_credential_refresh.forward_admin') as fw:
+        with pytest.raises(PermissionError):
+            handle({'server': 'my-mcp'}, GUEST)
+    fw.assert_not_called()
+
+
+def test_mcp_credential_refresh_surfaces_route_error_message():
+    """刷新脚本失败等信息原样回到模型（路由已保证不含密钥）。"""
+    from tools.mcp_credential_refresh import handle
+    from tools._admin_api import AdminApiError
+    with patch('tools.mcp_credential_refresh.forward_admin',
+               side_effect=[_LISTING, AdminApiError(400, '刷新脚本退出码 2：boom')]):
+        with pytest.raises(ValueError, match='刷新脚本退出码 2：boom'):
+            handle({'server': 'my-mcp'}, ADMIN)
+
+
+def test_mcp_server_list_exposes_credential_summary_without_secrets():
+    from tools.mcp_server_list import handle
+    with patch('tools.mcp_server_list.forward_admin', return_value=_LISTING):
+        out = json.loads(handle({}, ADMIN))
+    server = out['servers'][0]
+    assert server['credential'] == {
+        'header': 'Authorization', 'trigger': 'probe', 'version': 2, 'expiresAt': None,
+        'lastStatus': 'ok', 'lastRefreshAt': '2026-12-15T10:00:00+00:00',
+        'lastRefreshBy': 'scheduler', 'lastError': None, 'autoRefresh': True}
+    assert 'secret' not in json.dumps(out)            # headers 不回
+    assert 'refresh.py' not in json.dumps(out)        # 刷新脚本命令不回
+    plain = {'servers': [{k: v for k, v in _MANAGED.items() if k != 'credential'}],
+             'internal': {}}
+    with patch('tools.mcp_server_list.forward_admin', return_value=plain):
+        out = json.loads(handle({}, ADMIN))
+    assert 'credential' not in out['servers'][0]
+
+
 # ---------------------------------------------------------------------------
 # 智能写作资产
 # ---------------------------------------------------------------------------

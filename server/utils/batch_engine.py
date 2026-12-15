@@ -44,6 +44,7 @@ from db import get_db
 from config import (AI_WORKSPACE_ROOT, AI_BATCH_BACKGROUND_WAIT_SEC,
                     AI_BATCH_BACKGROUND_LOST_SEC, background_subagents_active)
 from utils import agent_ledger
+from utils import mcp_credentials
 from utils import verifier
 from utils.workspace import (create_session_workspace, _rm_force,
                              batch_workspace_root, legacy_batch_workspace_root,
@@ -1962,6 +1963,14 @@ class BatchWorker:
             # 第一轮轮询就会拿旧消息的终态/错误立刻判定本轮完成或失败。
             baseline_ids = self._snapshot_assistant_ids(oc_session_id, ws) \
                 if is_continue else None
+            # 外部 MCP 请求头凭据托管：回合开始前把工作区里的托管服务与库里的当前
+            # 值对齐（续跑的子会话可能带着上一次刷新之前的值；新建子会话的文件刚
+            # 写、恒为一致）。只在回合边界做——回合进行中推送会让本步已解析的工具
+            # 调用得到 Not connected（探针 S6）。旁路：失败不阻塞派发。
+            try:
+                mcp_credentials.ensure_session_mcp_fresh(sid, ws)
+            except Exception:
+                logger.warning('mcp credential align failed sid=%s', sid, exc_info=True)
             try:
                 opencode_client.send_message(oc_session_id, prompt, directory=ws,
                                              agent=agent, model=model)

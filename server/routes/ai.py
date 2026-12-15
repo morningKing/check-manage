@@ -22,6 +22,8 @@ from utils.mcp_servers import (
     McpServerError, internal_mcp_enabled, set_internal_mcp_enabled,
     INTERNAL_MCP_NAME,
 )
+from utils import mcp_credentials
+from utils.mcp_credentials import McpCredentialError
 from utils.mcp_tool_rules import (
     list_tool_governance, replace_tool_rules, ToolRulesError,
 )
@@ -209,6 +211,8 @@ def _mcp_payload(body):
         'headers': body.get('headers') or {},
         'environment': body.get('environment') or {},
         'enabled': body.get('enabled', True),
+        # 凭据托管配置：缺省（None）= 本次保存不改动它，{} = 取消托管
+        'credential': body.get('credential'),
     }
 
 
@@ -301,6 +305,33 @@ def delete_mcp_server(server_id):
                   (row or {}).get('name') if isinstance(row, dict) else server_id,
                   f'删除外部 MCP Server {server_id}')
     return jsonify({'ok': True})
+
+
+@ai_bp.route('/mcp-servers/<server_id>/credential/refresh', methods=['POST'])
+@require_permission('admin.ai_settings')
+def refresh_mcp_server_credential(server_id):
+    """跑该服务的凭据刷新脚本，把新值写回请求头。
+
+    body: {dryRun?: bool, force?: bool, source?: 'user'|'llm', sessionId?: str}
+
+    管理界面直接调用（source 缺省 = user）用于「立即刷新 / 测试脚本」；模型经
+    内部转发触发时带 source=llm 与触发会话：刷新后把服务配置推送给该会话，
+    模型下一步重试即用新连接。失败信息不含密钥（刷新服务已保证）。
+    """
+    body = request.get_json(silent=True) or {}
+    source = str(body.get('source') or 'user').strip()
+    if source not in ('user', 'llm'):
+        return jsonify({'error': 'source 只支持 user / llm'}), 400
+    session_id = body.get('sessionId')
+    if session_id is not None and (not isinstance(session_id, str) or len(session_id) > 100):
+        return jsonify({'error': 'sessionId 非法'}), 400
+    try:
+        result = mcp_credentials.refresh_credential(
+            server_id, by=source, force=bool(body.get('force')),
+            dry_run=bool(body.get('dryRun')), session_id=session_id)
+    except McpCredentialError as e:
+        return jsonify({'error': str(e)}), (404 if str(e) == '外部 MCP 服务不存在' else 400)
+    return jsonify(result)
 
 
 @ai_bp.route('/mcp-tools', methods=['GET'])

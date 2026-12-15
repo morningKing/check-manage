@@ -26,7 +26,7 @@ from tools import (
     orchestration_def_list, orchestration_def_get, orchestration_publish,
     orchestration_run, orchestration_run_list, orchestration_run_get,
     run_log_tail, operation_log_query, backup_list, backup_create,
-    mcp_server_list, mcp_server_save, mcp_server_delete,
+    mcp_server_list, mcp_server_save, mcp_server_delete, mcp_credential_refresh,
     writing_asset_get, writing_asset_set,
 )
 
@@ -99,6 +99,7 @@ _TOOLS = {
     mcp_server_list.NAME: (mcp_server_list.TOOL, mcp_server_list.handle),
     mcp_server_save.NAME: (mcp_server_save.TOOL, mcp_server_save.handle),
     mcp_server_delete.NAME: (mcp_server_delete.TOOL, mcp_server_delete.handle),
+    mcp_credential_refresh.NAME: (mcp_credential_refresh.TOOL, mcp_credential_refresh.handle),
     writing_asset_get.NAME: (writing_asset_get.TOOL, writing_asset_get.handle),
     writing_asset_set.NAME: (writing_asset_set.TOOL, writing_asset_set.handle),
 }
