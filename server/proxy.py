@@ -1163,6 +1163,7 @@ _FINGERPRINT_PROBE_PATHS = {
     'MCP': ('/openapi.json', '/tools'),
     '智能写作(SE)': ('/',),
     'BACKEND_URL': ('/__fingerprint_probe__',),
+    'OPENAPI_URL': ('/v1/ai-batches',),      # 无 key → 401 Missing API key
 }
 _FINGERPRINT_TITLE = 'check-manage MCP server'
 _PROBE_BODY_CAP = 2_000_000   # openapi.json 可达几十 KB；2MB 封顶防失控读取
@@ -1191,6 +1192,16 @@ def _fingerprint_ok(role, status, body):
         if status == 200 and body.strip() == b'Welcome to Hocuspocus!':
             return True, 'Hocuspocus 响应匹配'
         return False, f'status={status} body={body[:60]!r}'
+    if role == 'OPENAPI_URL':
+        if status != 401:
+            return False, f'status={status}'
+        try:
+            err = (json.loads(body.decode('utf-8', 'replace')) or {}).get('error')
+        except ValueError:
+            return False, '401 响应不是 JSON'
+        if err == 'Missing API key':
+            return True, '401 Missing API key 匹配'
+        return False, f'401 error={err!r}'
     if role == 'BACKEND_URL':
         if status != 401:
             return False, f'status={status}'
@@ -1283,7 +1294,7 @@ def prestart_cleanup():
          backend/MCP/SE 整棵带走）；先杀头再清身子，下一轮快照里它们已消失，
          不会在②被误判成"父存活的陌生进程"。非 proxy.py 的陌生占用 → 不杀，
          报错退出（换端口/手动释放）。
-      ② BACKEND_URL / MCP / SE 端口上**父进程已死**的监听者 → 树杀（孤儿
+      ② BACKEND_URL / MCP / SE（拆分启用时含 OPENAPI_URL）端口上**父进程已死**的监听者 → 树杀（孤儿
          形态，命令行认不出也杀——这些端口本来就是本进程要占的）。
          **父还活着**的身份不明监听者 → 先过④的行为指纹，不匹配才拒启。
          FLASK_PORT（dev 后端，与 BACKEND_URL 不同端口时）不碰——那是另一条
@@ -1320,6 +1331,7 @@ def prestart_cleanup():
     backend_port = _backend_port()
     mcp_port = urlparse(MCP_HEALTH_URL).port or 3003
     oc_port = urlparse(OPENCODE_BASE_URL).port or 4096
+    openapi_port = _openapi_port() if _openapi_split_enabled() else None
 
     # ① 旧 proxy → 树杀；陌生占用 → 拒杀 + 退出
     procs = _stale_check.snapshot_processes()
@@ -1340,8 +1352,11 @@ def prestart_cleanup():
     procs = _stale_check.snapshot_processes()
     foreign = []
     auto_verify = os.environ.get('PROXY_AUTOCLEAN_VERIFY', '1').strip() != '0'
-    for name, port in (('BACKEND_URL', backend_port), ('MCP', mcp_port),
-                       ('智能写作(SE)', SE_WS_PORT)):
+    roles = [('BACKEND_URL', backend_port), ('MCP', mcp_port), ('智能写作(SE)', SE_WS_PORT)]
+    if openapi_port is not None and openapi_port not in (
+            PROXY_PORT, oc_port, backend_port, mcp_port, SE_WS_PORT):
+        roles.append(('OPENAPI_URL', openapi_port))
+    for name, port in roles:
         if port in (PROXY_PORT, oc_port):   # 端口配置串角色也绝不越界杀 proxy/OC
             continue
         for pid in serve_listener_pids(port):
@@ -1407,7 +1422,7 @@ def prestart_cleanup():
     #    start_opencode，拿当前插件代码）；父存活=宿主还在管（可达即复用）；
     #    external/unknown 按 Spec §11 禁按端口杀。oc_port 撞其他角色端口时
     #    整段跳过（与②守卫同口径：不按猜测归因）。
-    if oc_port not in (PROXY_PORT, backend_port, mcp_port, SE_WS_PORT):
+    if oc_port not in (PROXY_PORT, backend_port, mcp_port, SE_WS_PORT, openapi_port):
         oc_pids = serve_listener_pids(oc_port)
         if oc_pids:
             from utils import opencode_ownership
@@ -1462,6 +1477,28 @@ def main():
     else:
         print(f'       [WARN] Backend slow to respond but still running; '
               f'see {BACKEND_LOG}', flush=True)
+
+    # 对外 AI 接口独立进程（OPENAPI_SPLIT=1）：归在步骤 1（主后端）名下，不新增步骤编号——
+    # [N/5] 标记被单测 / E2E / 提示文案 / 运行手册同时依赖。失败不致命：/api/v1 的
+    # AI 接口继续由主后端承载（隔离未生效，服务不中断），但必须喊出来。
+    if _openapi_split_enabled():
+        _conflict = _openapi_port_conflict()
+        if _conflict:
+            print(f'[ERROR] OPENAPI_PORT={_openapi_port()} 与 {_conflict} 的端口冲突：'
+                  '请更换 OPENAPI_PORT，或设 OPENAPI_SPLIT=0 后重启。', flush=True)
+            sys.exit(1)
+        print(f'       OpenAPI backend (isolated) -> {_openapi_url()} ...', flush=True)
+        openapi_proc = start_openapi_backend()
+        procs.append(openapi_proc)
+        if wait_for_openapi_backend():
+            _openapi_state['up'] = True
+            print(f'       OpenAPI backend ready: {", ".join(PROXY_PATH_PREFIXES)}', flush=True)
+        elif _report_dead_subprocess('OpenAPI backend', openapi_proc, OPENAPI_LOG):
+            print('       [ERROR] 对外 API 独立进程启动失败——/api/v1 的 AI 接口'
+                  '暂由主后端承载（隔离未生效，服务不中断）', flush=True)
+        else:
+            print(f'       [WARN] OpenAPI backend slow to respond; routed to main backend '
+                  f'for now; see {OPENAPI_LOG}', flush=True)
 
     # Start MCP server (AI chat capability provider)
     print('[2/5] Starting MCP server ...', flush=True)
@@ -1535,6 +1572,9 @@ def main():
     print(f'       Serving at http://localhost:{PROXY_PORT}', flush=True)
     print(f'       Static files: {DIST_DIR}', flush=True)
     print(f'       API proxy:    /api/* -> {BACKEND_URL}', flush=True)
+    if _openapi_state['up']:
+        print(f'       API proxy:    {", ".join(PROXY_PATH_PREFIXES)}/* -> '
+              f'{_openapi_url()} (isolated)', flush=True)
     print(f'       WS tunnel:    /suggest-ws -> ws://127.0.0.1:{SE_WS_PORT}', flush=True)
     print(flush=True)
 

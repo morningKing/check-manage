@@ -264,3 +264,93 @@ def test_target_check_failure_returns_502_without_connecting(monkeypatch):
 def test_source_invariants_that_other_tests_lock():
     src = inspect.getsource(proxy.ProxyHandler._proxy_to_backend)
     assert 'X-Visitor-Id' in src and '_upstream_timeout' in src
+
+
+# --- 指纹与残留清理 ---------------------------------------------------------------
+
+def test_openapi_fingerprint_is_the_missing_api_key_401():
+    assert proxy._FINGERPRINT_PROBE_PATHS['OPENAPI_URL'] == ('/v1/ai-batches',)
+    ok, detail = proxy._fingerprint_ok(
+        'OPENAPI_URL', 401, b'{"error":"Missing API key"}')
+    assert ok, detail
+    assert proxy._fingerprint_ok('OPENAPI_URL', 200, b'{}')[0] is False
+    # 主后端的「未登录」401 不算独立进程的指纹
+    assert proxy._fingerprint_ok(
+        'OPENAPI_URL', 401, '{"error":"未登录"}'.encode())[0] is False
+
+
+def _patch_world_isolated(monkeypatch, *, listeners, procs, probe_results=None):
+    """自包含的最小 fake：隔离端口 + 假快照/监听者/树杀/探测。
+    listeners 是 {port: [pid]}，会被 fake 树杀就地修改。返回 (probes, kills)。"""
+    from types import SimpleNamespace
+    monkeypatch.setattr(proxy, 'BACKEND_URL', 'http://127.0.0.1:3011')
+    monkeypatch.setattr(proxy, 'MCP_HEALTH_URL', 'http://127.0.0.1:3013/health')
+    monkeypatch.setattr(proxy, 'OPENCODE_BASE_URL', 'http://127.0.0.1:3016')
+    monkeypatch.setattr(proxy, 'SE_WS_PORT', 1234)
+    monkeypatch.setattr(proxy, 'PROXY_PORT', 8080)
+    monkeypatch.setenv('PROXY_AUTOCLEAN', '1')
+    monkeypatch.setattr(proxy, '_stale_check', SimpleNamespace(
+        snapshot_processes=lambda: dict(procs),
+        _cmdline_one=lambda pid: (procs.get(pid) or {}).get('cmd', '')))
+    kills, probes = [], []
+    plays = list(probe_results or [])
+
+    def fake_kill(pid, snap):
+        kills.append(pid)
+        for pids in listeners.values():      # /T 树杀：被杀者与其直接子进程一起消失
+            pids[:] = [p for p in pids
+                       if p != pid and (procs.get(p) or {}).get('parent') != pid]
+        return (True, '')
+
+    monkeypatch.setattr(proxy, '_stack_stop', SimpleNamespace(_kill_tree=fake_kill))
+    monkeypatch.setattr(proxy, '_probe_fingerprint',
+                        lambda role, port: probes.append((role, port))
+                        or (plays.pop(0) if plays else (False, '无剧本')))
+    monkeypatch.setattr(proxy, 'serve_listener_pids',
+                        lambda port: list(listeners.get(port, [])))
+    return probes, kills
+
+
+def _orphan_on_3004():
+    return ({3004: [77]},
+            {77: {'parent': 0, 'created': 1.0, 'cmd': 'python -c import openapi_app'}})
+
+
+def test_prestart_cleanup_ignores_openapi_port_when_split_is_off(monkeypatch, capsys):
+    listeners, procs = _orphan_on_3004()
+    probes, kills = _patch_world_isolated(monkeypatch, listeners=listeners, procs=procs)
+    proxy.prestart_cleanup()
+    assert kills == [] and probes == []
+    assert 'OPENAPI_URL' not in capsys.readouterr().out
+
+
+def test_prestart_cleanup_kills_orphaned_openapi_process_when_split_is_on(monkeypatch, capsys):
+    monkeypatch.setenv('OPENAPI_SPLIT', '1')
+    listeners, procs = _orphan_on_3004()
+    probes, kills = _patch_world_isolated(monkeypatch, listeners=listeners, procs=procs)
+    proxy.prestart_cleanup()
+    out = capsys.readouterr().out
+    assert kills == [77]                        # 父已死：按孤儿清理，不过指纹
+    assert probes == []
+    assert '清理孤儿残留 pid=77 :3004（OPENAPI_URL' in out
+
+
+def test_prestart_cleanup_probes_live_parent_openapi_listener(monkeypatch):
+    monkeypatch.setenv('OPENAPI_SPLIT', '1')
+    listeners = {3004: [77]}
+    procs = {77: {'parent': 76, 'created': 2.0, 'cmd': 'x'},
+             76: {'parent': 1, 'created': 1.0, 'cmd': '.venv main.py'}}
+    probes, kills = _patch_world_isolated(
+        monkeypatch, listeners=listeners, procs=procs,
+        probe_results=[(True, '/v1/ai-batches 401 Missing API key 匹配')])
+    proxy.prestart_cleanup()
+    assert probes == [('OPENAPI_URL', 3004)]    # 父存活：先过行为指纹
+    assert kills == [76]                         # 指纹吻合 → 链杀顶层包装
+    assert listeners[3004] == []
+
+
+def test_step_markers_are_unchanged():
+    """[N/5] 被单测 / E2E / 提示文案 / 运行手册依赖：每个编号恰好出现一次。"""
+    src = inspect.getsource(proxy.main)
+    for n in range(1, 6):
+        assert src.count(f'[{n}/5]') == 1, f'[{n}/5] 标记数量变了'
