@@ -15,6 +15,7 @@ from utils.workspace import (batch_staging_dir, batch_workspace_root,
                              cleanup_batch_workspaces, validate_staged_files,
                              WorkspacePathError)
 from utils import agent_ledger
+from utils.sse_guard import acquire_sse_slot, ping_frame
 from utils.batch_repo import (
     append_to_batch,
     get_max_files_per_batch,
@@ -956,7 +957,7 @@ def batch_events_sse():
         after = {bid: 0 for bid in owned}
     last_event_id = request.headers.get('Last-Event-ID') or ''
 
-    def generate():
+    def _generate_body():
         from utils import batch_events
         yield ': connected\n\n'
         # Last-Event-ID 形如 "<batchId>:<seq>"——重连时按批次恢复游标
@@ -1011,7 +1012,7 @@ def batch_events_sse():
                                         (owned, user_id))
                             status_map = dict(cur.fetchall())
                     statuses = [status_map.get(bid, 'completed') for bid in owned]
-                    yield ': ping\n\n'
+                    yield ping_frame()
             except psycopg2.pool.PoolError:
                 yield ': pool-busy\n\n'
                 _time.sleep(slow_tick)
@@ -1023,8 +1024,24 @@ def batch_events_sse():
                 return
             _time.sleep(event_tick)
 
+    # SSE 并发准入：与聊天 SSE 共用线程池预算，满载 503 让浏览器退避重连
+    slot = acquire_sse_slot()
+    if slot is None:
+        return jsonify({'error': {
+            'code': 'SSE_CAPACITY',
+            'message': '事件流并发已满，请稍后重试',
+            'retryable': True,
+        }}), 503, {'Retry-After': '3', 'X-Accel-Buffering': 'no'}
+
+    def generate():
+        try:
+            yield from _generate_body()
+        finally:
+            slot.release()
+
     resp = Response(stream_with_context(generate()),
                     mimetype='text/event-stream')
     resp.headers['Cache-Control'] = 'no-cache'
     resp.headers['X-Accel-Buffering'] = 'no'
+    resp.call_on_close(slot.release)
     return resp

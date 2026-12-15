@@ -301,4 +301,68 @@ describe('aiChatBatches store', () => {
     expect(FakeBatchEventStream.instances[0].closed).toBe(true)
     s.stopListPolling()
   })
+
+  // ------------------------------------------------------------------
+  // 2026-12-15 饱和线：后台/keep-alive 失活同时关闭详情/列表两个 SSE
+  // ------------------------------------------------------------------
+  it('closes both detail and list SSE on document.hidden, reopens on visible', async () => {
+    vi.mocked(api.getBatch).mockResolvedValue({ batch: mockBatch, sessions: [] })
+    vi.mocked(api.listBatches).mockResolvedValue({ items: [mockBatch], total: 1 })
+    const s = useAiChatBatchesStore()
+    await s.selectBatch('b1')
+    s.startListPolling()
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(FakeBatchEventStream.instances).toHaveLength(2)
+    const [detailStream, listStream] = FakeBatchEventStream.instances
+    expect(detailStream.closed).toBe(false)
+    expect(listStream.closed).toBe(false)
+    const getBatchCallsBefore = vi.mocked(api.getBatch).mock.calls.length
+
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(detailStream.closed).toBe(true)
+    expect(listStream.closed).toBe(true)
+    expect(s.polling).toBe(false)
+    expect(s.listPolling).toBe(false)
+
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(api.getBatch).mock.calls.length).toBeGreaterThan(getBatchCallsBefore)
+    expect(FakeBatchEventStream.instances.length).toBeGreaterThan(2)
+    expect(s.polling).toBe(true)
+    expect(s.listPolling).toBe(true)
+    s.stopListPolling()
+  })
+
+  it('setRouteActive(false) suspends SSE even when visible; visible alone does not resume', async () => {
+    vi.mocked(api.getBatch).mockResolvedValue({ batch: mockBatch, sessions: [] })
+    vi.mocked(api.listBatches).mockResolvedValue({ items: [mockBatch], total: 1 })
+    const s = useAiChatBatchesStore()
+    await s.selectBatch('b1')
+    s.startListPolling()
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(FakeBatchEventStream.instances).toHaveLength(2)
+
+    s.setRouteActive(false)
+    expect(FakeBatchEventStream.instances.every((x) => x.closed)).toBe(true)
+    expect(s.polling).toBe(false)
+    expect(s.listPolling).toBe(false)
+
+    // 浏览器 tab 隐藏再恢复：路由仍失活（keep-alive 缓存页），不应复活轮询/SSE
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(s.polling).toBe(false)
+    expect(s.listPolling).toBe(false)
+
+    s.setRouteActive(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(s.polling).toBe(true)
+    expect(s.listPolling).toBe(true)
+    s.stopListPolling()
+  })
+
 })

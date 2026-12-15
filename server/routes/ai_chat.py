@@ -41,6 +41,7 @@ import queue
 import re
 import secrets
 import threading
+import time
 import requests
 from datetime import datetime, timezone, timedelta
 
@@ -84,6 +85,7 @@ from utils.skill_upload import extract_skill_zip, SkillUploadError
 from utils.memory import render_memory_block
 from utils.memory_registry import search_memory
 from utils.operation_log import log_operation
+from utils.sse_guard import acquire_sse_slot, ping_frame
 from config import (
     AI_WORKSPACE_ROOT, OPENCODE_BASE_URL, MCP_SERVER_URL,
     AI_MCP_TOKEN_TTL_HOURS, AI_SESSION_HISTORY_IDLE_DAYS, get_default_chat_model,
@@ -102,6 +104,13 @@ logger = logging.getLogger(__name__)
 #                            EventSource 自动重连走既有收敛路径）
 SSE_PING_SEC = float(os.getenv('AI_SSE_PING_SEC', '') or 15)
 SSE_UPSTREAM_READ_TIMEOUT = float(os.getenv('AI_SSE_UPSTREAM_READ_TIMEOUT', '') or 60)
+# 单条聊天 SSE 的生命周期上限：到期主动收流（浏览器 EventSource 自动重连，
+# 快照爆发 + _syncAfterReconnect 无缝收敛）。即使客户端消失但上游仍有事件
+# 让 read_timeout 不断重置，也不会无限期钉住 waitress 线程。
+try:
+    SSE_MAX_LIFETIME_SEC = float(os.getenv('AI_SSE_MAX_LIFETIME_SEC', '') or 300)
+except ValueError:
+    SSE_MAX_LIFETIME_SEC = 300
 
 
 def _external_mcp():
@@ -2164,6 +2173,15 @@ def sse_events(sid):
     opencode_session_id = sess[2]
     client = _oc_client(sid)
 
+    # SSE 并发准入：占满时立刻 503（浏览器重连退避），绝不把 REST 可用的线程也吃掉
+    slot = acquire_sse_slot()
+    if slot is None:
+        return jsonify({'error': {
+            'code': 'SSE_CAPACITY',
+            'message': 'AI 事件流并发已满，请稍后重试',
+            'retryable': True,
+        }}), 503, {'Retry-After': '3', 'X-Accel-Buffering': 'no'}
+
     def generate():
         # OpenCode text parts arrive as full snapshots keyed by part id; track the
         # latest snapshot per assistant part so we can persist on session.idle.
@@ -2173,6 +2191,7 @@ def sse_events(sid):
         # part id, preserving arrival order, so the persisted message matches the
         # live stream — including rendered tool results (e.g. query_collection).
         state = new_state()
+        bus_q = None
         logger.info('sse stream open session=%s oc=%s', sid, opencode_session_id)
         try:
             # 订阅锚点：先把本会话的 OpenCode sessionID 告诉前端——事件携带
@@ -2205,13 +2224,21 @@ def sse_events(sid):
             bus_pump = threading.Thread(target=_pump_bus_events, args=(bus_q, q),
                                         daemon=True, name=f'sse-bus-{sid[:8]}')
             bus_pump.start()
+            deadline = time.monotonic() + SSE_MAX_LIFETIME_SEC
             while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    logger.info('sse stream max lifetime reached session=%s', sid)
+                    return
                 try:
-                    evt = q.get(timeout=SSE_PING_SEC)
+                    evt = q.get(timeout=min(SSE_PING_SEC, remaining))
                 except queue.Empty:
-                    # 空闲心跳：注释帧对 EventSource 不可见，但让代理链路保活、
-                    # 并让已断开的客户端在下一个 ping 周期内触发 GeneratorExit。
-                    yield ': ping\n\n'
+                    if time.monotonic() >= deadline:
+                        logger.info('sse stream max lifetime reached session=%s', sid)
+                        return
+                    # 空闲心跳：注释帧对 EventSource 不可见，但带填充字节让它
+                    # 快速填满死连接缓冲（配合 proxy 写超时秒~分钟级释放线程）。
+                    yield ping_frame()
                     continue
                 if evt is None:
                     # 上游断开（EOF/异常/读超时）：结束客户端流。浏览器 EventSource
@@ -2270,6 +2297,9 @@ def sse_events(sid):
                     state = new_state()
 
                 yield _format_sse(etype, props)
+                if time.monotonic() >= deadline:
+                    logger.info('sse stream max lifetime reached session=%s', sid)
+                    return
         except GeneratorExit:
             return
         except Exception:
@@ -2278,15 +2308,19 @@ def sse_events(sid):
             logger.exception('sse stream error session=%s oc=%s', sid, opencode_session_id)
             return
         finally:
-            session_event_bus.unregister(sid, bus_q)
-            bus_q.put(None)          # 收掉 bus 转发线程
+            slot.release()
+            if bus_q is not None:
+                session_event_bus.unregister(sid, bus_q)
+                bus_q.put(None)      # 收掉 bus 转发线程
             logger.info('sse stream closed session=%s', sid)
 
-    return Response(
+    resp = Response(
         stream_with_context(generate()),
         mimetype='text/event-stream',
         headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'},
     )
+    resp.call_on_close(slot.release)
+    return resp
 
 
 @ai_chat_bp.route('/sessions/<sid>/lsp-formatter', methods=['GET'])
