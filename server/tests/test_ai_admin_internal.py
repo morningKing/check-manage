@@ -79,6 +79,9 @@ def test_forward_allowlist_rejects_other_paths(setup_app):
         ('POST', '/ai/chat/batches'),
         ('GET', '/ai/mcp-servers/internal/health'),
         ('PUT', '/ai/mcp-servers/internal'),
+        ('POST', '/ai/mcp-servers/internal/credential/refresh'),      # 内置服务不可刷新
+        ('DELETE', '/ai/mcp-servers/abc/credential/refresh'),         # 只有 POST 在白名单
+        ('POST', '/ai/mcp-servers/abc/credential/reset'),
     ]
     for method, path in cases:
         r = _execute(f['client'], {'userId': f['uid'], 'method': method, 'path': path})
@@ -243,6 +246,49 @@ def test_external_mcp_server_create_list_delete(setup_app):
     r = _execute(f['client'], {'userId': f['uid'], 'method': 'DELETE',
                                'path': f'/ai/mcp-servers/{srv_id}'})
     assert r.status_code == 200
+
+
+def test_external_mcp_credential_refresh_via_forward(setup_app, db_conn):
+    """模型经内部转发刷新请求头凭据（真库 + 真脚本）：以会话用户身份走真实路由，
+    source=llm 落进运行态。"""
+    import sys
+    f = setup_app
+    name = f'autoadmin-mcpcred-{f["suffix"]}'
+    stale = 'stale-' + f['suffix']
+    fresh = 'fresh-' + f['suffix']
+    # 刷新脚本：把 argv[1] 原样输出（测试值运行期生成，不落源码）
+    script = [sys.executable, '-c', 'import sys; print(sys.argv[1])', fresh]
+    r = _execute(f['client'], {
+        'userId': f['uid'], 'method': 'POST', 'path': '/ai/mcp-servers',
+        'body': {'name': name, 'type': 'remote', 'url': 'https://e',
+                 'headers': {'X-Api-Key': stale},
+                 'credential': {'header': 'X-Api-Key',
+                                'refresh': {'type': 'command', 'command': script}}},
+    })
+    assert r.status_code == 200, r.get_data(as_text=True)
+    srv_id = r.get_json()['body']['id']
+
+    r = _execute(f['client'], {
+        'userId': f['uid'], 'method': 'POST',
+        'path': f'/ai/mcp-servers/{srv_id}/credential/refresh',
+        'body': {'source': 'llm', 'sessionId': None},
+    })
+    assert r.status_code == 200, r.get_data(as_text=True)
+    body = r.get_json()['body']
+    assert body['status'] == 'refreshed' and body['version'] == 1
+    assert body['headerValue'] == '****' + fresh[-4:]      # 只有脱敏值
+
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT headers, credential FROM ai_mcp_servers WHERE id = %s", (srv_id,))
+        headers, cred = cur.fetchone()
+    assert headers == {'X-Api-Key': fresh}
+    assert cred['lastRefreshBy'] == 'llm' and cred['lastStatus'] == 'ok'
+
+    # 内置 check-manage 不在转发白名单内：不可借刷新端点触碰
+    r = _execute(f['client'], {'userId': f['uid'], 'method': 'POST',
+                               'path': '/ai/mcp-servers/internal/credential/refresh',
+                               'body': {'source': 'llm'}})
+    assert r.status_code == 403
 
 
 def test_writing_vocabulary_roundtrip(setup_app, tmp_path, monkeypatch):

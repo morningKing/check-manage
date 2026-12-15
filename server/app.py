@@ -1008,6 +1008,10 @@ if (not FLASK_DEBUG or os.environ.get('WERKZEUG_RUN_MAIN') == 'true') \
     from utils.ai_scan_scheduler import start_scan_scheduler
     start_scan_scheduler(app)
 
+    # 外部 MCP 请求头凭据的定时兜底（每分钟 tick + scheduler 租约，多实例只跑一份）
+    from utils.mcp_credential_scheduler import start_mcp_credential_scheduler
+    start_mcp_credential_scheduler(app)
+
     # Start statusBadge timeout fallback scheduler
     from utils.status_badge_timeout_scheduler import start_status_badge_timeout_scheduler
     start_status_badge_timeout_scheduler(app)

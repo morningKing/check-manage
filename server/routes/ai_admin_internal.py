@@ -66,6 +66,8 @@ _ALLOWED = (
     ('POST', re.compile(r'^/ai/mcp-servers$')),
     ('PUT', re.compile(rf'^/ai/mcp-servers/{_SEG}$')),
     ('DELETE', re.compile(rf'^/ai/mcp-servers/{_SEG}$')),
+    # 外部 MCP 请求头凭据刷新（模型在会话里看到 Unauthorized 时触发）
+    ('POST', re.compile(rf'^/ai/mcp-servers/{_SEG}/credential/refresh$')),
     # P2 智能写作全局资产（规则/检查清单/词表/片段）
     ('GET', re.compile(rf'^/suggest-editor/{_ASSET}/global$')),
     ('PUT', re.compile(rf'^/suggest-editor/{_ASSET}/global$')),
@@ -78,9 +80,9 @@ def _authorized() -> bool:
 
 
 def _forward_allowed(method: str, path: str) -> bool:
-    # 内置 check-manage 的管理端点（/ai/mcp-servers/internal）与外部服务 id 同形，
+    # 内置 check-manage 的管理端点（/ai/mcp-servers/internal…）与外部服务 id 同形，
     # 必须显式拒绝：内置服务由平台托管，不开放给 AI 改写。
-    if path == '/ai/mcp-servers/internal':
+    if path == '/ai/mcp-servers/internal' or path.startswith('/ai/mcp-servers/internal/'):
         return False
     return any(m == method and pat.match(path) for m, pat in _ALLOWED)
 
