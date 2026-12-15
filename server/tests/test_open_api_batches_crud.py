@@ -186,7 +186,8 @@ def test_patch_forwards_callback_fields(client, mock_conn, mock_cursor):
                          'created_at': None, 'completed_at': None}}
     with patch('auth.get_db', lambda: _fake_auth_db(mock_conn)), \
          patch('routes.open_api_batches._current_key', return_value=_key()), \
-         patch('utils.batch_repo.update_batch_config', return_value=updated) as uc:
+         patch('utils.batch_repo.update_batch_config', return_value=updated) as uc, \
+         patch('routes.open_api_batches.get_batch_usage', return_value=None):   # 同上：聚合 SQL 需打桩
         resp = client.patch(f'{BASE}/b-1', headers=HDR,
                             json={'callbackUrl': 'https://example.com/hook',
                                   'callbackSecret': 's3cret'})
