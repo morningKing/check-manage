@@ -126,3 +126,30 @@ def test_proxy_to_backend_uses_tiered_timeout():
     src = inspect.getsource(proxy.ProxyHandler._proxy_to_backend)
     assert '_upstream_timeout' in src, (
         '_proxy_to_backend 必须经 _upstream_timeout 取超时（分档才能生效）')
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-15 饱和线：SSE 死连接写超时 + 子进程线程数 env 透传
+# ---------------------------------------------------------------------------
+
+def test_sse_client_timeout_defaults_and_env(monkeypatch):
+    monkeypatch.delenv('PROXY_SSE_CLIENT_TIMEOUT_SEC', raising=False)
+    assert proxy._sse_client_timeout_sec() == 30
+    monkeypatch.setenv('PROXY_SSE_CLIENT_TIMEOUT_SEC', '45')
+    assert proxy._sse_client_timeout_sec() == 45
+    monkeypatch.setenv('PROXY_SSE_CLIENT_TIMEOUT_SEC', 'bad')
+    assert proxy._sse_client_timeout_sec() == 30
+    monkeypatch.setenv('PROXY_SSE_CLIENT_TIMEOUT_SEC', '-1')
+    assert proxy._sse_client_timeout_sec() == 30
+
+
+def test_relay_stream_sets_sse_client_write_timeout():
+    src = inspect.getsource(proxy.ProxyHandler._relay_stream)
+    assert '_sse_client_timeout_sec' in src and 'settimeout' in src, (
+        'SSE 转发必须设客户端写超时，配合后端填充心跳快速释放死连接线程')
+
+
+def test_start_backend_exports_effective_thread_count_to_child():
+    src = inspect.getsource(proxy.start_backend)
+    assert "env['BACKEND_THREADS'] = str(threads)" in src, (
+        '子进程 sse_guard 需要看见实际 BACKEND_THREADS 才能正确预留 REST 线程')

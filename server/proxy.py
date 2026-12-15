@@ -156,6 +156,18 @@ def _chat_api_timeout_sec() -> float:
         return 30
 
 
+def _sse_client_timeout_sec() -> float:
+    """SSE 客户端写超时（死连接释放，env PROXY_SSE_CLIENT_TIMEOUT_SEC 可调，
+    缺省 30s）。死/休眠客户端不读 SSE 时，配合后端 16KB/15s 心跳填充，写缓冲
+    在几分钟内填满并触发本超时——proxy 关闭上游连接，proxy/backend 线程双双
+    释放（旧实现无写超时会永久阻塞）。"""
+    try:
+        value = float(os.environ.get('PROXY_SSE_CLIENT_TIMEOUT_SEC', '') or 30)
+        return value if value > 0 else 30
+    except (TypeError, ValueError):
+        return 30
+
+
 def _upstream_timeout(path: str, stream: bool):
     """上游读超时分档：
 
@@ -320,6 +332,14 @@ class ProxyHandler(SimpleHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-cache')
         self.send_header('X-Accel-Buffering', 'no')
         self.end_headers()
+        # 只在 SSE 转发期间设写超时：客户端彻底不读（休眠/断网）时写阻塞超过
+        # 阈值即断开并关闭上游，避免 proxy/backend 线程被死流永久钉住。
+        conn = getattr(self, 'connection', None)
+        if conn is not None:
+            try:
+                conn.settimeout(_sse_client_timeout_sec())
+            except OSError:
+                pass
         try:
             for chunk in resp:
                 self.wfile.write(chunk)
@@ -576,6 +596,8 @@ def start_backend():
     env['FLASK_DEBUG'] = '0'
     threads = max(1, int(os.environ.get(
         'BACKEND_THREADS', str(BACKEND_THREADS_DEFAULT))))
+    # 子进程要看见实际池大小：sse_guard 按 BACKEND_THREADS 预留 REST 线程
+    env['BACKEND_THREADS'] = str(threads)
     # Send stdout+stderr to a log file, NOT DEVNULL: a failed start (missing
     # 'waitress', DB down, port in use, import error) must be diagnosable rather
     # than vanishing silently. _report_dead_subprocess() surfaces this on failure.

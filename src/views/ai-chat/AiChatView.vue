@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onUnmounted, nextTick, watch, defineAsyncComponent } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, onActivated, onDeactivated, nextTick, watch, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ElButton, ElInput, ElScrollbar, ElIcon, ElEmpty, ElMessageBox, ElMessage,
@@ -1264,22 +1264,79 @@ let runningPollTimer: ReturnType<typeof setInterval> | null = null
 function stopRunningPoll() {
   if (runningPollTimer) { clearInterval(runningPollTimer); runningPollTimer = null }
 }
+function startRunningPoll() {
+  if (runningPollTimer) return
+  store.refreshRunningSessions()
+  runningPollTimer = setInterval(() => { store.refreshRunningSessions() }, 5000)
+}
+
+// ContentArea 用 <keep-alive> 缓存路由页：离开 AI 助手页走 deactivated 而非
+// unmounted。旧实现只在 onUnmounted 停轮询、且从不关聊天 SSE——离开页面后
+// 每条 SSE 仍整段占着一个 waitress 线程（批事件流再占一条），生产累积超过
+// 线程池 64 就会让所有 REST 请求排队到前端 30s 超时。这里在失活/后台时
+// 停轮询并关闭 SSE，回到页面/可见时重连（重连路径带快照爆发 + runtime-state
+// 对账）；浏览器 tab 隐藏但回合仍在流式时保留 SSE，等回合结束再停。
+let routeActive = true
+let hasDeactivated = false
+function isPageInteractive() { return routeActive && !document.hidden }
+function pauseChatRealtime() {
+  stopRunningPoll()
+  store.suspendStream()
+}
+function resumeChatRealtime() {
+  if (!isPageInteractive()) return
+  store.resumeStream()
+  startRunningPoll()
+}
+function onVisibilityChange() {
+  if (document.hidden) {
+    stopRunningPoll()
+    if (!streaming.value) store.suspendStream()
+  } else if (routeActive) {
+    resumeChatRealtime()
+  }
+}
+watch(streaming, (is) => {
+  if (!is && !isPageInteractive()) store.suspendStream()
+})
 
 onMounted(async () => {
+  document.addEventListener('visibilitychange', onVisibilityChange)
   await restoreFromQuery()
+  if (!routeActive) return  // 挂载期间已切走：onDeactivated 已停流清理，勿重新拉起
   // pre-fetch models and agents for the dropdowns (best-effort)
   fetchModels()
   fetchAgents()
   // load batch list for the unified sidebar
   batches.fetchList().then(() => batches.startListPolling()).catch(() => {})
-  store.refreshRunningSessions()
-  runningPollTimer = setInterval(() => { store.refreshRunningSessions() }, 5000)
+  if (isPageInteractive()) {
+    resumeChatRealtime()
+  } else if (!streaming.value) {
+    // 后台 tab 打开 AI 页：restoreFromQuery 可能已建流，立即暂停释放线程
+    store.suspendStream()
+  }
+})
+onActivated(() => {
+  routeActive = true
+  batches.setRouteActive(true)
+  if (!hasDeactivated) return  // 初次挂载：onMounted 已完成启动
+  if (isPageInteractive()) resumeChatRealtime()
+})
+onDeactivated(() => {
+  hasDeactivated = true
+  routeActive = false
+  batches.setRouteActive(false)
+  pauseChatRealtime()
 })
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  routeActive = false
+  batches.setRouteActive(false)
   // 离开页面前把当前输入落盘（防抖计时器可能还没触发）。
   if (_inputSessionId) writeDraft(_inputSessionId, input.value)
   if (_draftTimer) clearTimeout(_draftTimer)
   batches.stopListPolling()
+  store.suspendStream()
   stopRunningPoll()
   if (_sessionSearchTimer) clearTimeout(_sessionSearchTimer)
 })
