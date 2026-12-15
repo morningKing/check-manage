@@ -2,6 +2,7 @@ from flask import Blueprint, request, jsonify, g
 from db import get_db
 from datetime import timezone
 from auth import hash_api_key, require_permission
+from utils import api_key_cache
 from utils.operation_log import log_operation
 import uuid
 import secrets
@@ -94,6 +95,9 @@ def toggle_api_key(key_id):
         row = cur.fetchone()
     if not row:
         return jsonify({'error': 'Not found'}), 404
+    # 对外查询减压批 ①：鉴权查询有进程内短缓存（utils/api_key_cache）。停用/启用
+    # 落库后必须显式失效，否则被停用的密钥在 TTL 内还能继续通过鉴权。
+    api_key_cache.invalidate(key_id)
 
     result = row_to_dict(row)
     action_desc = '启用' if is_active else '停用'
@@ -113,5 +117,6 @@ def delete_api_key(key_id):
             return jsonify({'error': 'Not found'}), 404
         name = row[0]
         cur.execute('DELETE FROM api_keys WHERE id = %s', (key_id,))
+    api_key_cache.invalidate(key_id)     # 同上：删除后鉴权缓存立即失效
     log_operation('delete', 'api_key', key_id, name, f'删除API密钥「{name}」')
     return jsonify({})

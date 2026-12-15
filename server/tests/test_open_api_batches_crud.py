@@ -186,7 +186,8 @@ def test_patch_forwards_callback_fields(client, mock_conn, mock_cursor):
                          'created_at': None, 'completed_at': None}}
     with patch('auth.get_db', lambda: _fake_auth_db(mock_conn)), \
          patch('routes.open_api_batches._current_key', return_value=_key()), \
-         patch('utils.batch_repo.update_batch_config', return_value=updated) as uc:
+         patch('utils.batch_repo.update_batch_config', return_value=updated) as uc, \
+         patch('routes.open_api_batches.get_batch_usage', return_value=None):   # 同上：聚合 SQL 需打桩
         resp = client.patch(f'{BASE}/b-1', headers=HDR,
                             json={'callbackUrl': 'https://example.com/hook',
                                   'callbackSecret': 's3cret'})
@@ -247,9 +248,13 @@ def test_detail_returns_contract_fields_only(client, mock_conn, mock_cursor):
                         'user_id': 'user-42', 'api_key_id': 'ak-1',
                         'prompt': '内部 prompt'},
               'sessions': [{'opencode_session_id': 'oc-1'}]}
+    # get_batch_usage 自 2026-12-16 起是一条聚合 SQL（fetchone 解包 5 列），
+    # MagicMock 连接给不出可解包的行——本用例只关心对外字段白名单，直接打桩成
+    # 「没有用量」；聚合口径的真实 DB 测试见 test_open_api_usage_parity.py。
     with patch('auth.get_db', lambda: _fake_auth_db(mock_conn)), \
          patch('routes.open_api_batches._current_key', return_value=_key()), \
-         patch('routes.open_api_batches.get_batch_detail', return_value=detail):
+         patch('routes.open_api_batches.get_batch_detail', return_value=detail), \
+         patch('routes.open_api_batches.get_batch_usage', return_value=None):
         resp = client.get(f'{BASE}/b-1', headers=HDR)
     body = resp.get_json()
     # P1 §8.3：generation/queueWaitMs/runningMs/lastProgressAt 为增量扩展；

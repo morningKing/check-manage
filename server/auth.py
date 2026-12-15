@@ -5,6 +5,7 @@ from functools import wraps
 from flask import request, jsonify, g
 from config import JWT_SECRET, JWT_EXPIRY_HOURS
 from db import get_db
+from utils import api_key_cache
 
 
 def create_token(user):
@@ -169,6 +170,40 @@ def hash_api_key(key):
     return hashlib.sha256(key.encode()).hexdigest()
 
 
+def _load_api_key_row(key_hash):
+    """回库取密钥行；有效密钥顺带写 last_used_at（节流，见 utils.api_key_cache）。
+
+    返回 (id, name, is_active, owner_user_id, owner_username, owner_role)，
+    密钥不存在返回 None。这个函数只被 utils.api_key_cache.get 当 loader 调用——
+    高频轮询下绝大多数请求在缓存窗口内直接返回，不会走到这里。
+    """
+    with get_db() as conn:
+        cur = conn.cursor()
+        # LEFT JOIN (not JOIN): stock keys predating owner_user_id, or a
+        # deleted owner, leave owner_user_id/ownerUsername/ownerRole all
+        # NULL — require_bound_key already rejects those, this just keeps
+        # the SELECT from filtering the key row itself out.
+        cur.execute(
+            'SELECT k.id, k.name, k.is_active, k.owner_user_id, u.username, u.role '
+            'FROM api_keys k LEFT JOIN users u ON u.id = k.owner_user_id '
+            'WHERE k.key_hash = %s',
+            (key_hash,),
+        )
+        row = cur.fetchone()
+        if not row or not row[2]:
+            return row
+
+        # 对外查询减压批 ①：原先每请求无条件 UPDATE，同一密钥的并发轮询在
+        # 这一行上串行等待、各占一条池连接。改成条件写：距上次真写不足一个窗口
+        # 时不落锁不产生 WAL。条件放在 SQL 里，多进程部署下同样成立。
+        cur.execute(
+            'UPDATE api_keys SET last_used_at = NOW() WHERE id = %s '
+            "AND (last_used_at IS NULL OR last_used_at < NOW() - (%s * INTERVAL '1 second'))",
+            (row[0], api_key_cache.last_used_write_seconds()),
+        )
+    return row
+
+
 def api_key_required(f):
     """Decorator: require valid API key in X-API-Key header."""
     @wraps(f)
@@ -179,28 +214,16 @@ def api_key_required(f):
 
         key_hash = hash_api_key(api_key)
 
-        with get_db() as conn:
-            cur = conn.cursor()
-            # LEFT JOIN (not JOIN): stock keys predating owner_user_id, or a
-            # deleted owner, leave owner_user_id/ownerUsername/ownerRole all
-            # NULL — require_bound_key already rejects those, this just keeps
-            # the SELECT from filtering the key row itself out.
-            cur.execute(
-                'SELECT k.id, k.name, k.is_active, k.owner_user_id, u.username, u.role '
-                'FROM api_keys k LEFT JOIN users u ON u.id = k.owner_user_id '
-                'WHERE k.key_hash = %s',
-                (key_hash,),
-            )
-            row = cur.fetchone()
-            if not row:
-                return jsonify({'error': 'Invalid API key'}), 401
-            if not row[2]:
-                return jsonify({'error': 'API key has been revoked'}), 401
+        # 停用的密钥不缓存：重新启用必须即时生效（停用/删除另有
+        # routes/api_keys.py 的显式失效，TTL 只兜属主变更这类旁路修改）。
+        row = api_key_cache.get(
+            key_hash, lambda: _load_api_key_row(key_hash),
+            cacheable=lambda r: bool(r[2]))
 
-            cur.execute(
-                'UPDATE api_keys SET last_used_at = NOW() WHERE id = %s',
-                (row[0],),
-            )
+        if not row:
+            return jsonify({'error': 'Invalid API key'}), 401
+        if not row[2]:
+            return jsonify({'error': 'API key has been revoked'}), 401
 
         g.api_key_info = {
             'id': row[0], 'name': row[1], 'ownerUserId': row[3],

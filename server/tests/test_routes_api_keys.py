@@ -140,3 +140,49 @@ class TestDeleteApiKey:
         mock_cursor.fetchone.return_value = ('密钥1',)
         resp = client.delete('/apiKeys/ak-1', headers=admin_h)
         assert resp.status_code == 200
+
+
+class TestKeyCacheInvalidation:
+    """对外查询减压批 ①：鉴权查询有进程内短缓存（utils/api_key_cache），
+    停用/启用/删除落库后必须显式失效——否则被停用的密钥在 TTL 内还能过鉴权。"""
+
+    @staticmethod
+    def _prime(key_id='ak-1'):
+        import uuid
+        from auth import hash_api_key
+        from utils import api_key_cache
+        api_key_cache.reset_for_tests()
+        key_hash = hash_api_key('cm_' + uuid.uuid4().hex)
+        row = (key_id, '密钥1', True, 'u1', 'alice', 'developer')
+        api_key_cache._entries[key_hash] = (api_key_cache._now() + 300, row)
+        return api_key_cache, key_hash
+
+    def test_toggle_drops_cached_key_row(self, setup):
+        client, mock_cursor, admin_h, _ = setup
+        cache, key_hash = self._prime()
+        mock_cursor.fetchone.return_value = ('ak-1', '密钥1', now, None, False)
+        resp = client.put('/apiKeys/ak-1',
+                          data=json.dumps({'isActive': False}),
+                          content_type='application/json',
+                          headers=admin_h)
+        assert resp.status_code == 200
+        assert key_hash not in cache._entries
+
+    def test_delete_drops_cached_key_row(self, setup):
+        client, mock_cursor, admin_h, _ = setup
+        cache, key_hash = self._prime()
+        mock_cursor.fetchone.return_value = ('密钥1',)
+        resp = client.delete('/apiKeys/ak-1', headers=admin_h)
+        assert resp.status_code == 200
+        assert key_hash not in cache._entries
+
+    def test_toggle_of_another_key_keeps_entry(self, setup):
+        client, mock_cursor, admin_h, _ = setup
+        cache, key_hash = self._prime(key_id='ak-1')
+        mock_cursor.fetchone.return_value = ('ak-2', '密钥2', now, None, False)
+        resp = client.put('/apiKeys/ak-2',
+                          data=json.dumps({'isActive': False}),
+                          content_type='application/json',
+                          headers=admin_h)
+        assert resp.status_code == 200
+        assert key_hash in cache._entries
