@@ -122,5 +122,5 @@ def test_whitelist_only_has_files_with_real_writers():
     proxy-opencode.log 已停用——它们在查看器里永远显示"暂无日志文件"。"""
     from routes.ai_logs import LOG_FILES, LOG_LABELS
     assert set(LOG_FILES) == {'chat', 'serve', 'proxy-backend',
-                              'proxy-mcp', 'proxy-se'}
+                              'proxy-mcp', 'proxy-se', 'proxy-openapi'}
     assert set(LOG_LABELS) == set(LOG_FILES)

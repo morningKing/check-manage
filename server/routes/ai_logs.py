@@ -47,6 +47,7 @@ LOG_FILES = {
     'proxy-backend': os.path.join(_SERVER_DIR, 'proxy-backend.log'),
     'proxy-mcp': os.path.join(_SERVER_DIR, 'proxy-mcp.log'),
     'proxy-se': os.path.join(_SERVER_DIR, 'proxy-se.log'),
+    'proxy-openapi': os.path.join(_SERVER_DIR, 'proxy-openapi.log'),
 }
 
 LOG_LABELS = {
@@ -55,6 +56,7 @@ LOG_LABELS = {
     'proxy-backend': 'proxy-backend.log',
     'proxy-mcp': 'proxy-mcp.log',
     'proxy-se': 'proxy-se.log',
+    'proxy-openapi': 'proxy-openapi.log',
 }
 
 

@@ -29,6 +29,7 @@ export interface AdminLogFileInfo {
  */
 export type AdminLogFile =
   | 'chat' | 'serve' | 'proxy-backend' | 'proxy-mcp' | 'proxy-se'
+  | 'proxy-openapi'
 
 /** 查看器切换钮的静态清单（value=逻辑名，label=落盘文件名）。
  *  实际渲染以前端拉取的 /ai/logs/files（只保留 exists && size>0）为准。 */
@@ -38,6 +39,7 @@ export const ADMIN_LOG_OPTIONS: { value: AdminLogFile; label: string }[] = [
   { value: 'proxy-backend', label: 'proxy-backend.log' },
   { value: 'proxy-mcp', label: 'proxy-mcp.log' },
   { value: 'proxy-se', label: 'proxy-se.log' },
+  { value: 'proxy-openapi', label: 'proxy-openapi.log' },
 ]
 
 export function fetchLogTail(
