@@ -66,6 +66,7 @@ from utils.session_file_import import import_recorded_files, MAX_IMPORT_PATHS
 from utils.session_history import render_history_block
 from utils.mcp_servers import enabled_mcp_config, internal_mcp_enabled, \
     INTERNAL_MCP_NAME as MCP_NAME
+from utils import mcp_credentials
 from utils import agent_ledger
 from utils import ai_revert
 from utils import session_event_bus
@@ -1340,6 +1341,13 @@ def send_message(sid):
     # its tool:'task' part) immediately, and a subscription established after
     # send_prompt_async returns misses them — those events are not replayable.
     # The idle-time REST backfill covers any remainder of this race.
+    # 外部 MCP 请求头凭据托管：回合开始前把工作区里的托管服务与库里的当前值对齐
+    # （文件 + 运行时推送成对）。只在回合边界做——回合进行中推送会让本步已解析
+    # 的工具调用得到 Not connected（探针 S6）。旁路：失败不阻塞发送。
+    try:
+        mcp_credentials.ensure_session_mcp_fresh(sid, sess[4])
+    except Exception:
+        logger.warning('mcp credential align failed session=%s', sid, exc_info=True)
     ensure_listener(sid, oc_sid, sess[4])
     try:
         client.send_prompt_async(
