@@ -96,3 +96,93 @@ def test_recompute_marks_batch_completed_after_deleting_non_completed(soft_delet
             cur.execute("SELECT total, done, failed FROM ai_chat_batches WHERE id=%s",
                         (f['bid'],))
             assert cur.fetchone() == (1, 1, 0)
+
+
+# --- 批量软删除（2026-12-15）：同一事务、全有或全无 ---------------------------
+
+def _set_status(sid, status):
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE ai_chat_sessions SET status=%s WHERE id=%s", (status, sid))
+        conn.commit()
+
+
+def _child_ids(bid):
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, deleted_at FROM ai_chat_sessions "
+                        " WHERE batch_id=%s ORDER BY batch_seq", (bid,))
+            return cur.fetchall()
+
+
+def test_bulk_soft_delete_terminal_children_recounts_once(soft_delete_batch):
+    """批量删 failed + cancelled：按入参顺序返回明细，计数与批次状态按剩余重算。"""
+    f = soft_delete_batch
+    _set_status(f['kids']['run'], 'cancelled')
+    r = batch_repo.admin_soft_delete_children(
+        f['bid'], [f['kids']['fail'], f['kids']['run']])
+    assert r == {'deleted': [
+        {'sessionId': f['kids']['fail'], 'seq': 1, 'status': 'failed'},
+        {'sessionId': f['kids']['run'], 'seq': 2, 'status': 'cancelled'},
+    ]}
+    # 只剩 completed(done)：total=1 done=1 failed=0 → 批次重算为 completed
+    d = batch_repo.get_batch_detail(f['uid'], f['bid'])
+    assert [s['id'] for s in d['sessions']] == [f['kids']['done']]
+    assert (d['batch']['total'], d['batch']['done'], d['batch']['failed']) == (1, 1, 0)
+    assert d['batch']['status'] == 'completed'
+    da = batch_repo.admin_get_batch_detail(f['bid'])
+    assert [s['id'] for s in da['sessions']] == [f['kids']['done']]
+    assert da['sessions_total'] == 1
+
+
+def test_bulk_soft_delete_is_atomic_when_any_child_not_terminal(soft_delete_batch):
+    """含一个运行中子任务：整批拒绝，已终态的兄弟行也不得被删。"""
+    f = soft_delete_batch
+    with pytest.raises(ValueError, match='先取消'):
+        batch_repo.admin_soft_delete_children(f['bid'], [f['kids']['done'], f['kids']['run']])
+    rows = _child_ids(f['bid'])
+    assert rows and all(deleted is None for _, deleted in rows)      # 一行都没被删
+    d = batch_repo.admin_get_batch_detail(f['bid'])
+    assert d['sessions_total'] == 3
+
+
+def test_bulk_soft_delete_rejects_unknown_foreign_and_duplicates(soft_delete_batch):
+    """未知 sid / 别批的子任务 → 整批拒绝；重复 sid 去重后按一次处理。"""
+    f = soft_delete_batch
+    with pytest.raises(ValueError, match='子任务不存在'):
+        batch_repo.admin_soft_delete_children(f['bid'], [f['kids']['done'], 'no-such-sid'])
+    # 别批的子任务即使终态也不许被这个 batch_id 删掉
+    suffix = uuid.uuid4().hex[:8]
+    other_batch, other_kid = f'b-other-{suffix}', f'sd-other-{suffix}'
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO ai_chat_batches (id,user_id,name,prompt,status,total) "
+                        "VALUES (%s,%s,'别批','p','running',1)", (other_batch, f['uid']))
+            cur.execute("INSERT INTO ai_chat_sessions "
+                        "(id,user_id,status,batch_id,batch_seq,batch_input_file) "
+                        "VALUES (%s,%s,'completed',%s,0,'x.txt')",
+                        (other_kid, f['uid'], other_batch))
+        conn.commit()
+    try:
+        with pytest.raises(ValueError, match='子任务不存在'):
+            batch_repo.admin_soft_delete_children(f['bid'], [f['kids']['done'], other_kid])
+        assert [i for i, deleted in _child_ids(f['bid']) if deleted is not None] == []
+        # 重复 sid：去重后只删一次
+        r = batch_repo.admin_soft_delete_children(f['bid'], [f['kids']['done'], f['kids']['done']])
+        assert [x['sessionId'] for x in r['deleted']] == [f['kids']['done']]
+    finally:
+        with get_db() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM ai_chat_batches WHERE id=%s", (other_batch,))
+            conn.commit()
+
+
+def test_bulk_soft_delete_empty_already_deleted_and_missing_batch(soft_delete_batch):
+    f = soft_delete_batch
+    with pytest.raises(ValueError, match='sessionIds'):
+        batch_repo.admin_soft_delete_children(f['bid'], [])
+    assert batch_repo.admin_soft_delete_children(
+        f['bid'], [f['kids']['done']]) is not None
+    with pytest.raises(ValueError, match='已删除'):
+        batch_repo.admin_soft_delete_children(f['bid'], [f['kids']['done']])
+    assert batch_repo.admin_soft_delete_children('no-such-batch', [f['kids']['fail']]) is None

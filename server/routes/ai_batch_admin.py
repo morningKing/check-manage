@@ -18,8 +18,8 @@ from utils.batch_engine import get_worker
 from utils.batch_repo import (MAX_ADMIN_MESSAGES, admin_get_batch_detail,
                               admin_get_batch_owner, admin_get_child_messages,
                               admin_get_child_session, admin_list_batches,
-                              admin_soft_delete_child, reexecute_child,
-                              reset_failed_to_pending)
+                              admin_soft_delete_child, admin_soft_delete_children,
+                              reexecute_child, reset_failed_to_pending)
 from utils.operation_log import log_operation
 from utils.session_file_import import MAX_IMPORT_PATHS, import_recorded_files
 from utils.subtask_repo import get_subtask_messages
@@ -278,6 +278,37 @@ def soft_delete_child(batch_id, sid):
                   f'管理员软删除批任务 {batch_id} 的子任务 {sid}'
                   f'（前台不可见,数据保留,原状态 {r["status"]}）')
     return jsonify({'deleted': True, **r})
+
+
+# 批量删除单次上限：与批子任务上限同量级（50 起步、追加可更多），远超即异常
+MAX_BULK_DELETE_CHILDREN = 500
+
+
+@ai_batch_admin_bp.post('/<batch_id>/sessions/delete')
+@require_permission('admin.ai_chat_admin')
+def soft_delete_children(batch_id):
+    """批量软删除子任务(2026-12-15)：管理页多选勾选的终态子任务一次删净。
+
+    同一事务、全有或全无（见 batch_repo.admin_soft_delete_children）：入参里
+    只要有一个非终态/已删除/别批的子任务就整批 409、一行不落库。
+    body: {sessionIds: [str, ...]}。"""
+    body = request.get_json(silent=True) or {}
+    sids = body.get('sessionIds')
+    if (not isinstance(sids, list) or not sids
+            or len(sids) > MAX_BULK_DELETE_CHILDREN
+            or any(not isinstance(s, str) or not s.strip() for s in sids)):
+        return jsonify({'error': 'sessionIds 必须是子任务 id 数组（非空，'
+                                 f'最多 {MAX_BULK_DELETE_CHILDREN} 个）'}), 400
+    try:
+        r = admin_soft_delete_children(batch_id, sids)
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 409
+    if r is None:
+        return jsonify({'error': '批任务不存在'}), 404
+    log_operation('delete', 'ai_chat_batch', batch_id, batch_id,
+                  f'管理员批量软删除批任务 {batch_id} 的 {len(r["deleted"])} 个子任务'
+                  f'（前台不可见,数据保留）')
+    return jsonify(r)
 
 
 @ai_batch_admin_bp.get('/<batch_id>/sessions/<sid>/subtasks/<subtask_id>/messages')
