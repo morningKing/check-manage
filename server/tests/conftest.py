@@ -160,6 +160,20 @@ def _reset_and_prime_permission_cache():
     _perms.invalidate_cache()
 
 
+@pytest.fixture(autouse=True)
+def _reset_openapi_caches():
+    """对外查询减压批（2026-12-16）：鉴权查询缓存与详情/列表响应缓存都是进程级
+    TTL 缓存，用例之间必须清空——否则同一把测试密钥在上一个用例里缓存的密钥行
+    会漏进下一个用例（test_api_key_owner 两个用例共用同一密钥、期望不同的行），
+    响应缓存也会让「直接改库后再 GET」的用例读到上一个用例的响应。"""
+    from utils import api_key_cache, openapi_cache
+    api_key_cache.reset_for_tests()
+    openapi_cache.reset_for_tests()
+    yield
+    api_key_cache.reset_for_tests()
+    openapi_cache.reset_for_tests()
+
+
 _SESSION_STARTED_AT = None
 
 

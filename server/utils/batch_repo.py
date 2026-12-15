@@ -448,7 +448,15 @@ def list_batches(user_id: str, *, page: int, page_size: int,
 
 
 def get_batch_detail(user_id: str, batch_id: str, *,
-                     api_key_id: str | None = None) -> dict | None:
+                     api_key_id: str | None = None,
+                     with_sessions: bool = True) -> dict | None:
+    """批行 + 子会话列表。`with_sessions=False` 只取批行（`sessions` 恒为空列表）。
+
+    对外查询减压批 ②（2026-12-16）：对外详情接口 `GET /v1/ai-batches/{id}` 只用
+    批行（子会话另由 get_children_progress 取），却在这里把全部子会话行查出来
+    （每行还带两个门禁子查询）后直接丢弃。外部高频轮询下这是白查的一遍，故给出
+    跳过通路；内部路由与各变更操作的默认行为逐字节不变。
+    """
     with get_db() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             sql = (
@@ -470,6 +478,8 @@ def get_batch_detail(user_id: str, batch_id: str, *,
             batch = cur.fetchone()
             if not batch:
                 return None
+            if not with_sessions:
+                return {'batch': dict(batch), 'sessions': []}
             cur.execute(
                 "SELECT id, status, batch_seq, batch_input_file, workspace_path, "
                 "       opencode_session_id, error_message, last_message_preview, model, "
@@ -1424,6 +1434,12 @@ def get_session_usage(session_id: str) -> dict | None:
     }
 
 
+def _plain_number(value) -> int | float:
+    """numeric 聚合结果 → JSON 友好数：整数值回 int（与旧的逐个累加同型），否则 float。"""
+    value = float(value)
+    return int(value) if value.is_integer() else value
+
+
 def get_batch_usage(batch_id: str) -> dict | None:
     """Batch-level usage: sum each child's own get_session_usage() across the
     whole batch. Unlike within one session, children are independent
@@ -1431,22 +1447,39 @@ def get_batch_usage(batch_id: str) -> dict | None:
     too — there's no shared growing context to dedupe via max().
 
     Returns None when no child has usable meta yet (batch still pending).
+
+    对外查询减压批 ②（2026-12-16）：原先先查子任务 id、再对每个子任务各跑一次
+    get_session_usage()——1 + N 条查询、各借一次池连接；对外列表接口对每一行
+    都调它，一页 20 个批次就是上百条。现在一条 SQL 聚合，口径与逐个累加一致：
+    会话内 tokensInput 取 MAX、其余求和，再跨会话全部求和。与旧实现的一处差别
+    是容错而非口径：某条 meta 不是 JSON 对象时，旧实现会抛 AttributeError
+    （整个接口 500），现在按「该条无用量」处理。
     """
     with get_db() as conn:
         with conn.cursor() as cur:
             # F8：与 get_batch_detail 同口径——软删的子任务不进对外 usage。
-            cur.execute("SELECT id FROM ai_chat_sessions "
-                        "WHERE batch_id = %s AND deleted_at IS NULL", (batch_id,))
-            child_ids = [r[0] for r in cur.fetchall()]
-    per_child = [get_session_usage(cid) for cid in child_ids]
-    usable = [u for u in per_child if u]
-    if not usable:
+            cur.execute(
+                "WITH per_session AS ("
+                "  SELECT session_id,"
+                "         SUM(COALESCE((meta->>'durationMs')::numeric, 0)) AS dur,"
+                "         MAX(COALESCE((meta->>'tokensInput')::numeric, 0)) AS tin,"
+                "         SUM(COALESCE((meta->>'tokensOutput')::numeric, 0)) AS tout,"
+                "         SUM(COALESCE((meta->>'cost')::numeric, 0)) AS cost"
+                "  FROM ai_chat_messages"
+                "  WHERE role = 'assistant' AND meta IS NOT NULL"
+                "    AND session_id IN (SELECT id FROM ai_chat_sessions"
+                "                       WHERE batch_id = %s AND deleted_at IS NULL)"
+                "  GROUP BY session_id) "
+                "SELECT COUNT(*), SUM(dur), SUM(tin), SUM(tout), SUM(cost) FROM per_session",
+                (batch_id,))
+            sessions, dur, tin, tout, cost = cur.fetchone()
+    if not sessions:
         return None
     return {
-        'durationMs': sum(u['durationMs'] for u in usable),
-        'tokensInput': sum(u['tokensInput'] for u in usable),
-        'tokensOutput': sum(u['tokensOutput'] for u in usable),
-        'cost': round(sum(u['cost'] for u in usable), 6),
+        'durationMs': _plain_number(dur),
+        'tokensInput': _plain_number(tin),
+        'tokensOutput': _plain_number(tout),
+        'cost': round(float(cost), 6),
     }
 
 
@@ -1869,3 +1902,97 @@ def get_children_progress(batch_id: str) -> list[dict]:
         return out
     except Exception:
         return []
+
+
+# ---------------------------------------------------------------------------
+# 对外查询缓存的复核指纹（对外查询减压批 ③，2026-12-16；消费方 utils/openapi_cache）
+#
+# 终态批次的缓存响应过期后，用两条走索引的小查询取一份「指纹」；指纹与缓存时
+# 一致就续用旧响应，不再做全量聚合。指纹相等 **不等于** 响应必然没变——它的职责
+# 是拦住所有会改批行 / 子任务状态的路径（worker 推进、界面上的重试 / 重执行 /
+# 取消 / 追加 / 软删），漏网的只有不碰这些列的旁路（门禁重算改 gate_status、
+# 迟到的 usage meta），由缓存层的续用上限兜底。
+#
+# 调用约定：指纹必须在**读响应体之前**取。反过来的话，「体已旧、指纹已新」的
+# 条目会被复核判成未变而一直续用下去。
+# ---------------------------------------------------------------------------
+
+def _iso_ts(value) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def get_batch_children_summary(batch_id: str):
+    """子任务汇总一行（走 idx_ai_chat_sessions_batch）：
+    (未删除子任务数, 其中非终态数, 最近活动时间, 最大执行代数)。"""
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT count(*),"
+                "       count(*) FILTER (WHERE status IN ('pending','running','paused')),"
+                "       max(last_active_at), max(execution_generation) "
+                "FROM ai_chat_sessions WHERE batch_id = %s AND deleted_at IS NULL",
+                (batch_id,))
+            return cur.fetchone()
+
+
+def batch_stamp(batch5, children_summary):
+    """详情指纹：批行 5 列 + 子任务汇总，全部归一成可比较的基础类型。
+
+    `batch5` = (status, completed_at, total, done, failed)，`children_summary` =
+    get_batch_children_summary() 的返回值。视图在缓存未命中时用同一函数拼指纹，
+    复核时用 get_batch_stamp() 现取——两边同形才可比。
+    """
+    return (batch5[0], _iso_ts(batch5[1]), batch5[2], batch5[3], batch5[4],
+            children_summary[0], children_summary[1],
+            _iso_ts(children_summary[2]), children_summary[3])
+
+
+def get_batch_stamp(user_id: str, batch_id: str, api_key_id: str):
+    """详情缓存复核时现取指纹；批次对该密钥不可见（被删）时返回 None。"""
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT status, completed_at, total, done, failed FROM ai_chat_batches "
+                "WHERE id = %s AND user_id = %s AND api_key_id = %s",
+                (batch_id, user_id, api_key_id))
+            batch5 = cur.fetchone()
+    if not batch5:
+        return None
+    return batch_stamp(batch5, get_batch_children_summary(batch_id))
+
+
+def batch_row_stamp(batch_id, status, completed_at, total, done, failed):
+    """列表页内单个批行的指纹（6 元组，全部基础类型）。"""
+    return (batch_id, status, _iso_ts(completed_at), total, done, failed)
+
+
+def get_key_batch_summary(user_id: str, api_key_id: str):
+    """本密钥名下 (批次数, 最新创建时间)。列表按 created_at 倒序分页，这两个数
+    都没变 ⟹ 没有新增也没有删除 ⟹ 任何一页的成员都不可能变。"""
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT count(*), max(created_at) FROM ai_chat_batches "
+                "WHERE user_id = %s AND api_key_id = %s",
+                (user_id, api_key_id))
+            return cur.fetchone()
+
+
+def batch_list_stamp(rows, summary):
+    """列表指纹：(页内各批行指纹按 id 排序, 批次数, 最新创建时间)。"""
+    return (tuple(sorted(rows)), summary[0], _iso_ts(summary[1]))
+
+
+def get_batch_rows_stamp(user_id: str, api_key_id: str, batch_ids):
+    """按 id 现取页内各批行的指纹；有批次已被删（行数对不上）返回 None。"""
+    batch_ids = list(batch_ids)
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, status, completed_at, total, done, failed FROM ai_chat_batches "
+                "WHERE user_id = %s AND api_key_id = %s AND id = ANY(%s)",
+                (user_id, api_key_id, batch_ids))
+            rows = cur.fetchall()
+    if len(rows) != len(set(batch_ids)):
+        return None
+    return [batch_row_stamp(*row) for row in rows]

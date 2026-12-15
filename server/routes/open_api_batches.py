@@ -18,11 +18,15 @@ from db import get_db
 from utils.api_errors import (CONFLICT, INTERNAL_ERROR, INVALID_ARGUMENT, NOT_FOUND,
                               PAYLOAD_TOO_LARGE, UPSTREAM_UNAVAILABLE, err,
                               register_error_handlers)
+from utils import openapi_cache
 from utils.batch_engine import get_worker
-from utils.batch_repo import (append_to_batch, cancel_batch,
-                              create_batch, delete_batch, get_batch_detail,
-                              get_batch_results, get_batch_usage,
-                              get_children_progress, get_max_files_per_batch,
+from utils.batch_repo import (append_to_batch, batch_list_stamp, batch_row_stamp,
+                              batch_stamp, cancel_batch,
+                              create_batch, delete_batch, get_batch_children_summary,
+                              get_batch_detail, get_batch_results,
+                              get_batch_rows_stamp, get_batch_stamp,
+                              get_batch_usage, get_children_progress,
+                              get_key_batch_summary, get_max_files_per_batch,
                               get_session_usage, list_batches,
                               reset_failed_to_pending)
 from utils.filename import safe_filename
@@ -39,6 +43,9 @@ from utils.workspace import (batch_staging_dir, batch_workspace_root,
 open_api_batches_bp = Blueprint('open_api_batches', __name__,
                                 url_prefix='/v1/ai-batches')
 register_error_handlers(open_api_batches_bp)
+# 对外查询减压批 ③：本密钥的任何写请求都让它名下的详情/列表缓存作废（见
+# utils/openapi_cache.bust_on_mutation）。
+open_api_batches_bp.after_request(openapi_cache.bust_on_mutation)
 
 MAX_FILE_BYTES = 20 * 1024 * 1024          # 单个文件 20 MB
 STAGING_TTL_SECONDS = 24 * 3600            # 暂存目录保留 24 小时
@@ -414,9 +421,34 @@ def create():
     return jsonify({'batchId': b['id'], 'status': b['status'], 'total': b['total']}), 201
 
 
+def _safe_stamp(take_stamp):
+    """指纹只是缓存续用的依据：取不到（DB 抖动等）就当没有、按短窗口重算，
+    绝不能让详情/列表接口因为取指纹而失败。"""
+    try:
+        return take_stamp()
+    except Exception:
+        return None
+
+
+def _list_revalidate(entry):
+    """列表缓存过期后的复核：页内各批行 + 本密钥名下的批次数 / 最新创建时间。"""
+    key = _current_key()
+    rows = get_batch_rows_stamp(key['ownerUserId'], key['id'],
+                                [row[0] for row in entry.stamp[0]])
+    if rows is None:
+        return None
+    return batch_list_stamp(rows, get_key_batch_summary(key['ownerUserId'], key['id']))
+
+
+def _detail_revalidate(_entry):
+    key = _current_key()
+    return get_batch_stamp(key['ownerUserId'], request.view_args['batch_id'], key['id'])
+
+
 @open_api_batches_bp.get('')
 @api_key_required
 @require_bound_key
+@openapi_cache.cached(revalidate=_list_revalidate)
 def list_():
     key = _current_key()
     try:
@@ -425,21 +457,53 @@ def list_():
     except (TypeError, ValueError):
         return err('page 与 pageSize 必须是整数', INVALID_ARGUMENT, 400)
 
+    # 缓存指纹的输入必须**先于**响应体读取（顺序决定正确性，见 utils/batch_repo
+    # 「对外查询缓存的复核指纹」）。批次不只由本接口创建——AI 会话里也能创建并
+    # 绑定密钥（routes/ai_chat_batches.py），那条路不经过本蓝图的写后失效钩子，
+    # 所以「批次数 / 最新创建时间」是列表成员是否可能变过的唯一依据。
+    summary = _safe_stamp(lambda: get_key_batch_summary(key['ownerUserId'], key['id']))
     data = list_batches(key['ownerUserId'], page=page, page_size=page_size,
                         api_key_id=key['id'])
-    return jsonify({'items': [_batch_out(b) for b in data['items']],
+    rows = data['items']
+    # 整页都是终态批次才允许过期后复核续用；有在跑的批次一律按短窗口重算。
+    stamp = None
+    if (rows and summary is not None
+            and all((b.get('status') or '') in TERMINAL_STATUSES for b in rows)):
+        stamp = batch_list_stamp(
+            [batch_row_stamp(b['id'], b.get('status'), b.get('completed_at'),
+                             b.get('total'), b.get('done'), b.get('failed'))
+             for b in rows],
+            summary)
+    g.openapi_cache_terminal = stamp is not None
+    g.openapi_cache_stamp = stamp
+    return jsonify({'items': [_batch_out(b) for b in rows],
                     'total': data['total']})
 
 
 @open_api_batches_bp.get('/<batch_id>')
 @api_key_required
 @require_bound_key
+@openapi_cache.cached(revalidate=_detail_revalidate)
 def detail(batch_id):
     key = _current_key()
-    d = get_batch_detail(key['ownerUserId'], batch_id, api_key_id=key['id'])
+    # with_sessions=False：对外详情只用批行（子会话由 _batch_out 里的
+    # get_children_progress 另取），不再把查出来就丢的子会话列表过一遍。
+    d = get_batch_detail(key['ownerUserId'], batch_id, api_key_id=key['id'],
+                         with_sessions=False)
     if not d:
         return err('批任务不存在', NOT_FOUND, 404)
-    return jsonify(_batch_out(d['batch']))
+    b = d['batch']
+    # 指纹输入先于其余响应数据读取：批行就是上面那次查询读到的，子任务汇总在
+    # _batch_out 之前取。只有终态批次允许过期后复核续用。
+    stamp = None
+    if (b.get('status') or '') in TERMINAL_STATUSES:
+        stamp = _safe_stamp(lambda: batch_stamp(
+            (b['status'], b.get('completed_at'), b.get('total'),
+             b.get('done'), b.get('failed')),
+            get_batch_children_summary(batch_id)))
+    g.openapi_cache_terminal = stamp is not None
+    g.openapi_cache_stamp = stamp
+    return jsonify(_batch_out(b))
 
 
 @open_api_batches_bp.get('/<batch_id>/results')
