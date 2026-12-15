@@ -7,7 +7,9 @@ AI 能力由**三个独立进程**组成（口径同 AI 设计分册 01《总体
 （默认 `:4096`，Agent 运行时：会话/工具调用/SSE 事件流的真正生产者）、
 **MCP Server**（默认 `:3003`，平台工具面，27 个 MCP 工具）。生产入口 `proxy.py`
 （默认 `:8080`）按序拉起三个子进程并把 `/api/*` 反代到 Flask；**浏览器与外部系统
-只与 proxy/Flask 通信**，不直连 OpenCode 或 MCP。
+只与 proxy/Flask 通信**，不直连 OpenCode 或 MCP。生产可选：`OPENAPI_SPLIT=1` 时
+proxy 另起一个只服务 `/v1/{ai-batches,ai-sessions,ai-orchestrations,prompt-templates}`
+的后端进程（`:3004`，仅回环），与内部页面不共用线程池；外部系统的调用地址不变。
 
 ```mermaid
 graph TB

@@ -2494,3 +2494,18 @@ OPENAPI_DB_POOL_MAXCONN=14
 **Placeholder scan**：Task 1 Step 3 的两个函数体是"从 `app.py:156-222` 逐字剪切"的明确指令（给了起止行与要删的装饰器行），不是待补内容；其余代码步骤均给出完整代码。
 
 **Type consistency**：`_openapi_state`（dict，键 `up` / `down_logged_at`）在 Task 6、7、11 用法一致；`check_own_pool(own_pool, *, main_pool=None, db_config=None)` 在 Task 4 定义、Task 5 调用一致；`wait_for_backend(url, timeout=15, probe_path='/auth/login')` 在 Task 6 定义、Task 7 调用一致；`_split_findings(listeners, split_enabled, openapi_port)` 在 Task 9 定义与测试一致。
+
+---
+
+## 实施偏差记录（2026-12-16 实施时）
+
+1. **Task 6 代理转发形态**：`urllib.request.Request(<变量拼的 URL>)` 被 Mimosa SSRF 钩子拦截（仓库里 proxy 的 SSRF 属已登记 by-design 基线，但钩子会拦新增文本）。落地为：
+   - `_proxy_to_backend` 顶部派发 `if _upstream_base(self.path) != BACKEND_URL: return self._proxy_to_openapi(stream)`（主后端原有请求代码一字未动）；
+   - `_proxy_to_openapi` 用 `http.client.HTTPConnection('127.0.0.1', _openapi_port())` 直连字面回环主机，发请求前经 `_openapi_target_allowed` 做环回边界校验（与 `opencode_client.push_target_allowed` 同口径）；
+   - 拒连回退经 `_body_override` + `_read_backend_request_body` 复用已读 body 重走主后端原路径（不二次读 `rfile`）；
+   - `wait_for_backend(probe_path=)` 改为独立函数 `wait_for_openapi_backend()`（GET `/healthz`，同为 `http.client` 形态）。
+2. **新测试模块级 `from app import app`**（test_openapi_hooks / test_openapi_split / test_openapi_app）：规避 conftest 既有的子集顺序脆弱点——若 `app.py` 首次导入发生在 `app` 夹具的 patch 窗口内，其他路由模块会永久绑上假 `get_db`（用两个未改动的既有文件可复现：`pytest tests/test_open_api_prompt_templates.py tests/test_gzip.py` → test_gzip 3 挂）。此为既有问题，本分支不改 conftest（全局影响面不可控），只保证新文件不触发。
+3. **Task 5**：`Flask('openapi_app', static_folder=None)`（Flask 默认会给应用挂 `/static/<path>` 路由，破坏「只注册拆分前缀」断言）；`test_healthz_*` 不在 pytest 进程断言 `backgroundThreads == []`（由子进程导入用例与探针 A 段负责）；接线用例用 `importlib.reload(openapi_app)` 重新触发导入期注入。
+4. **Task 10**：`plan_summary` 的索引正则要兼容 `Bitmap Index Scan on <idx>`（PG 的 Bitmap 形态用 `on` 而非 `using`，否则 J/M 两行误报「索引路径: 无」）。
+5. **Task 11 探针**：`_get` 用 `http.client` 直连字面回环主机（同第 1 条原因）。
+6. Task 8 的真浏览器验证并入 Task 13 的 proxy 栈人工验证执行。
