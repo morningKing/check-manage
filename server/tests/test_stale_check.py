@@ -30,6 +30,35 @@ def test_port_parsing():
     assert stale_check._port('not a url', 9999) == 9999
 
 
+def test_classify_openapi_backend_by_command_line():
+    assert stale_check._classify(
+        'python -c "import openapi_app; from waitress import serve; '
+        'serve(openapi_app.app, host=\'127.0.0.1\', port=3004, threads=12)"'
+    ) == '对外API后端'
+    # 主后端的 waitress 命令行仍归「后端」——「多后端并存」只数这一类
+    assert stale_check._classify(
+        'python -c "import app; from waitress import serve"') == '后端'
+
+
+def test_split_findings_flags_enabled_but_missing():
+    out = stale_check._split_findings([], True, 3004)
+    assert len(out) == 1 and '未在监听' in out[0]['title']
+    assert 'proxy-openapi.log' in out[0]['suggest']
+
+
+def test_split_findings_flags_leftover_when_disabled():
+    out = stale_check._split_findings(
+        [{'pid': 9, 'kind': '对外API后端'}], False, 3004)
+    assert len(out) == 1 and '仍在监听' in out[0]['title']
+    assert ('/PID 9' in out[0]['suggest']) or (' 9' in out[0]['suggest'])
+
+
+def test_split_findings_quiet_when_consistent():
+    assert stale_check._split_findings(
+        [{'pid': 9, 'kind': '对外API后端'}], True, 3004) == []
+    assert stale_check._split_findings([], False, 3004) == []
+
+
 def test_collect_shape():
     r = stale_check.collect()
     assert set(r) >= {'listeners', 'serveOwnership', 'orphans', 'ocServeLog',

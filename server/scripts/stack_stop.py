@@ -52,8 +52,8 @@ except ImportError:                   # python -m scripts.stack_stop（包形态
 SELF_MARK = os.path.basename(__file__)
 
 # 杀灭顺序：proxy 最先（防 SE reconcile 10s 内重拉智能写作），其后任意。
-_KIND_ORDER = {'代理(proxy)': 0, '后端': 1, 'MCP': 2, '智能写作(SE)': 3,
-               'OC serve': 4}
+_KIND_ORDER = {'代理(proxy)': 0, '后端': 1, '对外API后端': 1, 'MCP': 2,
+               '智能写作(SE)': 3, 'OC serve': 4}
 _ORPHAN_ORDER = 5
 
 
@@ -132,6 +132,7 @@ def collect(include_oc: bool) -> dict:
         ('后端(FLASK_PORT)', sc.FLASK_PORT),
         ('MCP', mcp_port),
         ('智能写作(SE)', sc.SE_WS_PORT),
+        ('对外API(OPENAPI_PORT)', sc.OPENAPI_PORT),
     ]
     if include_oc:
         wanted.append(('OC serve', oc_port))
@@ -167,6 +168,8 @@ def collect(include_oc: bool) -> dict:
                     kind = '代理(proxy)'
                 elif port in (backend_port, sc.FLASK_PORT):
                     kind = '后端'
+                elif port == sc.OPENAPI_PORT:
+                    kind = '对外API后端'
             targets.append({'pid': pid, 'port': port, 'role': role,
                             'kind': kind, 'cmd': cmd[:160]})
 
@@ -198,7 +201,8 @@ def verify(include_oc: bool) -> dict:
              ('后端(BACKEND_URL)', sc._port(sc.BACKEND_URL, 3001)),
              ('后端(FLASK_PORT)', sc.FLASK_PORT),
              ('MCP', mcp_port),
-             ('智能写作(SE)', sc.SE_WS_PORT)]
+             ('智能写作(SE)', sc.SE_WS_PORT),
+             ('对外API(OPENAPI_PORT)', sc.OPENAPI_PORT)]
     if include_oc:
         ports.append(('OC serve', oc_port))
     seen: set = set()

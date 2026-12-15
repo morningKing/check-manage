@@ -63,7 +63,8 @@ fi
 # NOTE: port 4096 (OpenCode) is intentionally left alone — it is an external
 # service managed outside this script.
 if command -v netstat.exe &>/dev/null; then
-    for port in 3001 3003 1234; do
+    # 3004 = 对外 API 独立进程（OPENAPI_SPLIT=1 时才有；清上一轮残留）
+    for port in 3001 3003 1234 3004; do
         pids=$(netstat.exe -ano 2>/dev/null \
             | grep -E "LISTENING" \
             | grep -E ":${port}\s" \
