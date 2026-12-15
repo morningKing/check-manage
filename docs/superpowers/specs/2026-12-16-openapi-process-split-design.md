@@ -4,7 +4,7 @@
 - 分支：`feat/openapi-process-split`（待开）
 - 范围：生产入口 `server/proxy.py` 把对外 AI 任务类接口路由到一个独立的后端进程
   （独享 waitress 线程池与 DB 连接池）；顺带核对外部查询热路径的索引覆盖。
-- 状态：草案，§8 四项待拍板
+- 状态：已实施并通过验证（2026-12-16，分支 `feat/openapi-process-split`），待合 main；§8 按推荐项执行
 - 来源：2026-12-15「AI 任务多、外部轮询任务查询接口导致超时/503」的第 3 档。
   第 1 档（查询降载：鉴权热行、N+1、缓存、ETag）与第 2 档（限流、客户端退避、
   回调优先）不在本稿；第 3 档解决的是另一件事——**外部流量与内部页面、SSE 长连接、
@@ -191,6 +191,31 @@ dispatcher 的 LISTEN 连接收到即 tick。
 | 真链路探针 | `e2e/manual/openapi-split-probe/probe.py`：真实 `ProxyHandler` + 真实独立进程（隔离端口、测试库）——路由与角色头、范围外路径仍走主后端、拒连回退、父进程树杀带走子进程、`prestart_cleanup` 清理孤儿 |
 | 回归 | 全量 pytest（串行、`casemanage_test`，须先停 dev 栈）；vitest；vue-tsc；Mimosa 与基线对比 |
 | 人工 | `npm run build` 后 `OPENAPI_SPLIT=1 python proxy.py`，按 §7 验证 |
+
+### 实测结果（2026-12-16，分支 `feat/openapi-process-split`）
+
+- **后端全量**（串行、`casemanage_test`、dev 栈已停）：`3664 passed, 104 skipped, 18 deselected`，
+  0 失败，6 分 02 秒。新增 68 条用例（含 3 条子进程级导入自证）。
+- **前端**：`npx vitest run` 199 文件 / 1782 用例全过；`npm run build`（含 vue-tsc）成功。
+- **真链路探针** `e2e/manual/openapi-split-probe/probe.py`：13/13 PASS（启动自证 / 路由 /
+  拒连回退 / 树杀 / 残留清理五段）。
+- **隔离 proxy 栈人工验证**（真实主后端 + 真实独立进程 + 真实 `proxy.py` 启动序列；
+  库 `casemanage_test`、`OPENCODE_AUTOSTART=0`）：13/13 PASS——
+  启动输出含 `OpenAPI backend ready` 与 `(isolated)` 横幅；无 key `/api/v1/ai-batches`
+  → 401 + `X-Backend-Role: openapi`；带 key → 200 + 角色头；`/api/v1/memories`、
+  `/api/v1/ai-approvals`、`/api/ai/chat/sessions` 均无角色头（主后端）；
+  `/healthz` `role=openapi`、`backgroundThreads` 空；`proxy-openapi.log` 有内容；
+  `stale_check.py` 识别「对外API后端」且不报未监听；结束后 8080/3001/3004 全部释放。
+- **索引覆盖诊断**（开发库只读实跑 `db_diag.py` 末段）：A–M 与 §3 一致（仅 A 的
+  `api_keys` 无索引且在 1 页表上）；未新增任何索引。
+- **安全扫描**（Mimosa deep，`scan-2026-12-15T18-44-03.921Z-7fa6a13ec90d`，167 条）：
+  本次新增/改动文件（`openapi_app.py`、`openapi_split.py`、`conn_budget.py`、
+  `openapi_hooks.py`、`index_coverage.py`、探针、新测试）**零命中**；`proxy.py` 命中 9 条
+  全是既有函数（4 条 SSRF 入口 + 3 条路径穿越 + 2 条命令注入，按 by-design 基线登记），
+  新函数不在其中。`verdictEffect=none`，不据此宣称项目安全。
+- **未做真浏览器点击验证的一项**：运行日志查看器的 `proxy-openapi.log` 页签只做了
+  接口白名单单测与前端类型/构建验证（查看器按 `/ai/logs/files` 的 `exists && size>0`
+  动态渲染，枚举增项不改渲染逻辑）。
 
 ## 7. 上线与回滚
 
