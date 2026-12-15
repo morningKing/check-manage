@@ -9,6 +9,9 @@
  *  5. cancelled 子任务软删口径（后端三态 vs 前端 isTerminal 曾漏 cancelled）；
  *  6. 子任务分页（2026-11-23）：25 子任务详情默认 20/页可翻页——详情接口
  *    sessionsPage/sessionsPageSize 服务端切片，修生产大批抽屉卡顿。
+ *  7. 批量软删（2026-12-15）：POST /<bid>/sessions/delete 同事务全有或全无
+ *    （含非终态整批 409 一行不动；cancelled 也是终态可删；计数重算）；
+ *    UI 子任务表多选——非终态行勾选框禁用，表头全选只选中终态行，删后清空选择。
  *
  * 相对 brief 草稿的修正（已逐一对照服务端实现核实）：
  *  - 用例 1：keyword 筛选匹配的是批任务**名称**（b.name ILIKE，batch_repo.py:1322），
@@ -232,6 +235,52 @@ test.describe('admin API 面', () => {
       expect(second.results?.[0]?.status).toBe('existing')
     } finally { await cleanupBatch(admin, bid) }
   })
+
+  test('批量软删子任务：含非终态整批 409 一行不动；终态（含 cancelled）全删并重算计数', async () => {
+    const admin = await adminTokenCached()
+    const name = tag('admbulk')
+    const bid = await failFastBatch(admin, { files: 3, name })
+    const bulkDelete = (sessionIds: unknown) => fetch(
+      `${API}/ai/chat/admin/batches/${bid}/sessions/delete`, {
+        method: 'POST', headers: authHeaders(admin),
+        body: JSON.stringify({ sessionIds }) })
+    const adminDetail = async () => (await fetch(
+      `${API}/ai/chat/admin/batches/${bid}`, { headers: authHeaders(admin) })).json()
+    try {
+      await waitFor(async () => (await getDetail(admin, bid)).batch.status === 'failed',
+        90_000, 'failed')
+      const ids = (await getDetail(admin, bid)).sessions.map((s: any) => s.id)
+      expect(ids.length).toBe(3)
+      // cancelled 是终态（真实链路由中断产生，这里直接种终态，同现有用例手法）；
+      // paused 是非终态且 worker 对账不会认领它，稳定留在列表里当冲突行。
+      dbSeed(`UPDATE ai_chat_sessions SET status='cancelled' WHERE id='${ids[0]}'`)
+      dbSeed(`UPDATE ai_chat_sessions SET status='paused' WHERE id='${ids[2]}'`)
+
+      // ① 含非终态 → 409，整批一行不动（终态兄弟行也不得被连带删）
+      const conflict = await bulkDelete([ids[0], ids[1], ids[2]])
+      expect(conflict.status).toBe(409)
+      expect((await conflict.json()).error).toContain('先取消')
+      expect((await adminDetail()).sessions.map((s: any) => s.sessionId),
+        '409 后一行都不该被删').toEqual([ids[0], ids[1], ids[2]])
+
+      // ② 只删终态两个（cancelled + failed）→ 200，返回按入参顺序
+      const ok = await bulkDelete([ids[0], ids[1]])
+      expect(ok.status).toBe(200)
+      const body = await ok.json()
+      expect(body.deleted.map((x: any) => x.sessionId)).toEqual([ids[0], ids[1]])
+      expect(body.deleted.map((x: any) => x.status)).toEqual(['cancelled', 'failed'])
+      const after = await adminDetail()
+      expect(after.sessions.map((s: any) => s.sessionId)).toEqual([ids[2]])
+      // 计数按未删除子任务重算：只剩一个 paused（非终态）→ total=1 done=0 failed=0
+      expect([after.batch.total, after.batch.done, after.batch.failed]).toEqual([1, 0, 0])
+
+      // ③ 已删过的行再删 → 409；非法载荷 → 400（不触库）
+      expect((await bulkDelete([ids[0]])).status).toBe(409)
+      expect((await bulkDelete([])).status).toBe(400)
+      expect((await bulkDelete([''])).status).toBe(400)
+      expect((await bulkDelete('not-a-list')).status).toBe(400)
+    } finally { await cleanupBatch(admin, bid) }
+  })
 })
 
 test.describe('admin UI 面', () => {
@@ -380,6 +429,73 @@ test.describe('admin UI 面', () => {
         .toHaveCount(0)
       await expect(pager).toContainText('共 25 条')
       await screenshot(page, 'admin-batch-child-pager')
+    } finally { await cleanupBatch(admin, bid) }
+  })
+
+  test('批量删除 UI：非终态行不可勾选；全选只选中终态行，删后重算并清空选择', async ({ page }) => {
+    const admin = await adminTokenCached()
+    const name = tag('admbulkui')
+    const bid = await failFastBatch(admin, { files: 4, name })
+    try {
+      await waitFor(async () => (await getDetail(admin, bid)).batch.status === 'failed',
+        120_000, '4 子任务 fail-fast 收敛')
+      const ids = (await getDetail(admin, bid)).sessions.map((s: any) => s.id)
+      expect(ids.length).toBe(4)
+      dbSeed(`UPDATE ai_chat_sessions SET status='cancelled' WHERE id='${ids[0]}'`)
+      dbSeed(`UPDATE ai_chat_sessions SET status='paused' WHERE id='${ids[3]}'`)
+
+      await gotoWithAuth(page, '/admin/ai-execution?tab=batches')
+      const row = page.getByRole('row', { name }).first()
+      await row.waitFor({ state: 'visible', timeout: 30_000 })
+      await row.getByRole('button', { name: '详情' }).first().click()
+      const drawer = page.locator('.el-drawer')
+      await expect(drawer).toBeVisible({ timeout: 15_000 })
+
+      // 4 行都在；paused（非终态）行勾选框禁用，cancelled 行可选
+      for (const f of ['in-0', 'in-1', 'in-2', 'in-3']) {
+        await expect(drawer.locator('.el-table__row', { hasText: f }).first())
+          .toBeVisible({ timeout: 15_000 })
+      }
+      const selBox = (file: string) => drawer.locator('tr.el-table__row', { hasText: file })
+        .locator('td.el-table-column--selection .el-checkbox').first()
+      await expect(selBox('in-3')).toHaveClass(/is-disabled/)
+      await expect(drawer.locator('tr.el-table__row', { hasText: 'in-0' }).first())
+        .toContainText('cancelled')
+      await expect(selBox('in-0')).not.toHaveClass(/is-disabled/)
+
+      const bulkBtn = drawer.locator('[data-test="bulk-delete-children"]')
+      await expect(bulkBtn).toBeDisabled()                    // 未勾选时禁用
+      await expect(bulkBtn).toContainText('批量删除（0）')
+
+      // 表头全选：只选中可选的 3 个终态行（跳过 paused）
+      await drawer.locator('thead th.el-table-column--selection .el-checkbox').first().click()
+      await expect(bulkBtn).toBeEnabled()
+      await expect(bulkBtn).toContainText('批量删除（3）')
+
+      await bulkBtn.click()
+      const box = page.locator('.el-message-box')
+      await expect(box).toBeVisible({ timeout: 10_000 })
+      await expect(box).toContainText('软删除所选 3 个子任务')
+      await box.locator('.el-button--primary').click()
+      await expect(page.locator('.el-message', { hasText: '已软删除 3 个子任务' }))
+        .toBeVisible({ timeout: 15_000 })
+
+      // 3 个终态行消失，只剩 paused 行；选择被清空 → 按钮回禁用
+      for (const f of ['in-0', 'in-1', 'in-2']) {
+        await expect(drawer.locator('.el-table__row', { hasText: f }))
+          .toHaveCount(0, { timeout: 15_000 })
+      }
+      await expect(drawer.locator('.el-table__row', { hasText: 'in-3' }).first())
+        .toBeVisible()
+      await expect(bulkBtn).toBeDisabled()
+      await expect(bulkBtn).toContainText('批量删除（0）')
+      await screenshot(page, 'admin-batch-bulk-delete')
+
+      // API 侧权威：admin 详情只剩 paused 那条，计数已按未删除重算
+      const after = await (await fetch(`${API}/ai/chat/admin/batches/${bid}`,
+        { headers: authHeaders(admin) })).json()
+      expect(after.sessions.map((s: any) => s.sessionId)).toEqual([ids[3]])
+      expect([after.batch.total, after.batch.done, after.batch.failed]).toEqual([1, 0, 0])
     } finally { await cleanupBatch(admin, bid) }
   })
 })
