@@ -5,20 +5,20 @@
 里的连接不放，浏览器超时后后端还在傻跑）。routes/etl_tasks.py::run_task
 现在只插入一条 status='pending' 的 etl_logs 行就立即返回，真正的执行在这里。
 
-用 APScheduler 的 interval job（与 field_index_scheduler.py / ai_scan_scheduler.py
-同一模式）而不是自己起 threading.Thread：max_instances=1 + coalesce=True 保证
-同一时刻只有一个 tick 在跑，一个 tick 里的 ETL 任务本身可能耗时很久，跑完才
-轮到下一个 tick，天然实现"单线程串行执行多个 ETL 运行请求"，不需要自己管理
-线程池/唤醒事件。
+用 interval_worker.IntervalWorker 的常驻线程循环（跑完一轮再等 interval 秒，
+天然不重叠）：一个 tick 里的 ETL 任务本身可能耗时很久，串行保证同一时刻只有
+一个 ETL 任务在跑。原先用 APScheduler interval job + max_instances=1，长任务
+运行期间每个 interval 都会打一条 skipped WARNING 刷屏，已迁走（见
+utils/interval_worker.py）。
 """
 import logging
 import traceback
 from datetime import datetime, timezone
 
 import psycopg2.extras
-from apscheduler.schedulers.background import BackgroundScheduler
 
 from db import get_db
+from utils.interval_worker import IntervalWorker
 
 logger = logging.getLogger(__name__)
 
@@ -218,7 +218,7 @@ def start_etl_scheduler(app):
         _restart_audit()
     except Exception:
         traceback.print_exc()
-    _scheduler = BackgroundScheduler(daemon=True)
-    _scheduler.add_job(_safe_tick, 'interval', seconds=TICK_INTERVAL_SEC, id='etl_tick',
-                       max_instances=1, coalesce=True)
+    _scheduler = IntervalWorker(
+        _safe_tick, TICK_INTERVAL_SEC, name='etl-tick', logger=logger)
     _scheduler.start()
+    logger.info('etl scheduler started (tick=%ss)', TICK_INTERVAL_SEC)

@@ -6,10 +6,10 @@ CONCURRENTLY 不能在事务块里跑，每次建/删都用独立的 autocommit 
 import logging
 import traceback
 import psycopg2
-from apscheduler.schedulers.background import BackgroundScheduler
 from config import DB_CONFIG
 from db import get_db
 from utils.field_indexes import sql_literal
+from utils.interval_worker import IntervalWorker
 
 logger = logging.getLogger(__name__)
 
@@ -146,7 +146,6 @@ def start_field_index_scheduler(app):
         cur.execute("UPDATE field_indexes SET status = 'pending' WHERE status = 'building'")
         conn.commit()
 
-    _scheduler = BackgroundScheduler(daemon=True)
-    _scheduler.add_job(_safe_tick, 'interval', seconds=TICK_INTERVAL_SEC,
-                       id='field_index_tick', max_instances=1, coalesce=True)
+    _scheduler = IntervalWorker(
+        _safe_tick, TICK_INTERVAL_SEC, name='field-index-tick', logger=logger)
     _scheduler.start()

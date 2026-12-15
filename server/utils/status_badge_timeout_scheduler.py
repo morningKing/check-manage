@@ -10,12 +10,13 @@ import logging
 import traceback
 from datetime import datetime, timezone
 import psycopg2.extras
-from apscheduler.schedulers.background import BackgroundScheduler
 from db import get_db
+from utils.interval_worker import IntervalWorker
 
 logger = logging.getLogger(__name__)
 
 _scheduler = None
+TICK_INTERVAL_SEC = 60
 
 
 def _tick():
@@ -86,7 +87,7 @@ def start_status_badge_timeout_scheduler(app):
         logger.warning('status badge timeout scheduler lease NOT acquired; '
                        'disabled in this process')
         return
-    _scheduler = BackgroundScheduler(daemon=True)
-    _scheduler.add_job(_safe_tick, 'interval', minutes=1, id='status_badge_timeout_tick',
-                       max_instances=1, coalesce=True)
+    _scheduler = IntervalWorker(
+        _safe_tick, TICK_INTERVAL_SEC, name='status-badge-timeout-tick',
+        logger=logger)
     _scheduler.start()
