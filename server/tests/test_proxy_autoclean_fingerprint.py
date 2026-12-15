@@ -472,3 +472,97 @@ def test_proxy_port_stranger_still_exits(monkeypatch):
     with pytest.raises(SystemExit):
         proxy.prestart_cleanup()
     assert kills == [] and probes == []
+
+
+# ---------------------------------------------------------------------------
+# ⑤ OC serve 孤儿残留（ownership 门控：platform→杀、external/unknown→禁杀）
+# ---------------------------------------------------------------------------
+
+def _own_registry(monkeypatch, rec):
+    """fake utils.opencode_ownership.read（registry 落盘态）。"""
+    from utils import opencode_ownership
+    monkeypatch.setattr(opencode_ownership, 'read', lambda: rec)
+
+
+def test_oc_orphan_platform_owned_killed(monkeypatch, capsys):
+    # 强杀 proxy（/F 不带 /T）留下的自有 serve：父已死 + registry 吻合 →
+    # 树杀，随后由 start_opencode 用当前插件代码重建
+    procs = {700: _entry(parent=0, created=100.0, cmd='opencode.exe serve')}
+    listeners = _Listeners({4096: [700]})
+    kills, probes = _patch_world(monkeypatch, procs, listeners)
+    _own_registry(monkeypatch,
+                  {'pid': 700, 'port': 4096, 'owner': 'platform',
+                   'recorded_at': 1})
+    proxy.prestart_cleanup()
+    assert kills == [700]
+    assert listeners.by_port[4096] == []
+    out = capsys.readouterr().out
+    assert 'OC serve 孤儿残留' in out and '700' in out
+    assert probes == []                        # OC 走 ownership 门，不走指纹
+
+
+def test_oc_orphan_unknown_registry_not_touched(monkeypatch, capsys):
+    # registry 缺失（首次升级/被删）→ unknown → Spec §11 禁按端口杀：
+    # 不碰、不拒启，维持可达即复用
+    procs = {700: _entry(parent=0, created=100.0, cmd='opencode.exe serve')}
+    listeners = _Listeners({4096: [700]})
+    kills, probes = _patch_world(monkeypatch, procs, listeners)
+    _own_registry(monkeypatch, None)
+    proxy.prestart_cleanup()
+    assert kills == []
+    assert listeners.by_port[4096] == [700]
+    out = capsys.readouterr().out
+    assert '归属非本平台' in out and 'unknown' in out
+
+
+def test_oc_registry_pid_mismatch_not_touched(monkeypatch):
+    # registry 指向已不在的旧 pid → 监听者认不出归属（external）→ 禁杀
+    procs = {700: _entry(parent=0, created=100.0, cmd='opencode.exe serve')}
+    listeners = _Listeners({4096: [700]})
+    kills, _ = _patch_world(monkeypatch, procs, listeners)
+    _own_registry(monkeypatch,
+                  {'pid': 999, 'port': 4096, 'owner': 'platform',
+                   'recorded_at': 1})
+    proxy.prestart_cleanup()
+    assert kills == []
+    assert listeners.by_port[4096] == [700]
+
+
+def test_oc_parent_alive_reuse_not_killed(monkeypatch, capsys):
+    # 宿主还活着（后端管理页拉起的 serve / 外部终端）：父存活 → 不碰，
+    # 可达即复用既有契约，且不刷屏
+    procs = {700: _entry(parent=600, created=100.0, cmd='opencode.exe serve'),
+             600: _entry(parent=1, created=90.0, cmd='python app.py')}
+    listeners = _Listeners({4096: [700]})
+    kills, _ = _patch_world(monkeypatch, procs, listeners)
+    _own_registry(monkeypatch,
+                  {'pid': 700, 'port': 4096, 'owner': 'platform',
+                   'recorded_at': 1})
+    proxy.prestart_cleanup()
+    assert kills == []
+    assert listeners.by_port[4096] == [700]
+    assert 'OC serve 孤儿残留' not in capsys.readouterr().out
+
+
+def test_oc_port_collision_guard(monkeypatch, capsys):
+    # oc_port 与 BACKEND_URL 撞车（配置串角色）：② 既有守卫本就不碰该端口
+    # （不按猜测归因、不越界杀），OC 块同样必须整段跳过、不补刀
+    procs = {100: _entry(parent=0, created=100.0, cmd='python app.py')}
+    listeners = _Listeners({3001: [100]})
+    kills, probes = _patch_world(monkeypatch, procs, listeners)
+    monkeypatch.setattr(proxy, 'OPENCODE_BASE_URL', 'http://127.0.0.1:3001')
+    _own_registry(monkeypatch,
+                  {'pid': 100, 'port': 3001, 'owner': 'platform',
+                   'recorded_at': 1})
+    proxy.prestart_cleanup()
+    assert kills == []
+    assert probes == []
+    assert 'OC serve 孤儿残留' not in capsys.readouterr().out
+
+
+def test_oc_no_listener_silent(monkeypatch, capsys):
+    listeners = _Listeners({})
+    _patch_world(monkeypatch, {}, listeners)
+    _own_registry(monkeypatch, None)
+    proxy.prestart_cleanup()
+    assert 'OC serve' not in capsys.readouterr().out

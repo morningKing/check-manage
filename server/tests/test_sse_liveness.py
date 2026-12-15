@@ -192,3 +192,103 @@ def test_batch_events_sse_running_batch_pings_without_done(
     assert ': ping' in body
     assert 'batch_done' not in body
     resp.close()
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-15 饱和线：并发准入（预留 REST 线程）+ 填充心跳 + 生命周期上限
+# ---------------------------------------------------------------------------
+
+def test_chat_sse_returns_503_when_capacity_full_and_frees_slot(
+        client, admin_headers, monkeypatch):
+    """SSE 槽位满载 → 503+Retry-After；释放后可重新建流，且流结束槽位归零。"""
+    import routes.ai_chat as m
+    from utils import sse_guard
+    monkeypatch.setenv('AI_SSE_MAX_CONCURRENT', '1')
+    sse_guard.reset_for_tests()
+    monkeypatch.setattr(m, 'SSE_PING_SEC', 0.2)
+    monkeypatch.setattr(m, '_load_session_for_user', _fake_sess)
+    monkeypatch.setattr(m, '_oc_client', lambda sid: _DeadUpstream())
+    try:
+        held = sse_guard.acquire_sse_slot()
+        assert held is not None
+        resp = client.get('/ai/chat/sessions/s-full/events', headers=admin_headers)
+        assert resp.status_code == 503
+        assert resp.headers.get('Retry-After') == '3'
+        assert resp.get_json()['error']['code'] == 'SSE_CAPACITY'
+        held.release()
+
+        resp2 = client.get('/ai/chat/sessions/s-full/events', headers=admin_headers)
+        assert resp2.status_code == 200
+        _drain(resp2, lambda b: False, deadline_sec=10)
+        resp2.close()
+        assert sse_guard.active_sse_count() == 0
+    finally:
+        sse_guard.reset_for_tests()
+        monkeypatch.delenv('AI_SSE_MAX_CONCURRENT', raising=False)
+
+
+def test_chat_sse_ping_carries_padding_bytes(
+        client, admin_headers, monkeypatch):
+    """ping 注释帧带配置填充，用于快速填满死连接缓冲区（配合 proxy 写超时）。"""
+    import routes.ai_chat as m
+    monkeypatch.setenv('AI_SSE_PING_PAD_BYTES', '128')
+    monkeypatch.setattr(m, 'SSE_PING_SEC', 0.2)
+    monkeypatch.setattr(m, '_load_session_for_user', _fake_sess)
+    fake = _QuietUpstream()
+    monkeypatch.setattr(m, '_oc_client', lambda sid: fake)
+    resp = client.get('/ai/chat/sessions/s-pad/events', headers=admin_headers)
+    assert resp.status_code == 200
+    body = _drain(resp, lambda b: ': ping' in b)
+    assert ': ping' + ' ' * 128 + '\n\n' in body
+    fake.hold.set()
+    try:
+        for _ in resp.response:
+            pass
+    finally:
+        resp.close()
+
+
+def test_chat_sse_max_lifetime_closes_stream(
+        client, admin_headers, monkeypatch):
+    """即使上游一直静默，聊天 SSE 到期也主动收流释放线程。"""
+    import routes.ai_chat as m
+    monkeypatch.setattr(m, 'SSE_PING_SEC', 0.05)
+    monkeypatch.setattr(m, 'SSE_MAX_LIFETIME_SEC', 0.35)
+    monkeypatch.setattr(m, '_load_session_for_user', _fake_sess)
+    fake = _QuietUpstream()
+    monkeypatch.setattr(m, '_oc_client', lambda sid: fake)
+    started = time.time()
+    resp = client.get('/ai/chat/sessions/s-life/events', headers=admin_headers)
+    assert resp.status_code == 200
+    body = _drain(resp, lambda b: False, deadline_sec=5)
+    elapsed = time.time() - started
+    assert elapsed < 3.0, f'SSE 超过寿命上限仍未收流: {elapsed:.2f}s'
+    assert 'event: session.hello' in body
+    fake.hold.set()
+    resp.close()
+
+
+def test_batch_sse_returns_503_when_capacity_full(
+        real_client, batch_rows, admin_token, monkeypatch):
+    """批事件流与聊天流共用准入预算：满载同样 503+Retry-After，不占线程。"""
+    import routes.ai_chat_batches as m
+    from utils import sse_guard
+    monkeypatch.setenv('AI_SSE_MAX_CONCURRENT', '1')
+    sse_guard.reset_for_tests()
+    try:
+        held = sse_guard.acquire_sse_slot()
+        assert held is not None
+        url = f'/ai/chat/batches/events?ids={_B2}&access_token={admin_token}'
+        resp = real_client.get(url)
+        assert resp.status_code == 503
+        assert resp.headers.get('Retry-After') == '3'
+        assert resp.get_json()['error']['code'] == 'SSE_CAPACITY'
+        held.release()
+        resp2 = real_client.get(url)
+        assert resp2.status_code == 200
+        _drain(resp2, lambda b: ': ping' in b)
+        resp2.close()
+        assert sse_guard.active_sse_count() == 0
+    finally:
+        sse_guard.reset_for_tests()
+        monkeypatch.delenv('AI_SSE_MAX_CONCURRENT', raising=False)

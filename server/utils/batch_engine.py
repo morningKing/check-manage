@@ -51,6 +51,7 @@ from utils.workspace import (create_session_workspace, _rm_force,
                              resolve_batch_data_path)
 from utils.workspace_changes import git_changes, record_session_files
 from utils.ai_message_meta import meta_from_info, public_meta
+from utils.json_safe import dumps_jsonb
 from utils.session_history import render_history_block
 from utils.notifier import create_notification
 
@@ -2537,7 +2538,6 @@ class BatchWorker:
         the turn so it sorts to the top. Best-effort."""
         try:
             import uuid as _uuid
-            import json as _json
             text = f'{header}\n\n{warning}' if header else warning
             content = [{'type': 'text', 'text': text}]
             with get_db() as conn:
@@ -2545,7 +2545,7 @@ class BatchWorker:
                     cur.execute(
                         "INSERT INTO ai_chat_messages (id, session_id, role, content) "
                         "VALUES (%s, %s, 'assistant', %s::jsonb)",
-                        (str(_uuid.uuid4()), session_id, _json.dumps(content)),
+                        (str(_uuid.uuid4()), session_id, dumps_jsonb(content)),
                     )
                 conn.commit()
         except Exception:
@@ -2775,8 +2775,8 @@ class BatchWorker:
                                          sum(1 for y in run['results']
                                              if y['status'] == 'passed'),
                                          0,
-                                         json.dumps(run['results'],
-                                                    ensure_ascii=False)))
+                                         dumps_jsonb(run['results'],
+                                                     ensure_ascii=False)))
                                 conn2.commit()
                         except Exception as e:
                             logger.warning('deleg gate fit row persist failed '
@@ -3049,7 +3049,6 @@ class BatchWorker:
 
         M2 修复：id 以 generation 区分轮次——固定 id + ON CONFLICT DO NOTHING
         会让续跑/重试轮次的用户消息永不落库（模型收到但历史看不到）。"""
-        import json as _json
         suffix = f':g{generation}' if generation is not None else ''
         try:
             with get_db() as conn:
@@ -3058,7 +3057,7 @@ class BatchWorker:
                         "INSERT INTO ai_chat_messages (id, session_id, role, content) "
                         "VALUES (%s, %s, 'user', %s::jsonb) ON CONFLICT (id) DO NOTHING",
                         (f'{session_id}:user{suffix}', session_id,
-                         _json.dumps([{'type': 'text', 'text': prompt}])),
+                         dumps_jsonb([{'type': 'text', 'text': prompt}])),
                     )
                 conn.commit()
         except Exception:
@@ -3657,7 +3656,6 @@ class BatchWorker:
           user 消息序号（跨拉取稳定）合并任务段 {ord, turn, label, firstMsgId}；
         - ai_subagent_pins：复用名单内的 agent，把最新子会话 id 登记为锚点
           （与服务端持久化双保险；OC 插件 after 回调是主登记路径）。"""
-        import json as _json
         with get_db() as conn:
             cur = conn.cursor()
             # 既有任务段提前读出：assistant 消息里的嵌套 subtask_use 需要
@@ -3695,7 +3693,7 @@ class BatchWorker:
                         "INSERT INTO ai_chat_subtask_messages (id, subtask_id, role, content) "
                         "VALUES (%s, %s, 'user', %s) "
                         "ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content",
-                        (mid, subtask_id, _json.dumps(content)),
+                        (mid, subtask_id, dumps_jsonb(content)),
                     )
                     user_ords.append((ordinal, mid, (texts[0] or '')[:80]))
                     ordinal += 1
@@ -3719,8 +3717,8 @@ class BatchWorker:
                     "VALUES (%s, %s, 'assistant', %s, %s) "
                     "ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, "
                     "  meta = COALESCE(EXCLUDED.meta, ai_chat_subtask_messages.meta)",
-                    (mid, subtask_id, _json.dumps(content),
-                     _json.dumps(meta) if meta else None),
+                    (mid, subtask_id, dumps_jsonb(content),
+                     dumps_jsonb(meta) if meta else None),
                 )
             # 任务段合并：子会话内新增的 user 消息（按序号判新）→ 追加任务段
             if user_ords:
@@ -3741,7 +3739,7 @@ class BatchWorker:
                     })
                 cur.execute("UPDATE ai_chat_subtasks SET turn_segments = %s::jsonb "
                             "WHERE id = %s",
-                            (_json.dumps(segments, ensure_ascii=False), subtask_id))
+                            (dumps_jsonb(segments, ensure_ascii=False), subtask_id))
             # 复用锚点登记（双保险；OC 插件 after 回调是主路径）
             agent_name = info.get('agent')
             if agent_name and reuse_agents and agent_name in reuse_agents:
@@ -3900,7 +3898,7 @@ class BatchWorker:
                         "INSERT INTO ai_chat_messages (id, session_id, role, content) "
                         "VALUES (%s, %s, 'user', %s::jsonb) ON CONFLICT (id) DO NOTHING",
                         (f'{session_id}:user{suffix}', session_id,
-                         _json.dumps([{'type': 'text', 'text': prompt}])),
+                         dumps_jsonb([{'type': 'text', 'text': prompt}])),
                     )
                     for mid, content, meta in assistant_rows:
                         # 写放大防线（性能快改批 ①）：进度持久化每 2.5s 全量
@@ -3916,8 +3914,8 @@ class BatchWorker:
                             "WHERE ai_chat_messages.content IS DISTINCT FROM EXCLUDED.content "
                             "   OR (EXCLUDED.meta IS NOT NULL "
                             "       AND ai_chat_messages.meta IS DISTINCT FROM EXCLUDED.meta)",
-                            (mid, session_id, _json.dumps(content),
-                             _json.dumps(meta) if meta else None),
+                            (mid, session_id, dumps_jsonb(content),
+                             dumps_jsonb(meta) if meta else None),
                         )
                     # P2-C5：实时 usage 累计（不等回合收敛）。刻意走累加而非
                     # get_session_usage 的 max 口径——进度持久化在回合内多次

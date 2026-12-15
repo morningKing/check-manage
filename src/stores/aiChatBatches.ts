@@ -243,31 +243,69 @@ export const useAiChatBatchesStore = defineStore('aiChatBatches', () => {
     return detail
   }
 
-  // Tab-visibility pause: when the page is hidden, stop both polling loops to
-  // save bandwidth and battery; resume when visible (refetching once first so
-  // the UI is up-to-date the moment the user returns).
+  // 页面后台 / keep-alive 失活统一暂停：停两个轮询，并**关闭两个 SSE**
+  // （详情流 + 列表流）。ContentArea 用 <keep-alive> 缓存路由，失活时
+  // onUnmounted 不触发——旧实现只停轮询、不关 SSE，离开 AI 页后仍整段占着
+  // waitress 线程。恢复时先 refetch 一次再重建轮询/SSE，UI 返回即最新。
+  let routeActive = true
+  let pausedByHidden = false
+  let suspended = false
   let pausedDetailId: string | null = null
   let pausedList = false
+
+  function suspendRealtime() {
+    pausedDetailId = activeBatch.value?.id ?? null
+    pausedList = listPolling.value
+    stopDetailPolling()
+    stopBatchEvents()
+    stopListPolling()
+  }
+
+  async function resumeRealtime() {
+    const listWas = pausedList
+    const detailId = pausedDetailId
+    pausedDetailId = null
+    pausedList = false
+    if (listWas) {
+      await fetchList()
+      if (pausedByHidden || !routeActive) return
+      startListPolling()
+    }
+    if (detailId) {
+      try {
+        const d = await api.getBatch(detailId)
+        if (pausedByHidden || !routeActive) return
+        applyDetail(d)
+        if (!TERMINAL_STATUSES.has(d.batch.status)) {
+          startDetailPolling(detailId)
+          watchBatchEvents(detailId)
+        }
+      } catch { /* swallow */ }
+    }
+  }
+
+  function syncRealtimePause() {
+    const shouldPause = pausedByHidden || !routeActive
+    if (shouldPause && !suspended) {
+      suspended = true
+      suspendRealtime()
+    } else if (!shouldPause && suspended) {
+      suspended = false
+      void resumeRealtime()
+    }
+  }
+
+  function setRouteActive(active: boolean) {
+    if (routeActive === active) return
+    routeActive = active
+    syncRealtimePause()
+  }
+
   function attachVisibilityHandler() {
     if (typeof document === 'undefined') return
-    document.addEventListener('visibilitychange', async () => {
-      if (document.hidden) {
-        pausedDetailId = activeBatch.value?.id ?? null
-        pausedList = listPolling.value
-        stopDetailPolling()
-        stopListPolling()
-      } else {
-        if (pausedList) { await fetchList(); startListPolling() }
-        if (pausedDetailId) {
-          try {
-            const d = await api.getBatch(pausedDetailId)
-            applyDetail(d)
-            if (!TERMINAL_STATUSES.has(d.batch.status)) startDetailPolling(pausedDetailId)
-          } catch { /* swallow */ }
-        }
-        pausedDetailId = null
-        pausedList = false
-      }
+    document.addEventListener('visibilitychange', () => {
+      pausedByHidden = !!document.hidden
+      syncRealtimePause()
     })
   }
   attachVisibilityHandler()
@@ -324,6 +362,7 @@ export const useAiChatBatchesStore = defineStore('aiChatBatches', () => {
   return {
     items, activeBatch, activeSessions, polling, listPolling,
     fetchList, startListPolling, stopListPolling,
+    setRouteActive,
     selectBatch, ensureBatchInList, clearSelection, retryFailed, reexecuteChild,
     resumeChild, continueChild, stopBatch, pauseBatch, resumeBatch,
     createAndSelect, removeBatch, appendToBatch, updateBatchConfig,

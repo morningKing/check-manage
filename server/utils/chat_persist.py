@@ -5,7 +5,6 @@ A per-session daemon thread subscribes to OpenCode's event stream and persists
 the assistant message on `session.idle`, so switching sessions mid-stream no
 longer loses tool calls / partial output. The accumulation helpers are also
 used by the browser SSE proxy so both share one tested implementation."""
-import json
 import logging
 import secrets
 import threading
@@ -15,6 +14,7 @@ from db import get_db
 from utils.runtime import get_runtime
 from utils.ai_message_meta import (
     meta_from_info, aggregate_metas, public_meta)
+from utils.json_safe import dumps_jsonb
 from utils.notifier import create_notification
 from config import AI_CHAT_NOTIFY_MIN_SECONDS
 
@@ -432,7 +432,7 @@ def persist_turn(session_id, state):
     # 窗口以它为起点；本行 created_at 只是落库时刻（批路径在回合结束后）。
     meta = public_meta(aggregate_metas(list(state.get('meta_by_msg', {}).values())),
                        with_anchor=True)
-    meta_json = json.dumps(meta) if meta else None
+    meta_json = dumps_jsonb(meta) if meta else None
     try:
         with get_db() as conn:
             cur = conn.cursor()
@@ -441,7 +441,7 @@ def persist_turn(session_id, state):
                 "VALUES (%s, %s, 'assistant', %s, %s) "
                 "ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, "
                 "  meta = COALESCE(EXCLUDED.meta, ai_chat_messages.meta)",
-                (row_id, session_id, json.dumps(content), meta_json),
+                (row_id, session_id, dumps_jsonb(content), meta_json),
             )
     except Exception as e:
         # Don't break the listener/stream on a DB hiccup — but no longer silent.
@@ -480,7 +480,7 @@ def persist_subtasks(root_session_id, state):
                         "VALUES (%s, %s, 'user', %s) "
                         "ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content",
                         (f'{sid}:u', sid,
-                         json.dumps([{'type': 'text', 'text': sub['prompt']}])),
+                         dumps_jsonb([{'type': 'text', 'text': sub['prompt']}])),
                     )
                 if content:
                     # 轮次 meta 与根会话同源（2026-10-12）：子代理推理耗时是
@@ -496,8 +496,8 @@ def persist_subtasks(root_session_id, state):
                         "VALUES (%s, %s, 'assistant', %s, %s) "
                         "ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, "
                         "  meta = COALESCE(EXCLUDED.meta, ai_chat_subtask_messages.meta)",
-                        (f'{sid}:a', sid, json.dumps(content),
-                         json.dumps(meta) if meta else None),
+                        (f'{sid}:a', sid, dumps_jsonb(content),
+                         dumps_jsonb(meta) if meta else None),
                     )
                 conn.commit()
         except Exception as e:

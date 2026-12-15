@@ -156,6 +156,18 @@ def _chat_api_timeout_sec() -> float:
         return 30
 
 
+def _sse_client_timeout_sec() -> float:
+    """SSE 客户端写超时（死连接释放，env PROXY_SSE_CLIENT_TIMEOUT_SEC 可调，
+    缺省 30s）。死/休眠客户端不读 SSE 时，配合后端 16KB/15s 心跳填充，写缓冲
+    在几分钟内填满并触发本超时——proxy 关闭上游连接，proxy/backend 线程双双
+    释放（旧实现无写超时会永久阻塞）。"""
+    try:
+        value = float(os.environ.get('PROXY_SSE_CLIENT_TIMEOUT_SEC', '') or 30)
+        return value if value > 0 else 30
+    except (TypeError, ValueError):
+        return 30
+
+
 def _upstream_timeout(path: str, stream: bool):
     """上游读超时分档：
 
@@ -320,6 +332,14 @@ class ProxyHandler(SimpleHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-cache')
         self.send_header('X-Accel-Buffering', 'no')
         self.end_headers()
+        # 只在 SSE 转发期间设写超时：客户端彻底不读（休眠/断网）时写阻塞超过
+        # 阈值即断开并关闭上游，避免 proxy/backend 线程被死流永久钉住。
+        conn = getattr(self, 'connection', None)
+        if conn is not None:
+            try:
+                conn.settimeout(_sse_client_timeout_sec())
+            except OSError:
+                pass
         try:
             for chunk in resp:
                 self.wfile.write(chunk)
@@ -576,6 +596,8 @@ def start_backend():
     env['FLASK_DEBUG'] = '0'
     threads = max(1, int(os.environ.get(
         'BACKEND_THREADS', str(BACKEND_THREADS_DEFAULT))))
+    # 子进程要看见实际池大小：sse_guard 按 BACKEND_THREADS 预留 REST 线程
+    env['BACKEND_THREADS'] = str(threads)
     # Send stdout+stderr to a log file, NOT DEVNULL: a failed start (missing
     # 'waitress', DB down, port in use, import error) must be diagnosable rather
     # than vanishing silently. _report_dead_subprocess() surfaces this on failure.
@@ -1035,8 +1057,7 @@ def prestart_cleanup():
          形态，命令行认不出也杀——这些端口本来就是本进程要占的）。
          **父还活着**的身份不明监听者 → 先过④的行为指纹，不匹配才拒启。
          FLASK_PORT（dev 后端，与 BACKEND_URL 不同端口时）不碰——那是另一条
-         开发栈的端口；OC serve 永不碰（可达即复用是既有契约，别人的不归
-         本进程管）。
+         开发栈的端口。
       ③ 孤儿 multiprocessing 子进程（spawn_main 且 parent_pid 已不存在）
          → 树杀（历史强杀遗留、无端口可循，无条件清）。
       ④ 行为指纹自动释放（PROXY_AUTOCLEAN_VERIFY=0 关）：父存活的占用者
@@ -1047,6 +1068,14 @@ def prestart_cleanup():
          由本进程重建；BACKEND 角色指纹吻合 = 自动接管（显式指了就是
          接管意图，旧代码占端口的 405 事故形态顺带自愈）。指纹不匹配/
          探测失败/释放后端口仍占 → 维持拒启交人工确认（宁少勿误杀不变）。
+      ⑤ OC serve 孤儿残留：**父进程已死**且归属登记为本平台（ownership
+         registry 的 pid 与当前监听者吻合，utils.opencode_ownership 判定）
+         → 树杀。taskkill /F 不带 /T 的强杀会留下这种自有旧 serve，下轮
+         可达即复用就拿着旧插件代码继续跑（「改了插件没生效」的排障形态），
+         清掉才能由 start_opencode 用当前插件代码重建。**父还活着**（后端
+         管理页/外部宿主还在管）→ 不碰，可达即复用；归属 external/unknown
+         → Spec §11 禁止按端口杀，同样不碰。oc_port 与其他角色端口撞车
+         （配置串角色）时整段跳过，与②的既有守卫口径一致。
 
     清理模块缺失（部署包不含 scripts/）→ 打 WARN 跳过，绝不阻断启动。
     """
@@ -1143,6 +1172,30 @@ def prestart_cleanup():
             n += 1
     if n:
         print(f'       清理孤儿 multiprocessing 子进程 {n} 个', flush=True)
+
+    # ⑤ OC serve 孤儿残留：父已死 + ownership 登记为本平台 → 树杀（重建走
+    #    start_opencode，拿当前插件代码）；父存活=宿主还在管（可达即复用）；
+    #    external/unknown 按 Spec §11 禁按端口杀。oc_port 撞其他角色端口时
+    #    整段跳过（与②守卫同口径：不按猜测归因）。
+    if oc_port not in (PROXY_PORT, backend_port, mcp_port, SE_WS_PORT):
+        oc_pids = serve_listener_pids(oc_port)
+        if oc_pids:
+            from utils import opencode_ownership
+            if opencode_ownership.platform_owned(oc_port, oc_pids):
+                for pid in oc_pids:
+                    if pid == os.getpid():
+                        continue
+                    parent = (procs.get(pid) or {}).get('parent') or 0
+                    if parent and parent in procs:
+                        continue    # 宿主存活：管理页/外部还在管，复用不刷屏
+                    print(f'       清理 OC serve 孤儿残留 pid={pid} :{oc_port}'
+                          f'（归属登记为本平台，父进程已退出；随后按当前插件'
+                          f'代码重建）', flush=True)
+                    _stack_stop._kill_tree(pid, procs)
+            else:
+                mode = opencode_ownership.status(oc_port, oc_pids).get('mode')
+                print(f'       OC serve :{oc_port} 仍在监听、归属非本平台'
+                      f'（{mode}）——不碰，可达即复用', flush=True)
     print('       残留清理完成', flush=True)
 
 

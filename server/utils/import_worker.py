@@ -1,8 +1,9 @@
 """服务端大文件导入 worker：DB 队列 + 单实例租约。
 
 与 `utils/etl_scheduler.py` 同一模式：
-* APScheduler interval tick（max_instances=1 + coalesce），一个 tick 里跑完
-  一个任务才轮到下一个——天然串行，不需要自己维护线程池唤醒；
+* `IntervalWorker` 常驻线程循环：一个 tick 里跑完一个任务才等间隔进入下一个
+  tick——天然串行、不重叠，长导入期间不会像 APScheduler max_instances=1 那样
+  每个 interval 刷一条 skipped WARNING；
 * `FOR UPDATE SKIP LOCKED` 认领 pending 行，防止多进程/多线程重复执行；
 * `execution_lease` 保证多实例部署只有一个进程启动 worker。
 
@@ -15,12 +16,11 @@ import logging
 import time
 import traceback
 
-from apscheduler.schedulers.background import BackgroundScheduler
-
 from db import get_db
 from utils import execution_lease
 from utils.import_engine import run_job, remove_job_files
 from utils.import_lock import STALE_SECONDS
+from utils.interval_worker import IntervalWorker
 
 logger = logging.getLogger(__name__)
 
@@ -298,9 +298,8 @@ def start_import_worker(app=None):
         return
     # 不在这里一次性放弃：租约在 _tick 内按需续租/接管。首次抢到租约的 tick
     # 会补做启动审计（重置心跳过期的任务并把活动锁写回进程内集合）。
-    _scheduler = BackgroundScheduler(daemon=True)
-    _scheduler.add_job(_safe_tick, 'interval', seconds=TICK_INTERVAL_SEC, id='import_tick',
-                       max_instances=1, coalesce=True)
+    _scheduler = IntervalWorker(
+        _safe_tick, TICK_INTERVAL_SEC, name='import-tick', logger=logger)
     _scheduler.start()
     logger.info('import worker started (tick=%ss, concurrency=%s)',
                 TICK_INTERVAL_SEC, __import__('os').getenv('IMPORT_CONCURRENCY', '2'))

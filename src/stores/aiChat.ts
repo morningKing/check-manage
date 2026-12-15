@@ -224,6 +224,8 @@ interface State {
   _stream: { close(): void } | null
   /** 当前 SSE 订阅所属的会话 id(批子会话 live-poll 的让位依据) */
   streamSid: string | null
+  /** 页面后台/keep-alive 失活期间是否暂停了 SSE（恢复时重连并对账） */
+  streamSuspended: boolean
 }
 
 let _streamingAssistantMsgId: Record<string, string | null> = {}
@@ -346,6 +348,7 @@ export const useAiChatStore = defineStore('aiChat', {
     composerRefill: {},
     _stream: null,
     streamSid: null,
+    streamSuspended: false,
   }),
 
   getters: {
@@ -968,6 +971,12 @@ export const useAiChatStore = defineStore('aiChat', {
     },
 
     _beginTurn(sid: string) {
+      // 若 SSE 因后台/离页被暂停：发消息即恢复订阅（快照爆发 + runtime-state
+      // 对账走既有重连路径），避免新回合的流式事件收不到。
+      if (this.streamSuspended && this.activeSessionId === sid) {
+        this.streamStatus[sid] = 'reconnecting'
+        this._openStream(sid)
+      }
       this.streaming[sid] = true
       this.reasoning[sid] = ''
       this.thinking[sid] = true
@@ -1417,6 +1426,7 @@ export const useAiChatStore = defineStore('aiChat', {
     },
 
     _openStream(sid: string) {
+      this.streamSuspended = false
       this._closeStream()
       this.streamSid = sid
       this._stream = createEventStream(sid, {
@@ -1524,6 +1534,25 @@ export const useAiChatStore = defineStore('aiChat', {
       this._stream?.close()
       this._stream = null
       this.streamSid = null
+    },
+
+    /** 页面后台/keep-alive 失活：关闭 SSE 释放 waitress 线程；保留待恢复标记。
+     *  不能在页面常驻时无限占线程——keep-alive 下路由缓存组件不会 unmount，
+     *  旧实现离开 AI 页后 SSE 一直挂着，生产累积 >64 条即打满 waitress 线程池。 */
+    suspendStream() {
+      if (!this.streamSid) return
+      this._closeStream()
+      this.streamSuspended = true
+    },
+
+    /** 恢复 suspendStream 后的订阅：置 reconnecting 让 onStatus('open') 走
+     *  _drainQueue + _syncAfterReconnect（补回暂停期间错过的 idle/消息）。 */
+    resumeStream() {
+      if (!this.streamSuspended) return
+      const sid = this.activeSessionId
+      if (!sid) { this.streamSuspended = false; return }
+      this.streamStatus[sid] = 'reconnecting'
+      this._openStream(sid)
     },
 
     _handleEvent(sid: string, event: string, data: any) {
