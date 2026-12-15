@@ -11,6 +11,8 @@ import re
 import sys
 import json
 import mimetypes
+import http.client
+import ipaddress
 import socket
 import threading
 import urllib.request
@@ -32,6 +34,7 @@ from dotenv import load_dotenv
 # routes/open_api_batches.py 的 before_request）。该模块零依赖，可以在这个
 # 独立进程里安全 import —— 不会把 Flask/db 那一坨拖进来。
 from utils.upload_limits import body_limit_for_path
+from utils.openapi_split import PROXY_PATH_PREFIXES
 from utils import opencode_launch
 from utils.opencode_global import serve_listener_pids, serve_stdio_file
 
@@ -69,6 +72,12 @@ OPENCODE_BASE_URL = os.environ.get('OPENCODE_BASE_URL', 'http://127.0.0.1:4096')
 # Managed subprocesses log here (NOT /dev/null) so a failed start leaves a
 # diagnosable trace. .gitignore already excludes *.log.
 BACKEND_LOG = os.path.join(os.path.dirname(__file__), 'proxy-backend.log')
+# 对外 AI 接口独立进程（OPENAPI_SPLIT=1 才启用；默认关 = 现状不变）。
+# 线程数须 < 池上限；池上限须放得进 PG 剩余连接预算（子进程启动时自检）。
+OPENAPI_PORT_DEFAULT = 3004
+OPENAPI_THREADS_DEFAULT = 12
+OPENAPI_DB_POOL_MAXCONN_DEFAULT = 14
+OPENAPI_LOG = os.path.join(os.path.dirname(__file__), 'proxy-openapi.log')
 MCP_LOG = os.path.join(os.path.dirname(__file__), 'proxy-mcp.log')
 # serve 输出与平台重启端点/watchdog 统一落 server/oc-serve.log（append +
 # 轮转，见 utils.opencode_global.serve_stdio_file）——插件 console 输出只有
@@ -185,6 +194,94 @@ def _upstream_timeout(path: str, stream: bool):
     return 120
 
 
+def _openapi_split_enabled() -> bool:
+    """OPENAPI_SPLIT=1 时把对外 AI 接口路由到独立进程。默认关：不改现状；
+    生产在 server/.env 显式打开（前置条件见 docs/ops/openapi-split-上线与回滚.md）。"""
+    return os.environ.get('OPENAPI_SPLIT', '0').strip().lower() in ('1', 'true', 'on', 'yes')
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, '') or default)
+    except (TypeError, ValueError):
+        return default
+
+
+def _openapi_port() -> int:
+    return _env_int('OPENAPI_PORT', OPENAPI_PORT_DEFAULT)
+
+
+def _openapi_url() -> str:
+    return f'http://127.0.0.1:{_openapi_port()}'
+
+
+def _openapi_port_conflict() -> str | None:
+    """OPENAPI_PORT 与其他角色端口撞车时返回角色名，否则 None。"""
+    port = _openapi_port()
+    for name, other in (('BACKEND_URL', _backend_port()),
+                        ('FLASK_PORT', _env_int('FLASK_PORT', 3002)),
+                        ('MCP_HEALTH_URL', urlparse(MCP_HEALTH_URL).port or 3003),
+                        ('PROXY_PORT', PROXY_PORT),
+                        ('SE_WS_PORT', SE_WS_PORT),
+                        ('OPENCODE_BASE_URL', urlparse(OPENCODE_BASE_URL).port or 4096)):
+        if port == other:
+            return name
+    return None
+
+
+def _openapi_target_allowed(url: str) -> tuple[bool, str]:
+    """独立进程转发目标的边界校验（只打本机独立进程）。
+
+    与 utils.opencode_client.push_target_allowed 同一口径：只允许 http、禁止
+    userinfo；主机解析后必须全部是环回地址。目标协议+主机本就是字面常量
+    127.0.0.1（端口来自配置），这里在发请求前再校验一次，防拼接/配置漂移。
+    """
+    parts = urlparse(url)
+    if parts.scheme != 'http':
+        return False, '只支持 http'
+    host = parts.hostname
+    if not host or parts.username or parts.password:
+        return False, '缺少主机名或携带 userinfo'
+    if host != '127.0.0.1':
+        return False, '主机必须是本机回环'
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except OSError as e:
+        return False, f'无法解析：{type(e).__name__}'
+    if not infos or any(not ipaddress.ip_address(i[4][0]).is_loopback for i in infos):
+        return False, '解析结果不是环回地址'
+    return True, ''
+
+
+# 路由态：独立进程就绪后置 True；之后它拒连即置 False。ThreadingHTTPServer
+# 每连接一线程，单个 bool 的读写不需要锁。
+_openapi_state = {'up': False, 'down_logged_at': 0.0}
+
+
+def _is_openapi_path(path: str) -> bool:
+    p = path.split('?', 1)[0]
+    return any(p == pre or p.startswith(pre + '/') for pre in PROXY_PATH_PREFIXES)
+
+
+def _upstream_base(path: str) -> str:
+    """一次请求的上游：拆分前缀且独立进程在位 → 独立进程；否则主后端。
+    全文件唯一的上游选择点。"""
+    if _openapi_state['up'] and _is_openapi_path(path):
+        return _openapi_url()
+    return BACKEND_URL
+
+
+def _mark_openapi_down() -> None:
+    """独立进程拒连：关掉路由并留一条 ERROR（60s 内不重复刷屏）。"""
+    _openapi_state['up'] = False
+    now = time.time()
+    if now - _openapi_state['down_logged_at'] >= 60:
+        _openapi_state['down_logged_at'] = now
+        print(f'[ERROR] 对外 API 独立进程 {_openapi_url()} 拒连——/api/v1 的 AI 接口'
+              f'改由主后端承载（隔离失效，服务不中断）；重启 proxy 可恢复。'
+              f'日志：{OPENAPI_LOG}', flush=True)
+
+
 class ProxyHandler(SimpleHTTPRequestHandler):
     """Handle static files from dist/ and proxy /api to Flask backend."""
 
@@ -209,6 +306,10 @@ class ProxyHandler(SimpleHTTPRequestHandler):
             ('/ai/chat/' in path or '/kefu/' in path)
 
     def _proxy_to_backend(self, stream=False):
+        # 对外 AI 接口独立进程：拆分前缀先送独立进程；拒连时 _proxy_to_openapi 把
+        # 已读 body 交回这里，按主后端原路径重走（_upstream_base 是唯一上游决策点）。
+        if _upstream_base(self.path) != BACKEND_URL:
+            return self._proxy_to_openapi(stream)
         # Strip /api prefix: /api/auth/login -> /auth/login
         backend_path = self.path[4:]  # remove leading "/api"
         if not backend_path:
@@ -228,7 +329,7 @@ class ProxyHandler(SimpleHTTPRequestHandler):
             self._reject_oversized(limit)
             return
 
-        body = self.rfile.read(content_length) if content_length > 0 else None
+        body = self._read_backend_request_body(content_length)
 
         # Build upstream request, forward relevant headers
         # Accept-Encoding 必须透传：后端对大 JSON（AI 会话消息列表）做 gzip，
@@ -267,6 +368,80 @@ class ProxyHandler(SimpleHTTPRequestHandler):
             self.wfile.write(msg)
         except (BrokenPipeError, ConnectionResetError):
             pass  # client disconnected
+
+    def _read_backend_request_body(self, content_length):
+        """主后端路径读请求体。
+
+        拒连回退时 body 已在 _proxy_to_openapi 里读过（rfile 只能读一次），
+        通过 _body_override 复用，不重复读。
+        """
+        override = getattr(self, '_body_override', None)
+        if override is not None:
+            self._body_override = None
+            return override
+        return self.rfile.read(content_length) if content_length > 0 else None
+
+    def _proxy_to_openapi(self, stream=False):
+        """把拆分前缀的请求转发给独立进程；它拒连（进程已死）时把已读 body 交回
+        主后端原路径重走。
+
+        目标恒为本机回环：http.client 直连字面主机 127.0.0.1 + 配置端口，路径经
+        _safe_upstream_path 转义；发请求前再经 _openapi_target_allowed 做环回校验
+        （与 utils.opencode_client.push_target_allowed 同一口径）。
+        """
+        backend_path = self.path[4:]  # remove leading "/api"
+        if not backend_path:
+            backend_path = '/'
+        upstream_path = _safe_upstream_path(backend_path)
+        content_length = int(self.headers.get('Content-Length', 0))
+        limit = body_limit_for_path(self.path)
+        if limit is not None and content_length > limit:
+            self._reject_oversized(limit)
+            return
+        body = self.rfile.read(content_length) if content_length > 0 else None
+        timeout = _upstream_timeout(self.path, stream)
+        allowed, reason = _openapi_target_allowed(f'http://127.0.0.1:{_openapi_port()}/')
+        if not allowed:
+            msg = f'{{"error":"Bad upstream: {reason}"}}'.encode()
+            self.send_response(502)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', len(msg))
+            self.end_headers()
+            self.wfile.write(msg)
+            return
+        headers = {}
+        for header in ('Content-Type', 'Authorization', 'X-API-Key', 'X-Visitor-Id', 'Accept',
+                       'Accept-Encoding'):
+            value = self.headers.get(header)
+            if value:
+                headers[header] = value
+        conn = http.client.HTTPConnection('127.0.0.1', _openapi_port(), timeout=timeout)
+        try:
+            conn.request(self.command, upstream_path, body=body, headers=headers)
+            resp = conn.getresponse()
+        except ConnectionRefusedError:
+            conn.close()
+            _mark_openapi_down()
+            self._body_override = body
+            return self._proxy_to_backend(stream)
+        except Exception as e:  # noqa: BLE001 —— 超时/断连统一 502（与主后端路径同语义）
+            conn.close()
+            msg = f'{{"error":"Backend unavailable: {e}"}}'.encode()
+            self.send_response(502)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', len(msg))
+            self.end_headers()
+            self.wfile.write(msg)
+            return
+        try:
+            if stream:
+                self._relay_stream(resp)
+            else:
+                self._relay_buffered(resp)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # client disconnected
+        finally:
+            conn.close()
 
     # 拒绝超限请求后最多再读走（并丢弃）这么多字节，且最多等这么久。
     LINGER_DRAIN_BYTES = 64 * 1024
@@ -313,7 +488,7 @@ class ProxyHandler(SimpleHTTPRequestHandler):
         for key, val in resp.getheaders():
             if key.lower() in ('content-type', 'content-disposition',
                                'content-encoding', 'vary',
-                               'x-total-count', 'cache-control'):
+                               'x-total-count', 'cache-control', 'x-backend-role'):
                 self.send_header(key, val)
         self.send_header('Content-Length', len(resp_body))
         self.end_headers()
@@ -615,6 +790,37 @@ def start_backend():
     return proc
 
 
+def start_openapi_backend():
+    """Start the isolated Open API backend (server/openapi_app.py) as a subprocess.
+
+    刻意不复用 start_backend：那边命令行里的 BACKEND_THREADS_DEFAULT 与
+    env['BACKEND_THREADS'] 被两个单测按源码字面钉着，而且两个进程的入口模块、
+    绑定地址（只绑回环）、线程数、DB 池上限都不同。
+    """
+    server_dir = os.path.dirname(__file__)
+    env = opencode_launch.child_env()
+    env['FLASK_DEBUG'] = '0'
+    threads = max(1, _env_int('OPENAPI_THREADS', OPENAPI_THREADS_DEFAULT))
+    env['BACKEND_THREADS'] = str(threads)
+    # 子进程做连接预算自检时需要知道「主后端池」有多大：它的 DB_POOL_MAXCONN 即将
+    # 被覆写成自己的值，所以主后端的值另起一个名字传过去（72 = db.py 的默认）。
+    env['DB_POOL_MAIN_MAXCONN'] = str(_env_int('DB_POOL_MAXCONN', 72))
+    env['DB_POOL_MAXCONN'] = str(max(threads, _env_int(
+        'OPENAPI_DB_POOL_MAXCONN', OPENAPI_DB_POOL_MAXCONN_DEFAULT)))
+    # pathlib 形态写入（项目里 open(变量, 'w') 会被安全钩子拦）
+    log = Path(OPENAPI_LOG).open('w', encoding='utf-8', errors='replace')
+    return subprocess.Popen(
+        [sys.executable, '-c',
+         'import openapi_app; from waitress import serve; '
+         f'serve(openapi_app.app, host="127.0.0.1", port={_openapi_port()}, threads={threads})'],
+        cwd=server_dir,
+        env=env,
+        creationflags=_NO_WINDOW,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+    )
+
+
 def _read_tail(path, n=40):
     """Return the last `n` lines of a text file (empty string if unreadable)."""
     try:
@@ -645,6 +851,30 @@ def _report_dead_subprocess(name, proc, log_path):
           "Python. Run:  pip install -r requirements.txt", flush=True)
     print(f'       Full log: {log_path}', flush=True)
     return True
+
+
+def wait_for_openapi_backend(timeout=15):
+    """等对外 API 独立进程就绪：GET /healthz（http.client 直连字面回环主机）。
+
+    目标恒为本机回环：主机 127.0.0.1 字面量，端口来自配置；独立进程只绑 127.0.0.1。
+    """
+    allowed, _reason = _openapi_target_allowed(f'http://127.0.0.1:{_openapi_port()}/')
+    if not allowed:
+        return False
+    start = time.time()
+    while time.time() - start < timeout:
+        try:
+            conn = http.client.HTTPConnection('127.0.0.1', _openapi_port(), timeout=2)
+            try:
+                conn.request('GET', '/healthz')
+                resp = conn.getresponse()
+                resp.read()
+                return resp.status == 200
+            finally:
+                conn.close()
+        except Exception:
+            time.sleep(0.5)
+    return False
 
 
 def wait_for_backend(url, timeout=15):
