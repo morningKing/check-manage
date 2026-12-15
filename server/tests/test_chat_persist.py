@@ -154,6 +154,21 @@ def test_persist_turn_falls_back_to_generated_id(monkeypatch):
     assert sink[0][1][0].startswith('msg_')   # generated fallback id
 
 
+def test_persist_turn_strips_nul_before_jsonb(monkeypatch):
+    import json
+    from utils import chat_persist
+    sink = []
+    monkeypatch.setattr(chat_persist, 'get_db', _fake_db(sink))
+    state = chat_persist.new_state()
+    state['part_order'] = ['p1']
+    state['parts_by_id'] = {'p1': {'type': 'text', 'text': 'a\x00b'}}
+    chat_persist.persist_turn('sess1', state)
+    assert len(sink) == 1
+    content_json = sink[0][1][2]
+    assert '\\u0000' not in content_json
+    assert json.loads(content_json) == [{'type': 'text', 'text': 'ab'}]
+
+
 import threading as _threading
 import time as _time
 

@@ -2323,6 +2323,79 @@ def test_persist_conversation_child_trace_includes_user_reasoning_and_tools(monk
             conn.commit()
 
 
+def test_persist_conversation_strips_nul_before_jsonb(monkeypatch):
+    """OpenCode 回包里的 NUL（工具输出/二进制片段常见）不能原样写 jsonb：
+    PostgreSQL 对 \\u0000 报 unsupported Unicode escape sequence，整条事务
+    回滚。根会话消息、user prompt、子代理消息都要清洗后正常落库。"""
+    import uuid
+    import utils.batch_engine as eng
+    from db import get_db
+    from unittest.mock import MagicMock
+
+    uid = 'u-be-nul-' + uuid.uuid4().hex[:6]
+    sid = 's-be-nul-' + uuid.uuid4().hex[:6]
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO users (id, username, password_hash, display_name, role) "
+                        "VALUES (%s,%s,'x',%s,'developer')", (uid, uid, uid))
+            cur.execute("INSERT INTO ai_chat_sessions (id, user_id, workspace_path, "
+                        "session_token, token_expires_at) VALUES "
+                        "(%s,%s,'/tmp/x',%s, now() + interval '1 day')",
+                        (sid, uid, 'tok-' + uuid.uuid4().hex))
+        conn.commit()
+    try:
+        top_msgs = [
+            {'info': {'role': 'assistant', 'id': 'm1'},
+             'parts': [{'type': 'tool', 'tool': 'task',
+                        'state': {'status': 'completed',
+                                  'metadata': {'sessionId': 'ses_child_nul'}}},
+                       {'type': 'subtask', 'sessionID': 'ses_parent',
+                        'id': 'prt_sub_nul',
+                        'agent': 'build', 'description': 'do y'},
+                       {'type': 'text', 'text': 'root\x00answer'}]},
+        ]
+        child_msgs = [
+            {'info': {'role': 'user', 'id': 'cu1'},
+             'parts': [{'type': 'text', 'text': 'child\x00input'}]},
+            {'info': {'role': 'assistant', 'id': 'cm1', 'finish': 'stop',
+                      'time': {'created': 1, 'completed': 2}},
+             'parts': [{'type': 'text', 'text': 'child\x00answer'}]},
+        ]
+        fake = MagicMock()
+        fake.get_messages.side_effect = lambda oc_id, directory='': (
+            top_msgs if oc_id == 'oc-top' else child_msgs)
+        monkeypatch.setattr(eng, 'opencode_client', fake)
+
+        w = eng.BatchWorker()
+        w._persist_conversation(sid, 'prompt\x00nul', 'oc-top', None,
+                                directory='/tmp/x')
+
+        with get_db() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT content FROM ai_chat_messages "
+                           "WHERE session_id = %s AND role = 'user'", (sid,))
+                user_row = cur.fetchone()
+                assert user_row is not None
+                assert user_row[0] == [{'type': 'text', 'text': 'promptnul'}]
+                cur.execute("SELECT content FROM ai_chat_messages "
+                            "WHERE session_id = %s AND role = 'assistant'", (sid,))
+                top_row = cur.fetchone()
+                assert top_row is not None
+                assert any(p.get('text') == 'rootanswer'
+                           for p in top_row[0] if p.get('type') == 'text')
+                cur.execute("SELECT role, content FROM ai_chat_subtask_messages "
+                            "WHERE subtask_id = %s ORDER BY seq", ('ses_child_nul',))
+                rows = cur.fetchall()
+                assert rows[0] == ('user', [{'type': 'text', 'text': 'childinput'}])
+                assert rows[1] == ('assistant', [{'type': 'text', 'text': 'childanswer'}])
+    finally:
+        with get_db() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM ai_chat_sessions WHERE id = %s", (sid,))
+                cur.execute("DELETE FROM users WHERE id = %s", (uid,))
+            conn.commit()
+
+
 # ---------------------------------------------------------------------------
 # F9: 批任务子会话完成通知（默认开启的站内铃铛通知）
 # ---------------------------------------------------------------------------
