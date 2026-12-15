@@ -71,9 +71,15 @@
         <div class="batch-admin__actions">
           <el-button type="warning" :disabled="!detail.batch.failed" :loading="retrying"
                      @click="onRetryAll">重试全部失败（{{ detail.batch.failed }}）</el-button>
+          <el-button type="danger" plain :disabled="!selectedChildren.length"
+                     :loading="batchDeleting" data-test="bulk-delete-children"
+                     @click="onBatchSoftDelete">批量删除（{{ selectedChildren.length }}）</el-button>
         </div>
 
-        <el-table :data="detail.sessions" v-loading="detailLoading" size="small" style="width: 100%">
+        <el-table :data="detail.sessions" v-loading="detailLoading" size="small" style="width: 100%"
+                  row-key="sessionId" @selection-change="onChildSelectionChange">
+          <!-- 仅终态（含 cancelled）可勾选：后端批量删除对非终态整批拒绝 -->
+          <el-table-column type="selection" width="44" :selectable="childSelectable" />
           <el-table-column prop="seq" label="#" width="60" />
           <el-table-column prop="name" label="文件" min-width="160" show-overflow-tooltip />
           <el-table-column label="状态" width="100">
@@ -187,7 +193,7 @@ import { getChildToolCalls, getAdminChildGate,
 import { previewKind } from '@/utils/filePreview'
 import {
   getAdminBatch, getAdminChildMessages, retryAdminBatch, reexecuteAdminChild,
-  softDeleteAdminChild,
+  softDeleteAdminChild, softDeleteAdminChildren,
   getAdminSubtaskMessages,
   listAdminChildFiles, importAdminChildFiles, getAdminChildFilePreview,
   adminChildFileDownloadUrl,
@@ -213,6 +219,11 @@ const store = useAiBatchAdminStore()
 const detailOpen = ref(false)
 const detail = ref<Awaited<ReturnType<typeof getAdminBatch>> | null>(null)
 const retrying = ref(false)
+const batchDeleting = ref(false)
+/** 勾选的子任务行（仅终态可选；批量删除的目标）。detail 重载后 el-table 自动清空选择。 */
+const selectedChildren = ref<AdminChild[]>([])
+function onChildSelectionChange(rows: AdminChild[]) { selectedChildren.value = rows }
+function childSelectable(row: AdminChild) { return canDelete(row.status) }
 /** 子任务当前页（服务端分页 2026-11-23）。删行后当前页可能变空 → 回退一页。 */
 const sessPage = ref(1)
 const detailLoading = ref(false)
@@ -326,6 +337,32 @@ async function onSoftDelete(row: AdminChild) {
   ElMessage.success(`已软删除(原状态:${res.status});前台不可见,数据保留`)
   // 删行可能让当前页变空（末页删最后一批行）→ 钳位回退
   await loadDetailClampPage(cur.batch.batchId)
+}
+
+/** 批量软删所选子任务：后端同一事务全有或全无，任一已非终态/已删 → 409 整批不动。 */
+async function onBatchSoftDelete() {
+  const cur = detail.value
+  const ids = selectedChildren.value.map(r => r.sessionId)
+  if (!cur || !ids.length) return
+  try {
+    await ElMessageBox.confirm(
+      `软删除所选 ${ids.length} 个子任务？软删除后前台(侧栏/详情)不再显示,数据保留。`,
+      '批量删除子任务', { type: 'warning' })
+  } catch { return }
+  batchDeleting.value = true
+  try {
+    const res = await softDeleteAdminChildren(cur.batch.batchId, ids)
+    selectedChildren.value = []
+    ElMessage.success(`已软删除 ${res.deleted.length} 个子任务;前台不可见,数据保留`)
+    // 删行可能让当前页变空（末页删空）→ 钳位回退；列表计数/状态同步刷新
+    await loadDetailClampPage(cur.batch.batchId)
+    await store.fetchList()
+    store.startPolling()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.error || '批量删除失败')
+  } finally {
+    batchDeleting.value = false
+  }
 }
 
 async function onReexecute(row: AdminChild) {

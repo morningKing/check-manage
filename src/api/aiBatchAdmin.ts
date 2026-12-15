@@ -130,6 +130,18 @@ export function softDeleteAdminChild(batchId: string, sessionId: string) {
     `${BASE}/${batchId}/sessions/${sessionId}`)
 }
 
+export interface AdminChildDeleted {
+  sessionId: string
+  seq: number
+  status: string
+}
+
+/** 批量软删除终态子任务（同一事务全有或全无；含非终态/已删/别批 → 409 整批不删） */
+export function softDeleteAdminChildren(batchId: string, sessionIds: string[]) {
+  return post<{ deleted: AdminChildDeleted[] }>(
+    `${BASE}/${batchId}/sessions/delete`, { sessionIds })
+}
+
 export interface AdminChildFile {
   name: string
   path: string

@@ -412,3 +412,53 @@ def test_admin_subtask_messages_does_not_scope_by_owner(client, admin_headers):
                           headers=admin_headers)
     assert resp.status_code == 200
     assert 'owner_user_id' not in gm.call_args[1]
+
+
+# --- 子任务批量软删除（2026-12-15） ------------------------------------------
+
+def test_bulk_soft_delete_children_passes_ids_returns_deleted_and_logs(client, admin_headers):
+    deleted = [{'sessionId': 's-1', 'seq': 0, 'status': 'failed'},
+               {'sessionId': 's-2', 'seq': 1, 'status': 'cancelled'}]
+    with patch('routes.ai_batch_admin.admin_soft_delete_children',
+               return_value={'deleted': deleted}) as sd, \
+         patch('routes.ai_batch_admin.log_operation') as lg:
+        resp = client.post(f'{BASE}/b-1/sessions/delete',
+                           json={'sessionIds': ['s-1', 's-2']}, headers=admin_headers)
+    assert resp.status_code == 200
+    assert resp.get_json() == {'deleted': deleted}
+    assert sd.call_args[0] == ('b-1', ['s-1', 's-2'])
+    args = lg.call_args[0]
+    assert args[1] == 'ai_chat_batch' and args[2] == 'b-1'
+    assert '2 个子任务' in args[4] and '数据保留' in args[4]
+
+
+def test_bulk_soft_delete_children_rejects_bad_payload_without_calling_repo(client, admin_headers):
+    with patch('routes.ai_batch_admin.admin_soft_delete_children') as sd:
+        for body in ({}, {'sessionIds': []}, {'sessionIds': 's-1'},
+                     {'sessionIds': ['', 's-1']}, {'sessionIds': [1]},
+                     {'sessionIds': ['s-1'] * 501}):
+            resp = client.post(f'{BASE}/b-1/sessions/delete', json=body,
+                               headers=admin_headers)
+            assert resp.status_code == 400, body
+    assert sd.call_count == 0
+
+
+def test_bulk_soft_delete_children_conflict_is_409_and_not_logged(client, admin_headers):
+    with patch('routes.ai_batch_admin.admin_soft_delete_children',
+               side_effect=ValueError('仅已完成/失败/已取消的子任务可删除;'
+                                      '运行中或待运行的请先取消')), \
+         patch('routes.ai_batch_admin.log_operation') as lg:
+        resp = client.post(f'{BASE}/b-1/sessions/delete',
+                           json={'sessionIds': ['s-1']}, headers=admin_headers)
+    assert resp.status_code == 409
+    assert '先取消' in resp.get_json()['error']
+    lg.assert_not_called()
+
+
+def test_bulk_soft_delete_children_missing_batch_is_404(client, admin_headers):
+    with patch('routes.ai_batch_admin.admin_soft_delete_children', return_value=None), \
+         patch('routes.ai_batch_admin.log_operation') as lg:
+        resp = client.post(f'{BASE}/b-1/sessions/delete',
+                           json={'sessionIds': ['s-1']}, headers=admin_headers)
+    assert resp.status_code == 404
+    lg.assert_not_called()

@@ -1682,6 +1682,75 @@ def admin_soft_delete_child(batch_id: str, sid: str) -> dict | None:
             'deletedAt': deleted_at.isoformat() if deleted_at else None}
 
 
+def admin_soft_delete_children(batch_id: str, sids: list) -> dict | None:
+    """管理员批量软删除子任务（2026-12-15）：同一事务、全有或全无。
+
+    语义与单条 admin_soft_delete_child 一致（仅终态 completed/failed/cancelled
+    可删、置 deleted_at、数据保留、计数按未删除子任务重算），区别是入参里只要
+    有一个非终态 / 已删除 / 不存在 / 别批的子任务就整批拒绝（ValueError），
+    一行都不动。重复 sid 去重后按一次处理。
+
+    返回 {'deleted': [{'sessionId','seq','status'}...]}（按入参顺序）；
+    批任务不存在返回 None。"""
+    if not isinstance(sids, (list, tuple)):
+        raise ValueError('sessionIds 必须是数组')
+    if not sids:
+        raise ValueError('sessionIds 必填（非空子任务 id 数组）')
+    if any(not isinstance(s, str) or not s.strip() for s in sids):
+        raise ValueError('sessionIds 只能包含非空字符串')
+    ordered = list(dict.fromkeys(s.strip() for s in sids))
+    with get_db() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT id FROM ai_chat_batches WHERE id = %s", (batch_id,))
+            if not cur.fetchone():
+                return None
+            cur.execute(
+                "SELECT id, status, batch_seq, deleted_at FROM ai_chat_sessions "
+                " WHERE batch_id = %s AND id IN %s FOR UPDATE",
+                (batch_id, tuple(ordered)),
+            )
+            rows = {r['id']: r for r in cur.fetchall()}
+            for sid in ordered:
+                row = rows.get(sid)
+                if row is None:
+                    raise ValueError(f'子任务不存在: {sid}')
+                if row['deleted_at'] is not None:
+                    raise ValueError(f'该子任务已删除: {sid}')
+                if row['status'] not in ('completed', 'failed', 'cancelled'):
+                    raise ValueError('仅已完成/失败/已取消的子任务可删除;'
+                                     '运行中或待运行的请先取消')
+            cur.execute(
+                "UPDATE ai_chat_sessions SET deleted_at = now() "
+                " WHERE batch_id = %s AND id IN %s AND deleted_at IS NULL",
+                (batch_id, tuple(ordered)),
+            )
+            if cur.rowcount != len(ordered):
+                raise ValueError('子任务状态已变化，请刷新后重试')
+            # 计数以“未删除”子任务为准重算一次（同单条删除口径：cancelled 计 failed 侧）
+            cur.execute(
+                "SELECT count(*) AS total, "
+                "       count(*) FILTER (WHERE status = 'completed') AS done, "
+                "       count(*) FILTER (WHERE status IN ('failed','cancelled')) AS failed "
+                "  FROM ai_chat_sessions "
+                " WHERE batch_id = %s AND deleted_at IS NULL",
+                (batch_id,),
+            )
+            counts = cur.fetchone()
+            cur.execute(
+                "UPDATE ai_chat_batches SET total = %s, done = %s, failed = %s "
+                "WHERE id = %s",
+                (counts['total'], counts['done'], counts['failed'], batch_id),
+            )
+        conn.commit()
+    from utils.batch_engine import _recompute_batch_status
+    # 同单条删除：以最后一个子会话为锚点重算批次状态（H7④ 效果账本归因）
+    _recompute_batch_status(batch_id, anchor_sid=ordered[-1])
+    return {'deleted': [
+        {'sessionId': sid, 'seq': rows[sid]['batch_seq'], 'status': rows[sid]['status']}
+        for sid in ordered
+    ]}
+
+
 def force_stop_batch(batch_id: str, *, operator: str,
                      api_key_id: str | None = None) -> dict:
     """P1 §6.4 `force_stop`（缺口补齐 4）：drain 超时后的管理员强制通道。
