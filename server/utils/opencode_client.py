@@ -5,23 +5,50 @@ Contracts (see spec §12):
   `cwd`/`directory` are ignored by OpenCode.
 - prompt_async body is {parts:[{type:"text","text":...}]}.
 - MCP is NOT registered through this client; each session's workspace carries
-  an opencode.json with the MCP entry (see utils.workspace).
+  an opencode.json with the MCP entry (see utils.workspace). The one exception
+  is push_mcp (POST /mcp runtime-add), used to hot-swap a changed entry.
 
 SSE is exposed as an iterator of {"event": str, "data": dict} dicts. OpenCode
 emits a {type, properties} envelope; callers map event names themselves.
 """
 
+import ipaddress
 import json
 import logging
+import socket
 import time
 import requests
 from typing import Iterator
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
 
 class OpenCodeError(RuntimeError):
     pass
+
+
+def push_target_allowed(url: str) -> tuple[bool, str]:
+    """push_mcp 的目标边界（服务端请求只打本机 OpenCode serve）。
+
+    只允许 http/https、禁止 userinfo；域名解析后必须全部是本机环回地址——部署
+    契约是 OC serve 与后端同机（OPENCODE_BASE_URL 默认 http://127.0.0.1:4096），
+    私网、链路本地、公网等非环回地址一律不发。返回 (是否放行, 原因)。
+    """
+    parts = urlsplit(url)
+    if parts.scheme not in ('http', 'https'):
+        return False, 'OpenCode 地址只支持 http/https'
+    host = parts.hostname
+    if not host or parts.username or parts.password:
+        return False, 'OpenCode 地址缺少主机名或携带了 userinfo'
+    try:
+        addrinfos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except OSError as e:
+        return False, f'OpenCode 地址无法解析：{type(e).__name__}'
+    for info in addrinfos:
+        if not ipaddress.ip_address(info[4][0]).is_loopback:
+            return False, 'OpenCode 地址不是本机环回地址，拒绝运行时推送'
+    return True, ''
 
 
 class OpenCodeClient:
@@ -414,6 +441,36 @@ class OpenCodeClient:
         resp = requests.get(self._url("/mcp"), params=params, timeout=self.timeout)
         resp.raise_for_status()
         return resp.json()
+
+    # Runtime-add blocks on the upstream connect; callers use it on the send path,
+    # so a hanging upstream must never stall a send (OpenCode finishes on its own).
+    PUSH_MCP_TIMEOUT_SEC = 8
+
+    def push_mcp(self, directory: str, name: str, config: dict) -> dict:
+        """Runtime-add one MCP server for `directory` (POST /mcp, OpenCode ≥1.19).
+
+        OpenCode connects with `config` immediately and REPLACES that server's
+        client (the old one is closed). This is the only way a changed entry —
+        e.g. refreshed request headers — takes effect in a live session: config
+        is cached per directory, so editing opencode.json alone does nothing.
+        Never call it mid-turn: tools are resolved at step start and would hit
+        "Not connected" on the closed client (see
+        e2e/manual/mcp-credential-probe). Returns the server's status entry
+        {"status": "connected"|"failed"|"needs_auth", "error"?: str}.
+        """
+        url = self._url("/mcp")
+        allowed, reason = push_target_allowed(url)
+        if not allowed:
+            raise OpenCodeError(f'refused to push MCP config: {reason}')
+        resp = requests.post(
+            url,
+            params={"directory": directory},
+            json={"name": name, "config": config},
+            timeout=min(self.timeout, self.PUSH_MCP_TIMEOUT_SEC),
+            allow_redirects=False,
+        )
+        resp.raise_for_status()
+        return (resp.json() or {}).get(name) or {}
 
     def list_lsp(self, directory: str = "") -> list:
         """LSP servers OpenCode started for this workspace (file-type detected).

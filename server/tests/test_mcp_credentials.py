@@ -3,12 +3,13 @@
 场景：管理员登记的个人 MCP 用请求头携带会过期的凭据。平台把「哪个请求头是凭据、
 新值怎么来」挂在服务上；模型在工具调用里看到 Unauthorized 时调用
 mcp_credential_refresh，平台跑脚本取新值并让它在当前会话立即生效。
-OpenCode 侶为事实见 e2e/manual/mcp-credential-probe/README.md。
+OpenCode 侧的行为事实见 e2e/manual/mcp-credential-probe/README.md。
 """
 import importlib.util
 import json
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -436,3 +437,289 @@ def test_probe_refuses_without_calling_out(monkeypatch):
     monkeypatch.setattr(requests, 'post', never)
     monkeypatch.setattr(mc, 'probe_target_allowed', lambda url: (False, '拒绝'))
     assert mc.probe_credential({'url': 'http://x/mcp', 'headers': {}}) == 'error:拒绝'
+
+
+# ---------------------------------------------------------------- 热生效
+def _write_ws_config(ws, mcp):
+    path = Path(ws) / 'opencode.json'
+    path.write_text(json.dumps({
+        '$schema': 'https://opencode.ai/config.json', 'model': 'prov/model',
+        'permission': {'external_directory': 'allow'}, 'mcp': mcp}, ensure_ascii=False),
+        encoding='utf-8')
+    return path
+
+
+def _read_ws_config(ws):
+    return json.loads((Path(ws) / 'opencode.json').read_text(encoding='utf-8'))
+
+
+class _FakeOC:
+    """只实现 push_mcp 的 OpenCode 客户端替身，记录调用。"""
+
+    def __init__(self, status='connected', error=None, raise_exc=None):
+        self.calls, self.status, self.error, self.raise_exc = [], status, error, raise_exc
+
+    def push_mcp(self, directory, name, config):
+        self.calls.append({'directory': directory, 'name': name, 'config': config})
+        if self.raise_exc:
+            raise self.raise_exc
+        return {'status': self.status, 'error': self.error}
+
+
+def _runtime(monkeypatch, fake, workspace_path=None):
+    import utils.mcp_credentials as mc
+    monkeypatch.setattr(mc, '_session_client', lambda session_id: fake)
+    monkeypatch.setattr(mc, '_session_row',
+                        lambda session_id: {'id': session_id, 'workspace_path': workspace_path})
+
+
+def test_server_entry_is_the_single_source_for_opencode_config():
+    """下发（建会话写文件）与运行时推送必须是同一个形态。"""
+    from utils.mcp_servers import create_server, enabled_mcp_config, server_entry
+    row = create_server(name='mcp-test-entry', type='remote', url='https://e',
+                        headers={'X-Api-Key': 'v1'},
+                        credential={'header': 'X-Api-Key', 'refresh': _REFRESH})
+    local = create_server(name='mcp-test-entry-local', type='local', command=['run'],
+                          environment={'E': '1'})
+    cfg = enabled_mcp_config()
+    assert server_entry(row) == cfg['mcp-test-entry']
+    assert server_entry(local) == cfg['mcp-test-entry-local']
+    assert server_entry({**row, 'enabled': False}) is None
+
+
+def test_rewrite_workspace_entry_preserves_other_keys(tmp_path):
+    import utils.mcp_credentials as mc
+    old = {'type': 'remote', 'url': 'https://e', 'enabled': True, 'headers': {'X-Api-Key': 'v1'}}
+    new = {**old, 'headers': {'X-Api-Key': 'v2'}, 'oauth': False}
+    platform = {'type': 'remote', 'url': 'https://platform/mcp?token=t', 'enabled': True}
+    _write_ws_config(tmp_path, {'check-manage': platform, 'mcp-test-entry': old})
+
+    assert mc._rewrite_workspace_entry(str(tmp_path), 'mcp-test-entry', new) is True
+    cfg = _read_ws_config(tmp_path)
+    assert cfg['mcp']['mcp-test-entry'] == new
+    assert cfg['mcp']['check-manage'] == platform
+    assert cfg['model'] == 'prov/model' and cfg['permission'] == {'external_directory': 'allow'}
+    assert mc._rewrite_workspace_entry(str(tmp_path), 'mcp-test-entry', new) is False   # 已一致
+
+
+def test_rewrite_workspace_entry_tolerates_missing_or_broken_file(tmp_path):
+    import utils.mcp_credentials as mc
+    entry = {'type': 'remote', 'url': 'https://e', 'enabled': True}
+    assert mc._rewrite_workspace_entry(str(tmp_path), 'x', entry) is False    # 没有文件
+    (Path(tmp_path) / 'opencode.json').write_text('not json', encoding='utf-8')
+    assert mc._rewrite_workspace_entry(str(tmp_path), 'x', entry) is False    # 文件损坏
+
+
+def test_push_session_entry_rewrites_file_and_pushes_runtime_config(tmp_path, monkeypatch):
+    """立即生效 = 文件 + 运行时推送成对（探针 S4/S5：缺任一步都不行）。"""
+    import utils.mcp_credentials as mc
+    from utils.mcp_servers import create_server, server_entry
+    row = create_server(name='mcp-test-push', type='remote', url='https://e',
+                        headers={'Authorization': 'Bearer v2'},
+                        credential={'header': 'Authorization', 'refresh': _REFRESH})
+    _write_ws_config(tmp_path, {'mcp-test-push': {'type': 'remote', 'url': 'https://e',
+                                                  'enabled': True,
+                                                  'headers': {'Authorization': 'Bearer v1'}}})
+    fake = _FakeOC()
+    _runtime(monkeypatch, fake, str(tmp_path))
+
+    out = mc.push_session_entry('sess-1', row)
+
+    assert out == {'pushed': True, 'status': 'connected', 'error': None}
+    assert fake.calls == [{'directory': str(tmp_path), 'name': 'mcp-test-push',
+                           'config': server_entry(row)}]
+    assert _read_ws_config(tmp_path)['mcp']['mcp-test-push'] == server_entry(row)
+
+
+def test_push_session_entry_keeps_file_updated_when_opencode_fails(tmp_path, monkeypatch):
+    import utils.mcp_credentials as mc
+    from utils.mcp_servers import create_server
+    row = create_server(name='mcp-test-pushfail', type='remote', url='https://e',
+                        credential={'header': 'X-Api-Key', 'refresh': _REFRESH})
+    _write_ws_config(tmp_path, {'mcp-test-pushfail': {'type': 'remote', 'url': 'https://e',
+                                                      'enabled': True}})
+    fake = _FakeOC(status='failed', error='SSE error: Non-200 status code (401)')
+    _runtime(monkeypatch, fake, str(tmp_path))
+
+    out = mc.push_session_entry('sess-1', row)
+
+    assert out == {'pushed': True, 'status': 'failed',
+                   'error': 'SSE error: Non-200 status code (401)'}
+    fake.raise_exc = RuntimeError('oc down')
+    out = mc.push_session_entry('sess-1', row)
+    assert out['pushed'] is False and out['error'] == 'RuntimeError'
+    assert _read_ws_config(tmp_path)['mcp']['mcp-test-pushfail']['oauth'] is False   # 文件仍已更新
+
+
+def _managed(name, token):
+    from utils.mcp_servers import create_server
+    return create_server(name=name, type='remote', url='https://e',
+                         headers={'Authorization': 'Bearer ' + token},
+                         credential={'header': 'Authorization', 'prefix': 'Bearer ',
+                                     'refresh': _REFRESH})
+
+
+def _entry(url='https://e', token=None, **extra):
+    entry = {'type': 'remote', 'url': url, 'enabled': True, **extra}
+    if token is not None:
+        entry['headers'] = {'Authorization': 'Bearer ' + token}
+    return entry
+
+
+def test_ensure_session_mcp_fresh_aligns_only_stale_managed_entries(tmp_path, monkeypatch):
+    import utils.mcp_credentials as mc
+    managed = _managed('mcp-test-align', 'v2')               # 库里已是 v2
+    from utils.mcp_servers import create_server
+    create_server(name='mcp-test-align-plain', type='remote', url='https://p',
+                  headers={'X-Plain': 'x'})
+    platform = _entry('https://platform/mcp?token=t')
+    stale = _entry(token='v1')                               # 工作区还是 v1
+    plain = _entry('https://p', headers={'X-Plain': 'older'})
+    _write_ws_config(tmp_path, {'check-manage': platform, 'mcp-test-align': stale,
+                                'mcp-test-align-plain': plain})
+    fake = _FakeOC()
+    _runtime(monkeypatch, fake, str(tmp_path))
+
+    aligned = mc.ensure_session_mcp_fresh('sess-1', str(tmp_path))
+
+    assert aligned == ['mcp-test-align']
+    assert fake.calls == [{'directory': str(tmp_path), 'name': 'mcp-test-align',
+                           'config': mc.server_entry(managed)}]
+    cfg = _read_ws_config(tmp_path)
+    assert cfg['mcp']['mcp-test-align'] == mc.server_entry(managed)
+    assert cfg['mcp']['mcp-test-align-plain'] == plain       # 非托管服务不动
+    assert cfg['mcp']['check-manage'] == platform
+    assert mc.ensure_session_mcp_fresh('sess-1', str(tmp_path)) == []   # 幂等
+    assert len(fake.calls) == 1
+
+
+def test_ensure_session_mcp_fresh_does_not_add_servers_missing_from_workspace(tmp_path, monkeypatch):
+    """存量工作区不带的服务不往里加（沿用「已有工作区不为新增服务改写」的语义）。"""
+    import utils.mcp_credentials as mc
+    _managed('mcp-test-absent', 'v1')
+    _write_ws_config(tmp_path, {'check-manage': _entry('https://platform/mcp?token=t')})
+    fake = _FakeOC()
+    _runtime(monkeypatch, fake, str(tmp_path))
+
+    assert mc.ensure_session_mcp_fresh('sess-1', str(tmp_path)) == []
+    assert fake.calls == []
+    assert set(_read_ws_config(tmp_path)['mcp']) == {'check-manage'}
+
+
+def test_ensure_session_mcp_fresh_never_raises(tmp_path, monkeypatch):
+    """回合前对齐是旁路：任何失败都不能挡住发送。"""
+    import utils.mcp_credentials as mc
+    import utils.mcp_servers
+    _managed('mcp-test-boom', 'v2')
+    _write_ws_config(tmp_path, {'mcp-test-boom': _entry(token='v1')})
+    fake = _FakeOC(raise_exc=ConnectionError('oc down'))
+    _runtime(monkeypatch, fake, str(tmp_path))
+    assert mc.ensure_session_mcp_fresh('sess-1', str(tmp_path)) == ['mcp-test-boom']
+    monkeypatch.setattr(utils.mcp_servers, 'list_servers',
+                        lambda: (_ for _ in ()).throw(RuntimeError('db down')))
+    assert mc.ensure_session_mcp_fresh('sess-1', str(tmp_path)) == []
+    assert mc.ensure_session_mcp_fresh('sess-1', str(tmp_path / 'nope')) == []
+
+
+def test_refresh_pushes_new_value_to_the_calling_session(tmp_path, monkeypatch):
+    import utils.mcp_credentials as mc
+    row = _managed_server()
+    _script(monkeypatch, ['FRESH'])
+    _write_ws_config(tmp_path, {'mcp-test-refresh': _entry(token='stale')})
+    fake = _FakeOC()
+    _runtime(monkeypatch, fake, str(tmp_path))
+
+    out = mc.refresh_credential(row['id'], by='llm', session_id='sess-1')
+
+    assert out['status'] == 'refreshed'
+    assert out['session'] == {'pushed': True, 'status': 'connected', 'error': None}
+    assert fake.calls[0]['config']['headers']['Authorization'] == 'Bearer FRESH'
+    assert fake.calls[0]['config']['oauth'] is False
+    assert _read_ws_config(tmp_path)['mcp']['mcp-test-refresh'] == fake.calls[0]['config']
+
+
+def test_refresh_in_cooldown_still_reconnects_the_calling_session(tmp_path, monkeypatch):
+    """值没变（冷却窗口内复用）也要重连：模型是因为鉴权失败才来的。"""
+    import utils.mcp_credentials as mc
+    row = _managed_server()
+    _script(monkeypatch, ['FRESH'])
+    fake = _FakeOC()
+    _runtime(monkeypatch, fake, str(tmp_path))
+    _write_ws_config(tmp_path, {'mcp-test-refresh': _entry(token='stale')})
+
+    mc.refresh_credential(row['id'], by='scheduler')
+    out = mc.refresh_credential(row['id'], by='llm', session_id='sess-1')
+
+    assert out['status'] == 'cooldown'
+    assert out['session']['pushed'] is True and len(fake.calls) == 1
+    assert fake.calls[0]['config']['headers']['Authorization'] == 'Bearer FRESH'
+
+
+# ---------------------------------------------------------------- OpenCode 客户端
+def _ok(payload):
+    from unittest.mock import MagicMock
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.json.return_value = payload
+    resp.raise_for_status = MagicMock()
+    return resp
+
+
+def test_opencode_client_push_mcp_is_the_runtime_add_call():
+    """POST /mcp（add）：按 directory 作用域，body={name, config}，返回该服务的状态。"""
+    from unittest.mock import patch
+    with patch('utils.opencode_client.requests.post',
+               return_value=_ok({'credprobe': {'status': 'connected'}})) as post:
+        from utils.opencode_client import OpenCodeClient
+        out = OpenCodeClient('http://127.0.0.1:4096').push_mcp(
+            '/tmp/ws', 'credprobe', {'type': 'remote', 'url': 'https://x', 'enabled': True})
+    args, kwargs = post.call_args
+    assert args[0].endswith('/mcp')
+    assert kwargs['params'] == {'directory': '/tmp/ws'}
+    assert kwargs['json'] == {'name': 'credprobe',
+                              'config': {'type': 'remote', 'url': 'https://x', 'enabled': True}}
+    assert kwargs['timeout'] <= 10          # 推送会阻塞在上游连接上，不能拖住发送路径
+    assert out == {'status': 'connected'}
+
+
+def test_opencode_client_push_mcp_returns_failure_status_without_raising():
+    from unittest.mock import patch
+    failed = {'credprobe': {'status': 'failed', 'error': 'SSE error: Non-200 status code (401)'}}
+    with patch('utils.opencode_client.requests.post', return_value=_ok(failed)):
+        from utils.opencode_client import OpenCodeClient
+        out = OpenCodeClient('http://127.0.0.1:4096').push_mcp('/tmp/ws', 'credprobe', {})
+    assert out['status'] == 'failed' and '401' in out['error']
+
+
+def test_opencode_v2_push_mcp_is_explicitly_unsupported():
+    """V2 没有实测过的对应端点：显式报不支持，调用方回落为只改工作区文件。"""
+    from utils.opencode_client_v2 import OpenCodeClientV2
+    from utils.runtime.base import RuntimeCapabilityError
+    with pytest.raises(RuntimeCapabilityError):
+        OpenCodeClientV2('http://127.0.0.1:4196').push_mcp('C:/ws', 'credprobe', {})
+
+
+@pytest.mark.parametrize('url', [
+    'ftp://127.0.0.1:4096/mcp',              # 协议
+    'http://user:pw@127.0.0.1:4096/mcp',     # userinfo
+    'http://10.0.0.5:4096/mcp',              # 私网上的 OpenCode：契约是同机
+    'http://169.254.169.254/mcp',            # 云元数据
+])
+def test_opencode_push_target_rejects_non_loopback(url):
+    from utils.opencode_client import push_target_allowed
+    assert push_target_allowed(url)[0] is False
+
+
+def test_opencode_push_target_allows_loopback_only():
+    from utils.opencode_client import push_target_allowed
+    assert push_target_allowed('http://127.0.0.1:4096/mcp') == (True, '')
+    assert push_target_allowed('http://[::1]:4096/mcp')[0] is True
+
+
+def test_opencode_push_mcp_refuses_non_loopback_without_calling_out():
+    from unittest.mock import patch
+    from utils.opencode_client import OpenCodeClient, OpenCodeError
+    with patch('utils.opencode_client.requests.post') as post:
+        with pytest.raises(OpenCodeError):
+            OpenCodeClient('http://10.0.0.5:4096').push_mcp('/tmp/ws', 'x', {})
+    assert post.called is False

@@ -34,6 +34,7 @@ import sys
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import requests
@@ -363,7 +364,7 @@ def _summary(server: dict, status: str, header_value: str = None) -> dict:
 
 
 def _store(server: dict, cred: dict, new_value: str, by: str) -> dict:
-    """把新值写进 headers，更新运行态。值没变 → unchanged（版本不动）。"""
+    """把新值写进 headers，更新运行态。值没变 → 版本不动。返回更新后的服务行。"""
     from db import get_db
     from utils.operation_log import log_operation
     headers = dict(server.get('headers') or {})
@@ -391,7 +392,7 @@ def _store(server: dict, cred: dict, new_value: str, by: str) -> dict:
     log_operation('update', 'ai_mcp_server_credential', server['id'], server['name'],
                   f'刷新外部 MCP「{server["name"]}」请求头凭据：{status}，'
                   f'v{updated["version"]}（{by}）')
-    return _summary({**server, 'headers': headers, 'credential': updated}, status, new_value)
+    return {**server, 'headers': headers, 'credential': updated}
 
 
 def _record_failure(server: dict, message: str) -> None:
@@ -408,8 +409,125 @@ def _record_failure(server: dict, message: str) -> None:
         conn.commit()
 
 
+# ---------------------------------------------------------------- 热生效
+def server_entry(server: dict):
+    """utils.mcp_servers.server_entry 的惰性转发（避免模块级循环导入）。"""
+    from utils.mcp_servers import server_entry as _entry
+    return _entry(server)
+
+
+def _session_row(session_id: str):
+    from psycopg2.extras import RealDictCursor
+    from db import get_db
+    with get_db() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT id, workspace_path FROM ai_chat_sessions WHERE id = %s",
+                        (session_id,))
+            row = cur.fetchone()
+    return dict(row) if row else None
+
+
+def _session_client(session_id: str):
+    """会话绑定栈的 OpenCode 客户端（与 routes/ai_chat._oc_client 同一取法）。"""
+    from utils.runtime.registry import client_for_session
+    return client_for_session(session_id)
+
+
+def _read_workspace_config(workspace_path: str):
+    path = Path(workspace_path) / 'opencode.json'
+    try:
+        cfg = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return cfg if isinstance(cfg, dict) else None
+
+
+def _rewrite_workspace_entry(workspace_path: str, name: str, entry: dict) -> bool:
+    """改写工作区 opencode.json 里该服务的条目，保留其余键。返回是否真的写了
+    （文件不存在/损坏/已一致 → False）。只改文件不会让运行中的会话生效，
+    它保证的是实例重建、serve 重启之后读到的是新值。"""
+    path = Path(workspace_path) / 'opencode.json'
+    cfg = _read_workspace_config(workspace_path)
+    if cfg is None:
+        return False
+    mcp = cfg.get('mcp') if isinstance(cfg.get('mcp'), dict) else {}
+    if mcp.get(name) == entry:
+        return False
+    mcp[name] = entry
+    cfg['mcp'] = mcp
+    path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding='utf-8')
+    return True
+
+
+def push_session_entry(session_id: str, server: dict) -> dict:
+    """让某会话立即用上该服务的当前配置：改写工作区文件（持久）+ 运行时推送
+    （立即连接并替换旧客户端）成对执行。只允许在回合边界或工具调用内调用。
+
+    返回 {'pushed', 'status', 'error'}；推送失败时文件已更新，返回 pushed=False。
+    """
+    entry = server_entry(server)
+    if not entry:
+        return {'pushed': False, 'status': None, 'error': '服务已停用'}
+    row = _session_row(session_id) or {}
+    workspace_path = row.get('workspace_path')
+    if not workspace_path:
+        return {'pushed': False, 'status': None, 'error': '会话工作区不存在'}
+    _rewrite_workspace_entry(workspace_path, server['name'], entry)
+    try:
+        status = _session_client(session_id).push_mcp(workspace_path, server['name'], entry)
+    except Exception as e:                       # noqa: BLE001 —— 旁路，任何失败都不能外抛
+        logger.warning('mcp credential runtime push failed session=%s server=%s: %s: %s '
+                       '(workspace file updated; takes effect after instance reload)',
+                       session_id, server['name'], type(e).__name__, e)
+        return {'pushed': False, 'status': None, 'error': type(e).__name__}
+    logger.info('mcp credential pushed session=%s server=%s status=%s',
+                session_id, server['name'], status.get('status'))
+    return {'pushed': True, 'status': status.get('status'), 'error': status.get('error')}
+
+
+def ensure_session_mcp_fresh(session_id: str, workspace_path: str) -> list:
+    """回合开始前，把工作区里「托管凭据的服务」条目与库里的当前值对齐。
+
+    任意一个会话都可能在上一次刷新之后才轮到发言：文件与库里不一致就成对地
+    改文件 + 推送。只动工作区里已有的托管服务（不为新增服务改写存量工作区，
+    也不碰非托管服务）。这是发送路径上的旁路——任何失败只记日志，绝不外抛。
+    返回对齐过的服务名。
+    """
+    try:
+        from utils.mcp_servers import list_servers
+        cfg = _read_workspace_config(workspace_path)
+        if cfg is None:
+            return []
+        mcp = cfg.get('mcp') if isinstance(cfg.get('mcp'), dict) else {}
+        aligned, client = [], None
+        for server in list_servers():
+            if not server['enabled'] or not server.get('credential'):
+                continue
+            name = server['name']
+            if name not in mcp:
+                continue
+            entry = server_entry(server)
+            if mcp.get(name) == entry:
+                continue
+            _rewrite_workspace_entry(workspace_path, name, entry)
+            if client is None:
+                client = _session_client(session_id)
+            try:
+                status = client.push_mcp(workspace_path, name, entry)
+                logger.info('mcp credential aligned session=%s server=%s status=%s',
+                            session_id, name, status.get('status'))
+            except Exception as e:               # noqa: BLE001 —— 文件已更新，下次重建生效
+                logger.warning('mcp credential align push failed session=%s server=%s: '
+                               '%s: %s', session_id, name, type(e).__name__, e)
+            aligned.append(name)
+        return aligned
+    except Exception:                           # noqa: BLE001
+        logger.warning('ensure_session_mcp_fresh failed session=%s', session_id, exc_info=True)
+        return []
+
+
 def refresh_credential(server_id: str, *, by: str, force: bool = False,
-                       dry_run: bool = False) -> dict:
+                       dry_run: bool = False, session_id: str = None) -> dict:
     """跑刷新脚本并把新值写回该服务的请求头。
 
     返回摘要（headerValue 只有脱敏值）。status：
@@ -417,6 +535,9 @@ def refresh_credential(server_id: str, *, by: str, force: bool = False,
       unchanged  脚本给出的就是当前值
       cooldown   冷却窗口内不重复跑脚本，直接复用刚刷新的结果
       dry-run    只试跑脚本、不落库（管理员配置时的「测试脚本」）
+
+    传 session_id（模型在会话里触发）时，无论哪种 status 都把该服务的当前配置
+    推送给这个会话——模型是因为鉴权失败才来的，即使值没变也需要重连。
     """
     from utils.mcp_servers import get_server
     server = get_server(server_id)
@@ -435,10 +556,17 @@ def refresh_credential(server_id: str, *, by: str, force: bool = False,
         cred = server.get('credential') or {}
         last = _parse_iso(cred.get('lastRefreshAt'))
         if not force and last is not None and (_now() - last).total_seconds() < COOLDOWN_SEC:
-            return _summary(server, 'cooldown')
-        try:
-            value = run_refresh_script(cred.get('refresh') or {})
-        except McpCredentialError as e:
-            _record_failure(server, str(e))
-            raise
-        return _store(server, cred, _header_value(cred, value), by)
+            result, current = _summary(server, 'cooldown'), server
+        else:
+            try:
+                value = run_refresh_script(cred.get('refresh') or {})
+                new_value = _header_value(cred, value)
+            except McpCredentialError as e:
+                _record_failure(server, str(e))
+                raise
+            current = _store(server, cred, new_value, by)
+            changed = current['credential']['version'] != (cred.get('version') or 0)
+            result = _summary(current, 'refreshed' if changed else 'unchanged', new_value)
+    if session_id:
+        result['session'] = push_session_entry(session_id, current)
+    return result

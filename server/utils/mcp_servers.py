@@ -148,6 +148,29 @@ def delete_server(server_id):
     return deleted > 0
 
 
+def server_entry(s: dict):
+    """One external server's OpenCode `mcp` entry, or None when disabled.
+
+    唯一形态来源：建会话写 opencode.json（enabled_mcp_config）与凭据刷新后的
+    运行时推送（utils.mcp_credentials）都从这里取，两条路径不会写出两种条目。
+    """
+    if not s['enabled']:
+        return None
+    if s['type'] == 'local':
+        entry = {'type': 'local', 'command': list(s['command'] or []), 'enabled': True}
+        if s['environment']:
+            entry['environment'] = dict(s['environment'])
+        return entry
+    entry = {'type': 'remote', 'url': s['url'], 'enabled': True}
+    if s['headers']:
+        entry['headers'] = dict(s['headers'])
+    # 托管凭据的服务关闭 OpenCode 自带的 OAuth 处理器：否则连接期失效
+    # 显示成 needs_auth（像是需要 OAuth 登录），掩盖真实原因。
+    if s.get('credential'):
+        entry['oauth'] = False
+    return entry
+
+
 def enabled_mcp_config(reserved_names=()):
     """Return the OpenCode `mcp` map for all ENABLED external servers, ready to
     merge into opencode.json. Entries whose name collides with a reserved name
@@ -155,21 +178,11 @@ def enabled_mcp_config(reserved_names=()):
     reserved = set(reserved_names)
     out = {}
     for s in list_servers():
-        if not s['enabled'] or s['name'] in reserved:
+        if s['name'] in reserved:
             continue
-        if s['type'] == 'local':
-            entry = {'type': 'local', 'command': list(s['command'] or []), 'enabled': True}
-            if s['environment']:
-                entry['environment'] = dict(s['environment'])
-        else:
-            entry = {'type': 'remote', 'url': s['url'], 'enabled': True}
-            if s['headers']:
-                entry['headers'] = dict(s['headers'])
-            # 托管凭据的服务关闭 OpenCode 自带的 OAuth 处理器：否则连接期失效
-            # 显示成 needs_auth（像是需要 OAuth 登录），掩盖真实原因。
-            if s.get('credential'):
-                entry['oauth'] = False
-        out[s['name']] = entry
+        entry = server_entry(s)
+        if entry is not None:
+            out[s['name']] = entry
     return out
 
 
