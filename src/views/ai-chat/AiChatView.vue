@@ -326,9 +326,12 @@ onUnmounted(() => { revealObserver?.disconnect(); revealObserver = null })
 // 哨兵元素随窗口全量露出而消失（v-if）：挂载/卸载都要重挂 observer
 watch(revealSentinelRef, (el, _prev, onCleanup) => {
   const obs = revealObserver
-  if (!obs) return
-  onCleanup(() => obs.unobserve(el as HTMLElement))
-  if (el) obs.observe(el)
+  if (!obs || !el) return
+  const target = el
+  obs.observe(target)
+  // 只对真实元素注册清理：哨兵卸载时 el 为 null，若无条件注册，
+  // 下次 ref 变化/组件卸载会执行 unobserve(null) 抛 TypeError
+  onCleanup(() => obs.unobserve(target))
 })
 
 // ---- F9 长任务完成：浏览器系统通知（切走/失焦时弹 OS Toast）+ 提示音 + Tab 角标 ----

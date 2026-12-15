@@ -19,10 +19,10 @@ const TURNS = 40                     // 40 轮 × 2 条（user + assistant 带�
 const TOOL_RESULT = 'x'.repeat(50_000)   // 单工具输出 ~50KB，40 个 = 2MB 量级载荷
 const REVEAL_INITIAL = 30            // 与 AiChatView 常量一致
 
-async function seedHeavySession(key: string): Promise<string> {
+async function seedHeavySession(key: string, turns = TURNS, status = 'completed'): Promise<string> {
   const sid = newId('sess_')
-  dbSeed(`INSERT INTO ai_chat_sessions (id, user_id, title, status) VALUES ('${sid}', 'user-admin', 'AITEST-SESSV2-${key}', 'completed')`)
-  for (let i = 1; i <= TURNS; i++) {
+  dbSeed(`INSERT INTO ai_chat_sessions (id, user_id, title, status) VALUES ('${sid}', 'user-admin', 'AITEST-SESSV2-${key}', '${status}')`)
+  for (let i = 1; i <= turns; i++) {
     dbSeed(`INSERT INTO ai_chat_messages (id, session_id, role, content) VALUES ('${newId('msg_')}', '${sid}', 'user', '[{"type":"text","text":${JSON.stringify(`第${i}轮提问 AITEST`)}}]')`)
     dbSeed(`INSERT INTO ai_chat_messages (id, session_id, role, content) VALUES ('${newId('msg_')}', '${sid}', 'assistant', '[{"type":"text","text":${JSON.stringify(`第${i}轮回答`)}},{"type":"tool_use","name":"bash","title":"probe-${i}","status":"completed","input":{"command":"seed"},"result":${JSON.stringify(TOOL_RESULT)}}]')`)
   }
@@ -70,6 +70,44 @@ test('重度会话打开：初始窗口挂载 + 上滚补渲染 + 大纲跨窗�
     // 主用例的种子就地清理，避免残留影响后续断言；公共兜底在 afterAll
     dbSeed(`DELETE FROM ai_chat_messages WHERE session_id = '${sid}'`)
     dbSeed(`DELETE FROM ai_chat_sessions WHERE id = '${sid}'`)
+  }
+})
+
+test('哨兵全量露出后切换会话：不触发 IntersectionObserver unobserve(null)', async ({ page }) => {
+  // 32 条 > REVEAL_INITIAL(30) 且一次补渲染即可全量露出（REVEAL_CHUNK=20）
+  const SMALL_TURNS = 16
+  const TOTAL = SMALL_TURNS * 2
+  const sidA = await seedHeavySession('reveal-unobserve-a', SMALL_TURNS, 'active')
+  const sidB = await seedHeavySession('reveal-unobserve-b', SMALL_TURNS, 'active')
+  const pageErrors: string[] = []
+  const consoleErrors: string[] = []
+  page.on('pageerror', (err) => pageErrors.push(err.message))
+  page.on('console', (msg) => { if (msg.type() === 'error') consoleErrors.push(msg.text()) })
+  try {
+    await openChatSession(page, sidA)
+    await expect(page.locator('.ai-thread .msg').first()).toBeVisible({ timeout: 60_000 })
+    await expect(page.locator('[data-test="reveal-sentinel"]')).toHaveCount(1)
+
+    // 回顶触发哨兵补渲染 → 全部消息挂载，哨兵随 v-if 移除
+    const count = () => page.locator('[data-msg-idx]').count()
+    const wrap = page.locator('.ai-chat__messages .el-scrollbar__wrap')
+    await wrap.evaluate((el) => { el.scrollTop = 0 })
+    await expect.poll(count, { timeout: 15_000, intervals: [300, 600, 1_000] }).toBe(TOTAL)
+    await expect(page.locator('[data-test="reveal-sentinel"]')).toHaveCount(0)
+
+    // 展开侧栏切到另一条重会话：哨兵重新挂载（ref null→element），
+    // watcher 会先执行上一轮 cleanup —— 修复前此处 unobserve(null) 抛错
+    await page.locator('[data-test="sidebar-reveal"]').click()
+    await page.locator('.session-item').filter({ hasText: 'AITEST-SESSV2-reveal-unobserve-b' }).first().click()
+    await expect(page.locator('[data-test="reveal-sentinel"]')).toHaveCount(1, { timeout: 15_000 })
+    await page.waitForTimeout(200)
+    expect(pageErrors.filter((m) => /unobserve/i.test(m)), '切换会话后不应抛出 unobserve 参数异常').toEqual([])
+    expect(consoleErrors.filter((m) => /unobserve/i.test(m)), '切换会话后不应有 unobserve 错误日志').toEqual([])
+  } finally {
+    for (const sid of [sidA, sidB]) {
+      dbSeed(`DELETE FROM ai_chat_messages WHERE session_id = '${sid}'`)
+      dbSeed(`DELETE FROM ai_chat_sessions WHERE id = '${sid}'`)
+    }
   }
 })
 
