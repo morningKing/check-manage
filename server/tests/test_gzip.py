@@ -1,4 +1,4 @@
-"""JSON 响应 gzip 压缩（app.py::_gzip_json_response）测试。
+"""JSON 响应 gzip 压缩（utils/openapi_hooks.py::_gzip_json_response）测试。
 
 真实 dev 测试库播种大消息，验证：
 - Accept-Encoding: gzip 时大响应压缩（magic bytes + 解压回原 JSON）

@@ -81,6 +81,8 @@ MCP_HEALTH_URL = _env('MCP_HEALTH_URL', 'http://127.0.0.1:3003/health')
 PROXY_PORT = int(_env('PROXY_PORT', '8080') or 8080)
 FLASK_PORT = int(_env('FLASK_PORT', '3002') or 3002)
 SE_WS_PORT = int(_env('SE_WS_PORT', '1234') or 1234)
+OPENAPI_PORT = int(_env('OPENAPI_PORT', '3004') or 3004)
+OPENAPI_SPLIT = _env('OPENAPI_SPLIT', '0').strip().lower() in ('1', 'true', 'on', 'yes')
 
 
 def _progress(msg: str) -> None:
@@ -236,6 +238,8 @@ def _classify(cmd: str) -> str:
     c = cmd.lower()
     if 'proxy.py' in c:
         return '代理(proxy)'
+    if 'openapi_app' in c:
+        return '对外API后端'
     if 'waitress' in c or 'app.py' in c:
         return '后端'
     if 'mcp-server' in c or 'mcp_server' in c:
@@ -259,6 +263,23 @@ _ORPHAN_CMD_PATTERNS = ('proxy.py', 'waitress', 'app.py', 'mcp-server',
 def _platform_child_cmd(cmd: str) -> bool:
     c = (cmd or '').lower()
     return any(p in c for p in _ORPHAN_CMD_PATTERNS)
+
+
+def _split_findings(listeners: list[dict], split_enabled: bool,
+                    openapi_port: int) -> list[dict]:
+    """对外 API 独立进程与 OPENAPI_SPLIT 开关的一致性（纯函数，可单测）。"""
+    api = [it for it in listeners if it.get('kind') == '对外API后端']
+    if split_enabled and not api:
+        return [{'level': 'warn',
+                 'title': f'OPENAPI_SPLIT=1 但对外 API 独立进程未在监听（:{openapi_port}）',
+                 'detail': 'proxy 启动时它失败并被回退到了主后端——隔离未生效。',
+                 'suggest': '看 server/proxy-openapi.log 尾部（常见原因：连接预算超限）。'}]
+    if not split_enabled and api:
+        return [{'level': 'warn',
+                 'title': 'OPENAPI_SPLIT 未启用但对外 API 独立进程仍在监听',
+                 'detail': '上一轮启用拆分的残留：空闲，但占着 PG 连接。',
+                 'suggest': _kill_hint([it['pid'] for it in api])}]
+    return []
 
 
 def _kill_hint(pids: list[int]) -> str:
@@ -328,6 +349,7 @@ def collect(*, verbose: bool = True) -> dict:
         ('OC serve', oc_port),
         ('代理(proxy)', PROXY_PORT),
         ('智能写作(SE)', SE_WS_PORT),
+        ('对外API(OPENAPI_PORT)', OPENAPI_PORT),
     ]
     seen_ports: set[int] = set()
     port_pids: list[tuple[str, int, int]] = []   # (role, port, pid)
@@ -360,6 +382,8 @@ def collect(*, verbose: bool = True) -> dict:
                 kind = 'OC serve'
             elif port == PROXY_PORT:
                 kind = '代理(proxy)'
+            elif port == OPENAPI_PORT:
+                kind = '对外API后端'
             elif port in (backend_port, FLASK_PORT):
                 kind = '后端'
         listeners.append({'pid': pid, 'port': port, 'role': role,
@@ -475,6 +499,8 @@ def collect(*, verbose: bool = True) -> dict:
             'suggest': _kill_hint([it['pid'] for it in listeners
                                    if it['kind'] == '后端']),
         })
+
+    findings.extend(_split_findings(listeners, OPENAPI_SPLIT, OPENAPI_PORT))
 
     if degraded and verbose:
         _progress('[warn] 进程快照不可用（wmic 失败/缺失）：进程细节已降级')

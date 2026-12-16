@@ -37,3 +37,26 @@ def test_backend_threads_default_64_and_wired_into_start_backend():
     src = inspect.getsource(proxy.start_backend)
     assert 'BACKEND_THREADS_DEFAULT' in src, (
         'start_backend 必须从模块常量取默认值（保持 env 覆盖通路）')
+
+
+def test_openapi_defaults_and_wiring(monkeypatch):
+    import db
+    import importlib
+    from utils import conn_budget
+    import proxy
+    monkeypatch.delenv('DB_POOL_MAXCONN', raising=False)
+    try:
+        assert importlib.reload(db).POOL_MAXCONN == conn_budget.MAIN_POOL_MAXCONN == 72, (
+            '主后端池默认值必须在 db.py / conn_budget.py / proxy 启动器三处一致')
+    finally:
+        monkeypatch.undo()
+        importlib.reload(db)
+
+    assert proxy.OPENAPI_THREADS_DEFAULT == 12
+    assert proxy.OPENAPI_DB_POOL_MAXCONN_DEFAULT == 14, (
+        '14 = 默认 PG(100) 下扣除预留与其他占用方后的可用量')
+    assert proxy.OPENAPI_THREADS_DEFAULT < proxy.OPENAPI_DB_POOL_MAXCONN_DEFAULT
+    monkeypatch.setenv('OPENAPI_SPLIT', '1')
+    assert proxy._openapi_split_enabled() is True
+    src = inspect.getsource(proxy.start_openapi_backend)
+    assert 'OPENAPI_THREADS_DEFAULT' in src and 'openapi_app' in src

@@ -348,9 +348,52 @@ opencode_client = _OpenCodeFacade()
 # ---------------------------------------------------------------------------
 
 _WORKER = None
+_PG_NOTIFIER = None    # 对外 API 独立进程注入，见 use_pg_notifier
 
 
-def get_worker() -> 'BatchWorker':
+class _PgNotifier:
+    """openapi_app 进程里 get_worker() 的返回值。
+
+    该进程不运行 BatchWorker（认领/推进都在主后端），但对外接口沿用的
+    get_worker().notify() 语义是「让 worker 立刻看一眼库」。进程内 Event
+    跨不过进程，改为 pg_notify 走主后端 dispatcher 的 LISTEN 连接——与
+    status→pending 触发器同一频道（batch_claim_ready），dispatcher 收到即 tick。
+
+    为什么必须有它：cancel / pause / delete?stop 这类命令只翻标志位、不改
+    status，没有 DB 触发器；不补这一下，它们要等 dispatcher 的 10s 空转 tick。
+    入队类操作（create/append/retry/continue/resume）本来就有触发器，多一次
+    通知只是多一个空 tick，无害。
+
+    只实现 notify()：对外接口若用到 worker 的别的方法会立刻 AttributeError，
+    而不是静默地在一个没有 worker 的进程里操作内存状态。
+    """
+
+    __slots__ = ()
+
+    def notify(self) -> None:
+        try:
+            with get_db() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT pg_notify('batch_claim_ready', '')")
+        except Exception as e:  # noqa: BLE001 —— 唤醒是尽力而为：失败只是退回 10s tick
+            logger.warning('pg_notify batch_claim_ready failed: %s', e)
+
+
+def use_pg_notifier() -> None:
+    """仅由 openapi_app（对外 API 独立进程）在导入时调用一次。"""
+    global _PG_NOTIFIER
+    _PG_NOTIFIER = _PgNotifier()
+
+
+def reset_notifier() -> None:
+    """测试隔离用。"""
+    global _PG_NOTIFIER
+    _PG_NOTIFIER = None
+
+
+def get_worker() -> 'BatchWorker | _PgNotifier':
+    if _PG_NOTIFIER is not None:
+        return _PG_NOTIFIER
     global _WORKER
     if _WORKER is None:
         _WORKER = BatchWorker()

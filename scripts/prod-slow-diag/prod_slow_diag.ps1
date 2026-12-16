@@ -41,14 +41,14 @@ $pyCount = @(Get-Process python  -ErrorAction SilentlyContinue).Count
 if ($ocCount -gt 1) {
     Write-Output "[!] opencode.exe count=${ocCount} (>1 = orphan serve instances suspected; each eats 800MB+ RAM)"
 }
-if ($pyCount -gt 6) {
-    Write-Output "[!] python process count=${pyCount} (normal: proxy + backend + mcp + batch-worker children; way more = leftovers from past restarts)"
+if ($pyCount -gt 7) {
+    Write-Output "[!] python process count=${pyCount} (normal: proxy + backend + openapi backend (if OPENAPI_SPLIT=1) + mcp + batch-worker children; way more = leftovers from past restarts)"
 }
 
 # ---------- 3. TCP shape ----------
 Write-Output ""
-Write-Output "== 3. TCP shape (:8080 proxy / :3001 backend) =="
-$ports = 8080, 3001
+Write-Output "== 3. TCP shape (:8080 proxy / :3001 backend / :3004 openapi backend) =="
+$ports = 8080, 3001, 3004
 $conns = Get-NetTCPConnection -ErrorAction SilentlyContinue |
     Where-Object { $_.LocalPort -in $ports -or $_.RemotePort -in $ports }
 if ($conns) {
@@ -116,7 +116,7 @@ if ($ok401 -eq 0) {
 Write-Output ""
 Write-Output "== 6. backend log tails (PoolError / exception storms / restart marks) =="
 $serverDir = Join-Path $PSScriptRoot '..\..\server'
-foreach ($f in @('proxy-backend.log', 'ai-chat.log')) {
+foreach ($f in @('proxy-backend.log', 'proxy-openapi.log', 'ai-chat.log')) {
     $p = Join-Path $serverDir $f
     if (Test-Path $p) {
         $size = [math]::Round((Get-Item $p).Length/1MB, 1)

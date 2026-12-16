@@ -191,7 +191,7 @@ check-manage/
 - **AI 经 MCP 理解动态页面**：MCP 工具按菜单角色鉴权读取 PageConfig 与数据，AI 无需为每个新页面做任何适配即可查询/导出/回写。
 - **动态路由**：`src/router/dynamicRoutes.ts` 运行时读取 `menus` 表生成 Vue Router 路由，统一指向 `DynamicPage.vue`。
 - **字段驱动行为**：`controlType` 决定渲染组件与逻辑（如 `relation` 触发 M:N 处理、`reference` 触发字段继承）。
-- **API 代理**：Vite 将 `/api` 代理到后端 3002 并去掉 `/api` 前缀，故后端路由不带 `/api`；生产入口 `server/proxy.py`（:8080）对 SSE/请求体上限有同源双门。
+- **API 代理**：Vite 将 `/api` 代理到后端 3002 并去掉 `/api` 前缀，故后端路由不带 `/api`；生产入口 `server/proxy.py`（:8080）对 SSE/请求体上限有同源双门。启用 `OPENAPI_SPLIT=1` 时对外 AI 接口另走独立进程（见 `docs/ops/openapi-split-上线与回滚.md`）。
 - **后台调度器**：备份调度、跨项目依赖巡检、批任务 Worker、AI 扫描调度均在 `app.py` 启动（`WERKZEUG_RUN_MAIN` 守卫避免重载双启）。
 
 ## 用户角色

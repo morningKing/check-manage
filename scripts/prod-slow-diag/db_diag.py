@@ -2,7 +2,7 @@
 """check-manage DB 侧慢现场诊断（部署机上运行；自动读 server/.env 的库配置）。
 
 用法:  cd <部署根>/server && python ../scripts/prod-slow-diag/db_diag.py
-输出：连接/事务形态、锁等待、大表体积与死行膨胀、消息表规模。
+输出：连接/事务形态、锁等待、大表体积与死行膨胀、消息表规模、Open API 热点查询索引覆盖。
 判读标准写在每行 [!] 提示里。
 """
 import os
@@ -65,6 +65,14 @@ r = cur.fetchone()
 print(f'  ai_chat_messages: {r[0]} 行, 平均消息体 {r[1]}')
 cur.execute("SELECT pg_size_pretty(pg_total_relation_size('ai_chat_messages'))")
 print(f'  表+索引总体积: {cur.fetchone()[0]}')
+
+print('== Open API 热点查询索引覆盖（seqscan 关闭下的计划） ==')
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import index_coverage  # noqa: E402
+    index_coverage.run(cur)
+except Exception as e:  # noqa: BLE001 —— 诊断段失败不拖垮前面已有的输出
+    print(f'  [warn] 索引覆盖核查失败：{e}')
 
 conn.close()
 print('== 完毕：与「正常时」的输出对比，看哪一路在长跑后劣化 ==')

@@ -25,6 +25,7 @@
 部署与故障处置的操作性文档（诊断路径、修复步骤、验证标准）：
 
 - [`mcp-internal-token-403-修复.md`](./ops/mcp-internal-token-403-修复.md) — 内部通道 403 / 门禁命中恒 0 的诊断与修复
+- [`openapi-split-上线与回滚.md`](./ops/openapi-split-上线与回滚.md) — 对外 AI 接口独立进程（OPENAPI_SPLIT）的上线前置检查、验证、回滚与排障
 - 启动残留体检脚本：[`server/scripts/stale_check.py`](../server/scripts/stale_check.py)
   — 端口占用/归属/孤儿进程/oc-serve.log 状态 + **OC serve 新旧判定**（进程创建时间
   对 spawn 落盘记录）；默认只读，`--clean` 清理孤儿与需重启的 OC serve，
