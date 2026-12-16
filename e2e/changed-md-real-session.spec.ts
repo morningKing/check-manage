@@ -7,6 +7,7 @@
  * 证据截图输出到 e2e/screenshots/changed-md-real-*.png（已 gitignore）。
  */
 import { test, expect } from '@playwright/test'
+import { ensureAiSidebar } from './ai-full/helpers'
 
 const PROMPT =
   '请把文件 report-e2e.md 直接创建在当前工作区根目录（不要放在 outputs、uploads 等' +
@@ -24,6 +25,7 @@ test('真实会话：AI 写出 md → 变更文件面板 → 渲染/diff 双模�
   await page.getByRole('button', { name: /AI 助手/ }).click()
   const input = page.getByPlaceholder(/给 AI 助手发消息/)
   await input.waitFor({ state: 'visible', timeout: 30_000 })
+  await ensureAiSidebar(page)
   await page.waitForTimeout(1200)
   // 侧栏视觉留证（行内只保留 置顶 / 更多⋯ 两个操作）
   await page.locator('.session-item').first().hover()

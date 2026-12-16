@@ -96,8 +96,10 @@ test('哨兵全量露出后切换会话：不触发 IntersectionObserver unobser
     await expect(page.locator('[data-test="reveal-sentinel"]')).toHaveCount(0)
 
     // 展开侧栏切到另一条重会话：哨兵重新挂载（ref null→element），
-    // watcher 会先执行上一轮 cleanup —— 修复前此处 unobserve(null) 抛错
-    await page.locator('[data-test="sidebar-reveal"]').click()
+    // watcher 会先执行上一轮 cleanup —— 修复前此处 unobserve(null) 抛错。
+    // openChatSession 现会自动展开侧栏；若已被折叠（测试内手动收起等）再点展开钮。
+    const reveal = page.locator('[data-test="sidebar-reveal"]')
+    if (await reveal.isVisible().catch(() => false)) await reveal.click()
     await page.locator('.session-item').filter({ hasText: 'AITEST-SESSV2-reveal-unobserve-b' }).first().click()
     await expect(page.locator('[data-test="reveal-sentinel"]')).toHaveCount(1, { timeout: 15_000 })
     await page.waitForTimeout(200)

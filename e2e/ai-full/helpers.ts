@@ -152,6 +152,18 @@ export async function waitFor<T>(fn: () => Promise<T | null>,
 export const BATCH_TERMINAL = ['completed', 'partial', 'failed']
 export const SESSION_TERMINAL = ['completed', 'failed', 'cancelled']
 
+/** 展开 AI 会话左侧栏（默认隐藏；已展开则 no-op）。
+ * f1c14a7c 起进入视图默认隐藏，只保留左缘展开钮 `[data-test="sidebar-reveal"]`；
+ * 操作会话列表/批任务分组/新建会话的用例先调用本函数，避免定位到 v-show 隐藏节点。 */
+export async function ensureAiSidebar(page: Page): Promise<void> {
+  const sidebar = page.locator('.ai-chat__sidebar')
+  if (await sidebar.isVisible().catch(() => false)) return
+  const reveal = page.locator('[data-test="sidebar-reveal"]')
+  await reveal.waitFor({ state: 'visible', timeout: 20_000 })
+  await reveal.click()
+  await sidebar.waitFor({ state: 'visible', timeout: 15_000 })
+}
+
 /** 打开 AI 会话页并定位到指定会话（先注入共享登录态）。
  * 注意：AI 会话页有 SSE 长连接，networkidle 永不触发 —— 调用方请断言具体
  * 消息/气泡元素，不要等待网络空闲。 */
@@ -165,6 +177,7 @@ export async function openChatSession(page: Page, sessionId: string): Promise<vo
   // 缓存 + 每条新连接建连开销）实测可超 20s，同一 worker 内越靠后越快——等待
   // 的元素不变，只放宽环境延迟预算（2026-10-31 遗留清理波实测）。
   await page.waitForSelector('.ai-chat__main, .ai-chat', { timeout: 60_000 })
+  await ensureAiSidebar(page)
 }
 
 export async function screenshot(page: Page, name: string): Promise<string> {
@@ -186,6 +199,10 @@ export async function gotoWithAuth(page: Page, path: string): Promise<void> {
   try {
     await page.waitForLoadState('networkidle', { timeout: 8_000 })
   } catch { /* SSE 页面视为已就绪 */ }
+  // AI 会话页侧栏默认隐藏；直达 /ai-chat 的用例统一在此展开（已展开为 no-op）。
+  if (/^\/ai-chat(?:[\/?#]|$)/.test(path)) {
+    await ensureAiSidebar(page)
+  }
 }
 
 export function tag(prefix: string): string {

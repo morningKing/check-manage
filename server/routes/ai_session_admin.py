@@ -272,7 +272,9 @@ def analyze_session(session_id):
             "VALUES (%s, %s, %s, %s, %s, NOW() + INTERVAL '1 hour', 'active', "
             " 'trace_analysis')",
             (analysis_sid, user_id, f'轨迹分析: {session_id}', workspace_path,
-             '_pending_'),
+             # session_token UNIQUE：占位值每行唯一，防并发创建撞唯一约束；
+             # 随后 generate_token 立即覆写为正式 token。
+             f'pending:{analysis_sid}'),
         )
         cur.execute(
             "INSERT INTO ai_execution_diagnoses "

@@ -51,9 +51,9 @@
 
 ## 预置仓库（项目级 Agent / Skill）
 
-创建批任务（或在「编辑」对话框）里可填写**预置仓库**（git URL + 可选分支/ref）。系统会在**每个子会话启动前**把该仓库**浅克隆进子工作区的 `.opencode/`**，使其中的**项目级 Agent / Skill** 对该会话可用——这样就能在批任务里使用「从远端仓库下载的、随仓库更新的」Agent/Skill，而不仅限于全局预置的那些。
+创建批任务（或在「编辑」对话框）里可填写**预置仓库**（git URL + 可选分支/ref）。系统会在**每个子会话启动前**把该仓库**浅克隆进子工作区的 `.opencode-provision/`**，并把其中的 `agent/*.md`、`skill/` 合并写入工作区 `opencode.json`（`agent` 映射与 `skills.paths`），使其中的**项目级 Agent / Skill** 对该会话可用——这样就能在批任务里使用「从远端仓库下载的、随仓库更新的」Agent/Skill，而不仅限于全局预置的那些。不直接克隆到 `.opencode/` 是因为 OpenCode 1.19.3 见到工作区 `.opencode/` 会引导安装插件依赖，慢网络下会话创建可能阻塞数分钟。
 
-- **仓库布局**：仓库根目录即 `.opencode` 的内容（应包含 `agent/`、`skill/`、`command/` 等子目录）。
+- **仓库布局**：仓库根目录应包含 `agent/`（Markdown 定义，frontmatter 含 `description`/`mode`，正文为 prompt）与 `skill/<名称>/SKILL.md`（frontmatter 含 `name`/`description`）。
 - **Agent 名可手填**：项目 Agent 在创建时还不在全局列表里，Agent 选择框支持**直接输入**仓库里那个 Agent 的名字。
 - **为什么是「预置」而不是运行中加载**：OpenCode 在**发送 prompt 的那一刻**就绑定了 Agent，所以 Agent 定义必须在会话开始前就位；这也是为什么**修改正在执行的 Agent 不会生效**——要应用新的 Agent 定义，请更新仓库后对子任务点**重新执行**（全新会话会重新预置）。（Skill 是按调用时解析的，可在会话运行中热加载。）
 - **失败降级**：克隆失败**不会让子任务失败**——会话仍以**全局 Agent / Skill** 继续运行，并在该会话的对话里插入一条 `⚠️ 预置仓库克隆失败，已使用全局 Agent / Skill 继续` 的提示。

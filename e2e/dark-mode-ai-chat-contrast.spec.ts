@@ -5,6 +5,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import { dbSeed } from './ai-full/batch/toolbox'
+import { ensureAiSidebar } from './ai-full/helpers'
 
 /**
  * AI 会话页深色模式对比度回归（2026-11-25 用户报告三处「看不清」）：
@@ -114,6 +115,7 @@ async function openAiChat(page: import('@playwright/test').Page) {
   await page.getByRole('button', { name: /AI 助手/ }).click()
   const input = page.getByPlaceholder(/给 AI 助手发消息/)
   await input.waitFor({ state: 'visible', timeout: 30_000 })
+  await ensureAiSidebar(page)
   // 批任务列表首载偶发失败（快照可见会话列表正常但批区「暂无批任务」，
   // 疑似 SSE 钉线程/大会话量下的偶发请求失败）——未见种子批则整页重载重试
   let lastErr: unknown

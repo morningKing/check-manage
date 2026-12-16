@@ -30,11 +30,11 @@ for (const [from, path, tab, label] of CASES) {
   })
 }
 
-test('旧路径 /admin/ai-skillopt 重定向到单页化的技能拟合优化（不带 tab）', async ({ page }) => {
+test('旧路径 /admin/ai-skillopt 重定向到单页化的性能优化（不带 tab）', async ({ page }) => {
   await gotoWithAuth(page, '/admin/ai-skillopt')
   await expect(page).toHaveURL(/\/admin\/ai-skills$/)
   // 单页条目不再有壳层页签，直接渲染 SkillOpt 页头
-  await expect(page.locator('.skillopt__title')).toContainText('技能优化')
+  await expect(page.locator('.skillopt__title')).toContainText('性能优化')
 })
 
 test('AI 能力组侧边栏收敛为 5 项（记忆管理 2026-11-23 加入）', async ({ page }) => {
@@ -42,10 +42,10 @@ test('AI 能力组侧边栏收敛为 5 项（记忆管理 2026-11-23 加入）',
   const group = page.locator('.settings-menu__group', { hasText: 'AI 能力' })
   await expect(group.locator('a', { hasText: 'AI 配置' })).toHaveCount(1)
   await expect(group.locator('a', { hasText: '记忆管理' })).toHaveCount(1)
-  await expect(group.locator('a', { hasText: 'AI 定时巡检' })).toHaveCount(1)
-  await expect(group.locator('a', { hasText: '技能拟合优化' })).toHaveCount(1)
+  await expect(group.locator('a', { hasText: '定时任务' })).toHaveCount(1)
+  await expect(group.locator('a', { hasText: '性能优化' })).toHaveCount(1)
   await expect(group.locator('a', { hasText: 'AI 技能' })).toHaveCount(0)
-  await expect(group.locator('a', { hasText: 'AI 执行中心' })).toHaveCount(1)
+  await expect(group.locator('a', { hasText: '执行中心' })).toHaveCount(1)
   await expect(group.locator('a', { hasText: 'AI 批量执行' })).toHaveCount(0)
 })
 

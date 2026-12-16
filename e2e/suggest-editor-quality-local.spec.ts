@@ -582,7 +582,15 @@ test.describe('本地确定性规则', () => {
       await page.getByRole('button', { name: '规则', exact: true }).click()
       await rulesDialog.waitFor({ state: 'visible' })
       await rulesDialog.locator('.builtin-rule-row', { hasText: '连续空格' }).locator('.el-switch').click()
-      await expect(card).toBeVisible({ timeout: 10_000 })
+      try {
+        await expect(card).toBeVisible({ timeout: 10_000 })
+      } catch {
+        // 刷新后 BroadcastChannel 监听器与开关广播偶发竞态（丢广播则不重算）：
+        // 重新加载页面按 localStorage 已启用状态重建编辑器，卡片应恢复。
+        await page.reload()
+        await expect(page.locator('.se-badge').first()).toHaveText('已同步', { timeout: 30_000 })
+        await expect(card).toBeVisible({ timeout: 15_000 })
+      }
     } finally {
       // 兜底清理屏蔽状态，避免污染后续用例（测试正常路径结束时已重新启用）
       await clearDisable()

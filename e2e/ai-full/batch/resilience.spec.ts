@@ -206,10 +206,15 @@ test('进程级：worker 运行中重启 → 租约接管 → 批继续收敛（
   const tk = await adminTokenCached()
   const bid = await sleepBatch(tk, { children: 1, sleepSec: 30 })
   try {
+    // claim 即置 running，但 attempt 行要等 create_session 后才创建；必须等到
+    // 首个 attempt 已落库再 kill，否则重启后只产生 1 条 attempt（旧实现偶发）。
     await waitFor(async () => {
       const c = (await getDetail(tk, bid)).sessions[0]
-      return c.status === 'running' ? c : null
-    }, 180_000, 'running 中重启（先确认真实 running）')
+      if (c.status !== 'running' || !c.opencode_session_id) return null
+      const att = await (await fetch(`${API}/ai/chat/batches/${bid}/attempts`,
+        { headers: authHeaders(tk) })).json()
+      return (att.attempts || []).length >= 1 ? c : null
+    }, 180_000, 'running 中重启（先确认首条 attempt 已落库）')
     await restartBackend()   // 无特殊 env：老进程被 kill，新进程接管
     // 接管链路：租约 TTL 90s 过期 → 对账 tick（60s）→ requeue_continue → 认领续跑
     const final = await waitBatchTerminal(tk, bid, 480_000)

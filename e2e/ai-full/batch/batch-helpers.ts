@@ -117,9 +117,9 @@ export interface AgentDef { mode: 'primary' | 'subagent'; body: string }
  *
  * skills 形参（2026-10-04 为 ui-journeys「技能注入」用例加）：键为技能名，
  * 值为 SKILL.md 正文。服务端把预置仓库整仓 clone 成子会话工作区的
- * .opencode/（batch_engine._provision_workspace：「The repo root is treated
- * as the .opencode config dir (it should contain agent/, skill/, …)」），
- * 因此仓库里 skill/<name>/SKILL.md 即 OpenCode 的**项目级技能** ——
+ * .opencode-provision/ 并把 agent/skill 合并进工作区 opencode.json
+ * （batch_engine._provision_workspace/_merge_provision_config），因此仓库里
+ * skill/<name>/SKILL.md 即 OpenCode 的**项目级技能** ——
  * 与全局技能（AI 全局技能管理页、中心存储 global-skills/）是两条注入路径，
  * 项目技能注入成功是静默的（无「已注入全局技能」通知）。 */
 export function makeProvisionRepo(

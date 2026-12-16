@@ -131,6 +131,17 @@ test.describe.serial('AI 会话分叉', () => {
     // 首轮收敛（助手操作条可点 = 回合结束）
     const retry = page.locator('.msg__actions--assistant [title="重新生成"]').first()
     await expect(retry).toBeVisible({ timeout: 240_000 })
+    // 回合终态与后端 chat_persist 监听器释放之间有很短的收尾窗口；fork 路由在
+    // listener 尚存时返回 409 SESSION_BUSY。等 running-states 不再包含本会话
+    // 再点分叉，避免确定性撞上 409（前端只 toast，不会自动重试）。
+    await expect.poll(async () => {
+      const r = await request.get('/api/ai/chat/sessions/running-states', {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      if (!r.ok()) return true
+      const ids = (await r.json()).runningSessionIds || []
+      return ids.includes(id)
+    }, { timeout: 60_000, intervals: [500, 1_000] }).toBe(false)
 
     const forkBtn = page.locator('.msg--assistant').last().locator(FORK_BTN)
     await expect(forkBtn).toBeVisible()

@@ -29,11 +29,13 @@ test('sleep 长任务进入 running 且工作区 fs 可读写', async () => {
   const tk = await adminTokenCached()
   const bid = await sleepBatch(tk, { children: 1, sleepSec: 15 })
   try {
-    await waitFor(async () => {
+    // claim 即置 running，但 workspace_path 在 worker 准备完工作区后才落库
+    // ——直接读 detail 会撞上 running 先于 workspace_path 的合法时序。
+    const detail = await waitFor(async () => {
       const d = await getDetail(tk, bid)
-      return countByStatus(d)['running'] === 1 ? d : null
-    }, 60_000, 'sleep 子任务 running')
-    const detail = await getDetail(tk, bid)
+      const s = d.sessions?.[0]
+      return countByStatus(d)['running'] === 1 && s?.workspace_path ? d : null
+    }, 60_000, 'sleep 子任务 running 且 workspace_path 已落库')
     const ws = childWorkspace(detail)
     writeWorkspaceFile(ws, 'outputs/toolbox-probe.txt', `probe-${tag('p')}`)
     expect(readWorkspaceFile(ws, 'outputs/toolbox-probe.txt')).toContain('probe-')

@@ -2985,26 +2985,99 @@ class BatchWorker:
                 f'请确认该 Agent 已在 OpenCode 安装，或通过「预置仓库」提供给子任务。')
 
     @staticmethod
+    def _merge_provision_config(ws: str, dest: str):
+        """把预置仓库里的 agent/*.md 与 skill/ 合并进工作区 opencode.json。
+
+        OpenCode 1.19.3 见到工作区 `.opencode/` 就会引导 `bun add @opencode-ai/plugin`
+        （受限网络下 create_session 可堵 >120s）；项目根 opencode.json 不触发该
+        bootstrap，且同样能被 /agent、/skill 识别（实测）。agent md 的 frontmatter
+        description/mode 解析成 config.agent 项，正文作 prompt；skill 目录追加到
+        config.skills.paths（绝对路径，保留多技能目录结构）。"""
+        cfg_path = os.path.join(ws, 'opencode.json')
+        cfg = {}
+        if os.path.isfile(cfg_path):
+            try:
+                with open(cfg_path, encoding='utf-8') as f:
+                    cfg = json.load(f)
+            except (OSError, ValueError):
+                cfg = {}
+        if not isinstance(cfg, dict):
+            cfg = {}
+        agent_dir = os.path.join(dest, 'agent')
+        if os.path.isdir(agent_dir):
+            agents = cfg.get('agent') if isinstance(cfg.get('agent'), dict) else {}
+            for fn in sorted(os.listdir(agent_dir)):
+                if not fn.endswith('.md'):
+                    continue
+                fp = os.path.join(agent_dir, fn)
+                if not os.path.isfile(fp):
+                    continue
+                try:
+                    with open(fp, encoding='utf-8') as f:
+                        text = f.read()
+                except OSError:
+                    continue
+                meta, body = {}, text
+                if text.startswith('---'):
+                    lines = text.splitlines()
+                    end = next((i for i in range(1, len(lines))
+                                if lines[i].strip() == '---'), None)
+                    if end is not None:
+                        for line in lines[1:end]:
+                            if ':' in line:
+                                k, v = line.split(':', 1)
+                                meta[k.strip()] = v.strip().strip('"').strip("'")
+                        body = '\n'.join(lines[end + 1:])
+                entry = {}
+                if meta.get('description'):
+                    entry['description'] = meta['description']
+                if meta.get('mode'):
+                    entry['mode'] = meta['mode']
+                entry['prompt'] = body.strip()
+                agents[os.path.splitext(fn)[0]] = entry
+            cfg['agent'] = agents
+        skill_dir = os.path.join(dest, 'skill')
+        if os.path.isdir(skill_dir):
+            skills = cfg.get('skills') if isinstance(cfg.get('skills'), dict) else {}
+            paths = skills.get('paths')
+            if not isinstance(paths, list):
+                paths = []
+            abs_skill = os.path.abspath(skill_dir)
+            if abs_skill not in paths:
+                paths.append(abs_skill)
+            skills['paths'] = paths
+            cfg['skills'] = skills
+        with open(cfg_path, 'w', encoding='utf-8') as f:
+            f.write(json.dumps(cfg, ensure_ascii=False, indent=2))
+
+    @staticmethod
     def _provision_workspace(ws: str, repo, ref):
-        """Clone the batch's agent/skill repo into <ws>/.opencode/ so OpenCode
-        discovers project-level agents/skills when the session's prompt is sent.
+        """Clone the batch's agent/skill repo into <ws>/.opencode-provision/ and
+        merge its agents/skills into the workspace's project `opencode.json`.
 
-        The repo root is treated as the .opencode config dir (it should contain
-        agent/, skill/, …). Shallow clone; the cloned .git is removed afterwards.
+        2026-12-16：OpenCode 1.19.3 见到工作区 `.opencode/` 会引导
+        `bun add @opencode-ai/plugin`，受限网络下 create_session 直接堵死；
+        项目配置 `opencode.json` 的 agent/skills.paths 等价可用且不触发
+        bootstrap。克隆目录 `.opencode-provision/` 仅作技能磁盘载体
+        （已加入工作区 .gitignore）。
 
-        Degrades gracefully: on failure returns a short warning string (the run
-        continues with the global agents/skills) instead of raising — the caller
-        surfaces the warning in the session. Returns None on success / no-op."""
+        The repo root should contain `agent/` and/or `skill/`. Shallow clone; the
+        cloned .git is removed afterwards. Degrades gracefully: on failure
+        returns a short warning string (the run continues with the global
+        agents/skills) instead of raising. Returns None on success / no-op."""
         repo = (repo or '').strip()
         if not repo:
             return None
-        dest = os.path.join(ws, '.opencode')
+        dest = os.path.join(ws, '.opencode-provision')
         args = ['git', 'clone', '--depth', '1']
         ref = (ref or '').strip()
         if ref:
             args += ['--branch', ref]
         args += [repo, dest]
         try:
+            # 幂等：重试（首次 create_session 超时后自动重跑）时旧克隆已存在，先清掉再克隆
+            if os.path.isdir(dest):
+                shutil.rmtree(dest, onerror=_rm_force)
             out = subprocess.run(args, capture_output=True, timeout=180,
                                  creationflags=_NO_WINDOW)
             if out.returncode != 0:
@@ -3013,6 +3086,7 @@ class BatchWorker:
             gitdir = os.path.join(dest, '.git')
             if os.path.isdir(gitdir):
                 shutil.rmtree(gitdir, onerror=_rm_force)  # git internals are read-only on Windows
+            BatchWorker._merge_provision_config(ws, dest)
             return None
         except Exception as e:
             return f'预置仓库克隆失败: {type(e).__name__}: {e}'

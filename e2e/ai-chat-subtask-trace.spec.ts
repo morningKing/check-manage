@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { ensureAiSidebar } from './ai-full/helpers'
 
 /**
  * E2E test for subtask trace visibility (Task 7 fix).
@@ -32,6 +33,7 @@ test('natural-language delegation shows full child trace in subtask bubble', asy
   await page.getByRole('button', { name: /AI 助手/ }).click()
   const input = page.getByPlaceholder(/给 AI 助手发消息/)
   await input.waitFor({ state: 'visible', timeout: 15_000 })
+  await ensureAiSidebar(page)
 
   // Fresh session so stale history from previous runs can't interfere
   await page.getByRole('button', { name: '新建会话' }).first().click()

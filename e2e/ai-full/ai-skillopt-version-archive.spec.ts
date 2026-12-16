@@ -64,13 +64,13 @@ test('版本时间线：内容预览/相邻对比/未归档置灰', async ({ pag
   try {
     await login(page)
     await page.goto('/admin/ai-skillopt')
-    await expect(page.getByText('SkillOpt — 技能优化')).toBeVisible()
+    await expect(page.getByText('SkillOpt — 性能优化')).toBeVisible()
     // 左栏选中目标定义
     const defItem = page.locator('.fit-def', { hasText: NAME }).first()
     await defItem.waitFor({ state: 'visible', timeout: 30_000 })
     await defItem.click()
-    // 版本演进子标签
-    await page.getByRole('tab', { name: '版本演进' }).click()
+    // 版本历史默认折叠在 FitWorkspace 的 ElCollapse 中，展开后展示时间线
+    await page.getByRole('button', { name: /版本历史/ }).click()
     const timeline = page.locator('.vt')
     await expect(timeline).toBeVisible()
     // 两个已归档版本的标注可见。标注经 ElInput 渲染为行内输入框的值

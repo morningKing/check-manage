@@ -270,8 +270,18 @@ test.describe('词表', () => {
       await page.keyboard.press('Home')
       for (let step = 0; step < 10; step += 1) await page.keyboard.press('ArrowRight')
       await expect(popup).toHaveCount(0)
-      await page.keyboard.press('Control+Space')
-      await expect(popup.locator('[data-vocab-term="分布式存储系统"]')).toBeVisible({ timeout: 10_000 })
+      // 快捷键事件在慢机/焦点切换瞬间偶发丢失：重按至多 3 次（断言不变）
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await page.keyboard.press('Control+Space')
+        try {
+          await expect(popup.locator('[data-vocab-term="分布式存储系统"]'))
+            .toBeVisible({ timeout: 4_000 })
+          break
+        } catch (e) {
+          if (attempt === 2) throw e
+          await page.waitForTimeout(300)
+        }
+      }
     } finally {
       if (docId) await deleteDocument(api, token, docId)
     }

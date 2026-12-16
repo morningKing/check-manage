@@ -66,7 +66,7 @@ test('运行诊断面板：生成→维度含 rule_compliance=fail', async ({ pa
     // 入口：性能分析页任一任务抽屉——直接经 API 断言核心链路后，UI 面板
     // 经 SubtaskPerfReport 打开（抽屉入口在性能分析页任务表首行）。
     await page.goto('/admin/ai-skillopt')
-    await expect(page.getByText('SkillOpt — 技能优化')).toBeVisible()
+    await expect(page.getByText('SkillOpt — 性能优化')).toBeVisible()
     // 用窗口内 fetch 直接驱动真实端点（管理页登录态下同源），断言服务端
     // 语义；UI 面板渲染随后在抽屉里断言。
     // 认证走 Bearer token（localStorage check-manage:token，JSON 序列化存），

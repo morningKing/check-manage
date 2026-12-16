@@ -5,7 +5,34 @@
  * 平台技能面板共用同一组件（本机平台技能库为空，其接入由组件测试覆盖）。
  */
 import { test, expect } from '@playwright/test'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { gotoWithAuth, screenshot } from './helpers'
+
+// skill-creator 是多目录技能夹具：本机全局技能目录为空时自建（用例结束删除），
+// 避免依赖机器上是否预装某 OC 技能包而环境性失败。
+const OC_GLOBAL_DIR = process.env.OPENCODE_GLOBAL_DIR
+  || path.join(os.homedir(), '.config', 'opencode')
+const SKILL_DIR = path.join(OC_GLOBAL_DIR, 'skill', 'skill-creator')
+let fixtureCreated = false
+
+test.beforeAll(() => {
+  if (fs.existsSync(SKILL_DIR)) return
+  fixtureCreated = true
+  fs.mkdirSync(path.join(SKILL_DIR, 'scripts'), { recursive: true })
+  fs.mkdirSync(path.join(SKILL_DIR, '__pycache__'), { recursive: true })
+  fs.writeFileSync(path.join(SKILL_DIR, 'SKILL.md'),
+    '---\nname: skill-creator\ndescription: E2E skill-creator fixture\n---\n\n# skill-creator\n', 'utf-8')
+  fs.writeFileSync(path.join(SKILL_DIR, 'license.txt'), 'MIT\n', 'utf-8')
+  fs.writeFileSync(path.join(SKILL_DIR, 'scripts', 'init_skill.py'), '# init skill\n', 'utf-8')
+  fs.writeFileSync(path.join(SKILL_DIR, 'scripts', 'quick_validate.py'), '# quick validate\n', 'utf-8')
+  fs.writeFileSync(path.join(SKILL_DIR, '__pycache__', 'init_skill.cpython-312.pyc'), '', 'utf-8')
+})
+
+test.afterAll(() => {
+  if (fixtureCreated) fs.rmSync(SKILL_DIR, { recursive: true, force: true })
+})
 
 test('运行时技能文件：默认收起 / 文件夹展开 / 搜索过滤 / 展开全部', async ({ page }) => {
   test.setTimeout(120_000)

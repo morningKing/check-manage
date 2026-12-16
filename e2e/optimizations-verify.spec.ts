@@ -7,6 +7,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { test, expect } from '@playwright/test'
+import { ensureAiSidebar } from './ai-full/helpers'
+import {
+  API, adminToken, authHeaders, getDetail, waitFor as waitBatchFor,
+} from './ai-full/batch/batch-helpers'
 
 // python 解析（Playwright 进程 PATH 可能缺 python，按候选探测）
 const PYTHON = [
@@ -80,6 +84,7 @@ async function gotoAiChat(page: import('@playwright/test').Page) {
       await aiBtn.click()
       const input = page.getByPlaceholder(/给 AI 助手发消息/)
       await input.waitFor({ state: 'visible', timeout: 30_000 })
+      await ensureAiSidebar(page)
       // 等会话自动创建的首个重渲染结束，避免瞬时的重挂载影响后续断言
       await page.waitForTimeout(1500)
       await input.waitFor({ state: 'visible', timeout: 10_000 })
@@ -199,6 +204,7 @@ test('AI Chat：工具调用气泡显示可读摘要与状态文字（注入，�
 test('批任务：最新会话在上、单任务独立继续、停止并删除', async ({ page }) => {
   test.setTimeout(900_000)  // 夜间模型延迟可达平时 3-4 倍，给足全流程预算
   await page.goto('/ai-chat')
+  await ensureAiSidebar(page)
 
   const createBatchBtn = page
     .locator('.ai-sidebar__section-head', { hasText: '批任务' })
@@ -210,7 +216,11 @@ test('批任务：最新会话在上、单任务独立继续、停止并删除',
   // 冷加载时对话框实际已弹出但渲染晚于 5s（memory: e2e flakiness ⑥ 同源）——放宽到 15s
   await dialog.waitFor({ state: 'visible', timeout: 15_000 })
   await dialog.locator('input[data-test="name"]').fill(BATCH_NAME)
-  await dialog.locator('textarea[data-test="prompt"]').fill('回复收到即可，无需其他操作')
+  // 用长文本任务（散文 ≥300 字）制造稳定的「生成中」窗口：若提示词太短，
+  // 暂停可能在 OpenCode 尚未创建 assistant 消息时 abort，恢复后该会话会
+  // 卡死在「有 user 无 assistant」状态（OC 1.19.3 实测）。
+  await dialog.locator('textarea[data-test="prompt"]').fill(
+    '请围绕「秋天的山谷」写一段不少于300字的中文散文，只输出散文正文。')
   // 串行上传：ElUpload 并发完成顺序不定，staged 顺序决定 batch_seq，
   // 必须保证 a 先 b 后，"最新会话在最上"的断言才确定。
   // 注意：必须等「已入列」（带“移除”按钮）的行——.files 里 uploading 行
@@ -245,6 +255,37 @@ test('批任务：最新会话在上、单任务独立继续、停止并删除',
   await expect(group.locator('.bg-child').first()).toContainText('b.txt')
   await expect(group.locator('.bg-child').last()).toContainText('a.txt')
 
+  // 等 b.txt 真正开跑并产出 assistant 内容后再暂停：claim 即 running，但
+  // OpenCode 建会话/发 prompt/创建 assistant 消息要几秒；在这之前 abort
+  // 会让恢复后的同一 OpenCode 会话永久无响应（OC 1.19.3 实测）。
+  const tk = await adminToken()
+  const bid = await waitBatchFor(async () => {
+    const r = await fetch(`${API}/ai/chat/batches?page=1&pageSize=50`, {
+      headers: authHeaders(tk),
+    })
+    const j = await r.json()
+    return (j.items || []).find((b: { name: string }) => b.name === BATCH_NAME)?.id ?? null
+  }, 30_000, '按名称找到批任务')
+  await expect(group.locator('.dot--running').first()).toBeVisible({ timeout: 60_000 })
+  const bSid = await waitBatchFor(async () => {
+    const d = await getDetail(tk, bid)
+    return (d.sessions || []).find(
+      (s: { batch_input_file?: string }) => String(s.batch_input_file || '').endsWith('/b.txt'))?.id ?? null
+  }, 30_000, '定位 b.txt 子会话')
+  await waitBatchFor(async () => {
+    const r = await fetch(`${API}/ai/chat/sessions/${bSid}/messages`, {
+      headers: authHeaders(tk),
+    })
+    const j = await r.json()
+    return (j.messages || []).some((m: any) => {
+      if (m.role !== 'assistant') return false
+      const text = Array.isArray(m.content)
+        ? m.content.map((p: any) => p?.text || '').join('') : String(m.content || '')
+      return text.length > 30
+        && !text.includes('已注入全局技能') && !text.includes('预置仓库克隆')
+    }) ? true : null
+  }, 120_000, 'b.txt 子会话已产出 assistant 内容后再暂停', 500)
+
   // ② 暂停全部 → 两个子任务都落成 paused
   for (let i = 0; i < 3; i++) {
     try {
@@ -260,6 +301,8 @@ test('批任务：最新会话在上、单任务独立继续、停止并删除',
   await bRow.hover()
   await bRow.locator('[title^="继续此任务"]').click()
   await page.locator('.el-message-box__btns .el-button--primary').click()
+  // 确认框淡出后再继续（残留遮罩会拦住下一次删除图标点击）
+  await page.locator('.el-message-box').waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => {})
   // b.txt 续跑直至完成；a.txt 不被拉起
   await expect(bRow.locator('.dot--completed')).toBeVisible({ timeout: 180_000 })
   const aRow = group.locator('.bg-child', { hasText: 'a.txt' }).first()
@@ -267,10 +310,11 @@ test('批任务：最新会话在上、单任务独立继续、停止并删除',
 
   // ④ 运行中（含 paused）批次不能直接删除 → 「停止并删除」
   // 删除图标与 10s 列表轮询重渲染存在竞态：点击后若确认框未弹出则重试
-  // （以「框可见」为成功判据，而非点击动作本身）
+  // （以「框可见」为成功判据，而非点击动作本身）；每次点击必须带超时——
+  // 否则被重渲染吞掉/元素不可命中时会无限等直到 900s 用例超时。
   const box = page.locator('.el-message-box')
   for (let i = 0; i < 6; i++) {
-    await group.locator('[title="删除批次"]').click().catch(() => {})
+    await group.locator('[title="删除批次"]').click({ timeout: 3_000 }).catch(() => {})
     try {
       await box.waitFor({ state: 'visible', timeout: 3_000 })
       break
