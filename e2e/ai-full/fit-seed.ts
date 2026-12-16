@@ -62,6 +62,11 @@ export async function seedFitAttempt(trace: string[]): Promise<FitSeed> {
   const defName = sharedDefName
   dbSeed(`INSERT INTO ai_execution_manifests (id, attempt_id, kind, name, source, path, content_hash)
           VALUES ('${newId('man_')}', '${attemptId}', 'skill', '${defName}', 'session', '${defPath.replace(/\\/g, '/')}', '${hash}')`)
+  // 2026-10-12 起 compute_attempt_fit 只拟合有 runtime 调用证据的 skill：
+  // 必须为每个种子 attempt 落一条 source='runtime' 的调用行，否则 recompute
+  // 返回 fits=[]（TC-FIT-01/03 全空）。
+  dbSeed(`INSERT INTO ai_skill_invocations (id, session_id, attempt_id, skill_name, skill_hash, source, evidence_level, invoked_at, outcome)
+          VALUES ('${newId('inv_')}', '${sessionId}', '${attemptId}', '${defName}', '${hash}', 'runtime', 'confirmed', NOW() - INTERVAL '30 minutes', 'completed')`)
   const ocSid = 'ses_' + crypto.randomBytes(6).toString('hex')
   for (const [i, tool] of trace.entries()) {
     dbSeed(`INSERT INTO agent_tool_calls (oc_session_id, root_session_id, part_id, tool, args_text, state, occurred_at)

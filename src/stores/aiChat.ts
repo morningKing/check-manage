@@ -497,6 +497,11 @@ export const useAiChatStore = defineStore('aiChat', {
     },
 
     async startNewSession(projectMenuId?: string) {
+      // 并发新建去重：view 的「新建会话」与 send() 的 `if (!activeId) newSession()`
+      // 可能在同一创建请求未落定时先后触发——共享同一个请求（否则会发两次
+      // POST /sessions，后端 `_pending_` 占位曾撞 UNIQUE 500，且 active 会话被
+      // 后到响应覆盖）。
+      if (_pendingNewSession) return _pendingNewSession
       const pending = (async () => {
         const meta = await createSession(projectMenuId)
         this.sessions.unshift({ id: meta.id, title: meta.title, permissionMode: 'ask' as const })

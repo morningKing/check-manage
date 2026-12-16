@@ -119,7 +119,9 @@ def test_tick_needs_lease_and_runs_only_due_servers(monkeypatch):
     _server('mcp-test-sched-due')
     not_due = _server('mcp-test-sched-notdue', autoRefresh={'enabled': True,
                                                             'intervalMinutes': 600})
-    sched.auto_refresh(not_due, now=_NOW)                  # 刚检查过 → 不到期
+    # 用真实当前时刻作为「刚检查过」：_tick 内部取 datetime.now(utc)，
+    # 固定 _NOW 在跨天后会超过 600min 间隔而被当成到期（时间依赖测试）。
+    sched.auto_refresh(not_due, now=datetime.now(timezone.utc))  # 刚检查过 → 不到期
     assert get_server(not_due['id'])['credential']['lastCheckAt']
     ran = []
     monkeypatch.setattr(sched, 'auto_refresh', lambda server, now=None: ran.append(server['name']))

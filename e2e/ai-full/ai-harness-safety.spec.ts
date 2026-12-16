@@ -24,7 +24,7 @@
  * 显式 Content-Type。真实 OpenCode 回合，预算充足（ai-full 允许长任务）。
  */
 import { test, expect } from '@playwright/test'
-import { api, SHOT_DIR } from './helpers'
+import { api, ensureAiSidebar, SHOT_DIR } from './helpers'
 
 const TAG = `harness-${Date.now()}`
 
@@ -43,6 +43,7 @@ async function gotoChat(page: import('@playwright/test').Page,
       .waitFor({ state: 'hidden', timeout: 15_000 })
   } catch { /* 已是登录态 */ }
   await page.goto(`/ai-chat${suffix}`)
+  await ensureAiSidebar(page)
   const sidebar = page.locator('.ai-sidebar__section-head', { hasText: '批任务' })
   for (let i = 0; i < 3; i++) {
     try {
@@ -50,6 +51,7 @@ async function gotoChat(page: import('@playwright/test').Page,
       return
     } catch {
       await page.goto(`/ai-chat${suffix}`)
+      await ensureAiSidebar(page)
     }
   }
   await sidebar.waitFor({ state: 'visible', timeout: 60_000 })

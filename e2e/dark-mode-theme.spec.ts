@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { ensureAiSidebar } from './ai-full/helpers'
 
 /**
  * 深色模式主题回归（深色下表格表头/按钮白亮不协调的回归防护）。
@@ -70,6 +71,7 @@ test.describe('深色模式主题', () => {
   test('深色下 AI 助手回答正文为高对比浅色', async ({ page }) => {
     // 需要一个已有助手回复的会话（任选侧栏第一个会话；环境无会话则跳过）
     await page.goto('/ai-chat')
+    await ensureAiSidebar(page)
     const first = page.locator('.session-item').first()
     try { await first.waitFor({ state: 'visible', timeout: 12_000 }) } catch {
       test.skip(true, 'no sessions')
@@ -90,6 +92,7 @@ test.describe('深色模式主题', () => {
 
   test('深色下 AI 会话「新建会话」与「回到底部」按钮文字可读', async ({ page }) => {
     await page.goto('/ai-chat')
+    await ensureAiSidebar(page)
     const newBtn = page.locator('.ai-chat__new')
     await newBtn.waitFor({ state: 'visible', timeout: 15_000 })
     // 主色在暗色被反转近白（#e6e8eb）→ 文字必须是深色，禁止白底白字

@@ -137,6 +137,22 @@ def test_create_session_guest_403(setup):
     assert resp.status_code == 403
 
 
+def test_create_session_pending_token_is_unique_per_row(setup):
+    """session_token UNIQUE NOT NULL：插入占位值必须随会话唯一。
+
+    回归：旧实现两处 INSERT 共用 '_pending_' 常量，并发新建会话（或新建与
+    自动建会话撞车）第二刀直接 UniqueViolation 500。"""
+    client, cursor, oc, dev_h, _, _ = setup
+    for _ in range(2):
+        assert client.post('/ai/chat/sessions', json={}, headers=dev_h).status_code == 201
+    inserts = [c for c in cursor.execute.call_args_list
+               if 'INSERT INTO ai_chat_sessions' in str(c.args[0])]
+    assert len(inserts) == 2
+    tokens = [c.args[1][4] for c in inserts]
+    assert all(t != '_pending_' for t in tokens)
+    assert len(set(tokens)) == 2
+
+
 def test_send_message_persists_user_and_calls_opencode(setup):
     client, cursor, oc, dev_h, _, _ = setup
     # Make the session lookup succeed

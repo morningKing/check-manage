@@ -128,6 +128,32 @@ function msgIds(messages: any[]): string[] {
   return messages.map(m => m.id)
 }
 
+/** 等批内至少一个子会话已产出真实 assistant 输出（排除预置通知），再执行
+ * 暂停/中断：OpenCode 1.19.3 在 assistant 消息尚未创建时被 abort，恢复后
+ * 同一会话会永久无响应（只有 user 消息、模型不再出字），因此需要等模型
+ * 真正开跑（tool call 或正文 part 落库）后再中断。 */
+async function waitChildAssistantStarted(tk: string, name: string,
+                                        timeoutMs = 120_000): Promise<string> {
+  const bid = await findBatchIdByName(tk, name)
+  expect(bid, `批任务 ${name} 应存在`).toBeTruthy()
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const detail = await getDetail(tk, bid!)
+    for (const s of detail.sessions || []) {
+      const msgs = await childMessages(tk, s.id)
+      const started = msgs.some((m: any) => {
+        if (m.role !== 'assistant') return false
+        const raw = JSON.stringify(m.content ?? m)
+        return raw.length > 60
+          && !raw.includes('已注入全局技能') && !raw.includes('预置仓库克隆')
+      })
+      if (started) return bid!
+    }
+    await new Promise(r => setTimeout(r, 500))
+  }
+  throw new Error(`等待子任务产出 assistant 内容超时（${timeoutMs}ms）: ${name}`)
+}
+
 // ---------------------------------------------------------------------------
 // 用例 1：对话框建批端到端（← ai-chat-batch.spec.ts，标题去 retry 幻影）
 // ---------------------------------------------------------------------------
@@ -229,6 +255,7 @@ test('批组按钮面：暂停/中断/继续显隐与生效，重试按钮不被
 
     // 等子任务真正开跑（running 黄点）——暂停走「运行中协作式暂停」路径
     await group.locator('.dot--running').first().waitFor({ state: 'visible', timeout: 90_000 })
+    await waitChildAssistantStarted(tk, name)
     // 无失败计数 → 重试按钮（batch.failed 门控）不应出现
     await expect(group.locator('[title="重试失败"]')).toHaveCount(0)
 
@@ -545,8 +572,9 @@ test('技能注入：预置仓库 skill/ 注入为项目技能并被模型列出
     const s = detail.sessions[0]
 
     // 断言 1（确定性）：provision 注入落盘——预置仓库整仓 clone 成
-    // <ws>/.opencode/，skill/<name>/SKILL.md 应存在于子会话工作区
-    const skillMd = path.join(s.workspace_path, '.opencode', 'skill', SKILL, 'SKILL.md')
+    // <ws>/.opencode-provision/（并合入 opencode.json skills.paths），
+    // skill/<name>/SKILL.md 应存在于子会话工作区
+    const skillMd = path.join(s.workspace_path, '.opencode-provision', 'skill', SKILL, 'SKILL.md')
     expect(fs.existsSync(skillMd), `预置技能应落盘工作区: ${skillMd}`).toBe(true)
 
     // 断言 2：注入提示不含克隆失败（provision 成功是静默的，失败才有通知；
@@ -664,6 +692,7 @@ test('停止续跑保留消息：中断全部 → 继续运行在原工作上继
       await group.locator('.dot--running').first().waitFor({ state: 'visible', timeout: 60_000 })
       sawRunning = true
     } catch { /* 子任务极快完成时停止流程照常验证 */ }
+    if (sawRunning) await waitChildAssistantStarted(tk, name)
 
     // 中断全部 → cancelled 蓝灰点 + 继续入口
     await group.locator('[title^="中断全部"]').click()
@@ -749,6 +778,7 @@ test('暂停续跑保留消息：暂停全部 → 继续运行保留暂停前历
 
     // 等子任务真正开跑再暂停（走「运行中协作式暂停」路径）
     await group.locator('.dot--running').first().waitFor({ state: 'visible', timeout: 60_000 })
+    await waitChildAssistantStarted(tk, name)
 
     await group.locator('[title^="暂停全部"]').click()
     await page.locator('.el-message-box__btns .el-button--primary').click()

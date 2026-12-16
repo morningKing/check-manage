@@ -17,8 +17,14 @@ def _matrix_sandbox(db_conn):
     with db_conn.cursor() as cur:
         cur.execute("SELECT role, tool_name, allowed FROM ai_mcp_tool_rules")
         saved = cur.fetchall()
+        # 工具快照表也可能已被 init_db 播种内置工具（casemanage_test 实测 70 行）：
+        # 整表快照→清空→只留 mtg-test 沙箱，teardown 原样恢复。
+        cur.execute(
+            "SELECT tool_name, group_id, group_name, group_order, description, access "
+            "FROM ai_mcp_tools")
+        saved_tools = cur.fetchall()
         cur.execute("DELETE FROM ai_mcp_tool_rules")
-        cur.execute("DELETE FROM ai_mcp_tools WHERE tool_name LIKE 'mtg-test-%'")
+        cur.execute("DELETE FROM ai_mcp_tools")
         cur.executemany(
             "INSERT INTO ai_mcp_tools (tool_name, group_id, group_name, group_order, description, access) "
             "VALUES (%s, 'data-query', '数据查询', 1, '测试工具', %s)",
@@ -31,7 +37,12 @@ def _matrix_sandbox(db_conn):
             cur.executemany(
                 "INSERT INTO ai_mcp_tool_rules (role, tool_name, allowed) VALUES (%s, %s, %s)",
                 saved)
-        cur.execute("DELETE FROM ai_mcp_tools WHERE tool_name LIKE 'mtg-test-%'")
+        cur.execute("DELETE FROM ai_mcp_tools")
+        if saved_tools:
+            cur.executemany(
+                "INSERT INTO ai_mcp_tools "
+                "(tool_name, group_id, group_name, group_order, description, access) "
+                "VALUES (%s, %s, %s, %s, %s, %s)", saved_tools)
     db_conn.commit()
 
 

@@ -28,9 +28,8 @@ test('AI 会话撤销冒烟：重新生成后出现重做横幅，重做恢复',
     data: {},
   })
   const { id } = await create.json()
-  // 服务端默认模型 opencode-go/deepseek-v4.1-flash 当日挂死（回合 0 token 无
-  // 响应，OC 直连同款复现），冒烟改用 OC :4096 上可用的真模型（T15 实测 4s 出答）。
-  const MODEL = 'opencode/minimax-m3.1-flash-free'
+  // 冒烟改用 OC :4096 上当前可用的真模型（服务端默认渠道可能波动；该模型实测秒级出答）。
+  const MODEL = 'opencode/deepseek-v4.1-flash-free'
   await page.addInitScript(([sid, model]) => {
     localStorage.setItem(`check-manage:ai-chat:model:${sid}`, model!)
   }, [id, MODEL])

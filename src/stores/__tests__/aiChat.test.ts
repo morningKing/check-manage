@@ -152,6 +152,20 @@ describe('useAiChatStore', () => {
     expect(store.messages['old_session']).toEqual([])
   })
 
+  it('concurrent startNewSession calls share one createSession request', async () => {
+    vi.mocked(api.getMessages).mockResolvedValue({ messages: [] })
+    let release: (v: any) => void = () => {}
+    vi.mocked(api.createSession).mockReturnValueOnce(new Promise<any>(res => { release = res }))
+
+    const store = useAiChatStore()
+    const p1 = store.startNewSession()
+    const p2 = store.startNewSession()   // 新建会话 + send 自动建会话并发
+    expect(api.createSession).toHaveBeenCalledTimes(1)
+    release({ id: 'sess_new', title: '新会话', workspacePath: '/ws' })
+    await expect(Promise.all([p1, p2])).resolves.toEqual(['sess_new', 'sess_new'])
+    expect(api.createSession).toHaveBeenCalledTimes(1)
+  })
+
   it('captures tool-use parts (MCP/built-in tool calls) on the assistant message', async () => {
     vi.mocked(api.createSession).mockResolvedValue({ id: 'sess_1', title: '新会话', workspacePath: '/ws' })
     vi.mocked(api.getMessages).mockResolvedValue({ messages: [] })

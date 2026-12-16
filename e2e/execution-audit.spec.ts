@@ -22,6 +22,7 @@ function runPy(script: string, args: string[]): string {
     { encoding: 'utf-8' }).trim()
 }
 import { test, expect } from '@playwright/test'
+import { ensureAiSidebar } from './ai-full/helpers'
 
 const AUTH_DIR = path.join(process.cwd(), 'e2e', '.auth')
 const AUTH_FILE = path.join(AUTH_DIR, 'admin.json')
@@ -77,6 +78,7 @@ async function gotoAiChat(page: import('@playwright/test').Page) {
   await aiBtn.click()
   const input = page.getByPlaceholder(/给 AI 助手发消息/)
   await input.waitFor({ state: 'visible', timeout: 30_000 })
+  await ensureAiSidebar(page)
   await page.waitForTimeout(1500)
   return input
 }

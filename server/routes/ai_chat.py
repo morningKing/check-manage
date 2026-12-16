@@ -233,8 +233,11 @@ def create_session():
             " token_expires_at, project_menu_id, status, oc_runtime) "
             "VALUES (%s, %s, %s, %s, %s, NOW() + INTERVAL '1 hour', %s, "
             "'active', %s)",
+            # session_token 是 UNIQUE NOT NULL：占位值必须每行唯一（旧值共用
+            # '_pending_' 时并发新建会话会撞唯一约束 500）；随后 generate_token
+            # 立即覆写为正式 token。
             (session_id, user['userId'], '新会话', workspace_path,
-             '_pending_', project_menu_id, _oc_kind),
+             f'pending:{session_id}', project_menu_id, _oc_kind),
         )
     # 2) overwrite the token via the dedicated utility (single source of truth for TTL math)
     token = generate_token(session_id, AI_MCP_TOKEN_TTL_HOURS)

@@ -276,15 +276,17 @@ test('after 非阻断:写完追加检查提示词→模型复读补正→终态 
   const staged = await uploadStaging(tk, 'in.txt', KB_INPUT, `e2e-cp4-${Date.now()}`)
   const created = await createBatch(tk, {
     name,
-    prompt: '阅读 uploads/in.txt,用 write 工具把其中的三条要点写入 outputs/report.md。',
+    prompt: '阅读 uploads/in.txt,用 write 工具把其中的三条要点写入 outputs/report.md。'
+      + '写完若工具结果尾部附带任何检查/补写要求，必须严格照做（实际调用工具完成）后再结束任务。',
     files: [staged],
     action_checks: [{
       name: '写后自查·补全标记', check_type: 'tool', mode: 'checkpoint',
       tool: 'write', args_pattern: 'report\\.md',
       timing: 'after', max_checks: 1,
-      prompt: '[E2E-GATE-MARK-B4] 你刚刚完成了一次对 outputs/report.md 的写入。'
+      prompt: `[E2E-GATE-MARK-B4][系统强制要求] 你刚刚完成了一次对 outputs/report.md 的写入。`
         + `请立即用 read 工具重新读取 outputs/report.md,核对其中是否包含字符串 ${MARK};`
-        + `若缺失,必须立即用 write 工具把 ${MARK} 补写进该文件并重新保存,然后才能结束任务。`,
+        + `若缺失,必须立即用 write 工具把 ${MARK} 追加到 outputs/report.md 末尾并重新保存;`
+        + `只回复文字不算完成,未实际写入 ${MARK} 前不得结束任务。`,
       assert_spec: { tool: 'read', args_pattern: 'report\\.md', min_count: 1 },
     }],
   })
