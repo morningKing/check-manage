@@ -23,11 +23,6 @@ logger = logging.getLogger(__name__)
 MAX_CONTENT_CHARS = 2000
 _MAX_SCAN_ROWS = 500          # 检索扫描上限（按 updated_at 取最近 N 条打分）
 
-# 「记住」启发式：用户消息里显式让 AI 记住的内容整句捕获（纯规则，零 LLM）。
-# 捕获段 = 关键词之后的整行（到换行为止），与说话人意图直接对应。
-_REMEMBER_RE = re.compile(
-    r'(?:请?记住|记一下|记着|别忘了|remember(?:\s+that)?)[：:]?\s*(.+)', re.IGNORECASE)
-
 _lock = threading.Lock()
 
 
@@ -63,20 +58,6 @@ def add_memory_text(user_id, text, infer=True, source='manual') -> bool:
     except Exception as e:  # noqa: BLE001
         logger.warning('local memory add failed: %s', e)
         return False
-
-
-def add_memory(user_id, messages, source='conversation'):
-    """mem0 形态的多消息写入：取各消息 text 拼接为一条 verbatim 记忆。"""
-    try:
-        texts = []
-        for m in (messages or []):
-            if isinstance(m, dict) and m.get('content'):
-                texts.append(str(m['content']).strip())
-        joined = ' | '.join(t for t in texts if t)
-        if joined:
-            add_memory_text(user_id, joined[:MAX_CONTENT_CHARS], source=source)
-    except Exception as e:  # noqa: BLE001
-        logger.warning('local memory add(messages) failed: %s', e)
 
 
 def _terms(query: str):
@@ -201,49 +182,3 @@ def status() -> dict:
     except Exception as e:  # noqa: BLE001
         logger.warning('local memory status failed: %s', e)
         return {'ready': False, 'count': 0}
-
-
-def extract_from_turn(session_id, state, _sync=False):
-    """回合收敛启发式捕获（local 后端的"自动提取"替代）：
-    用户消息里显式说「记住：xxx / 请记住 xxx / remember: xxx」时，把该句
-    存为 verbatim 记忆。纯规则零 LLM；仅真人交互会话（batch/scan 跳过，
-    与 mem0 侧口径一致）；后台线程执行，绝不抛出。"""
-    try:
-        with get_db() as conn:
-            cur = conn.cursor()
-            cur.execute("SELECT user_id, batch_id, scan_task_id FROM ai_chat_sessions "
-                        "WHERE id=%s", (session_id,))
-            row = cur.fetchone()
-        if not row:
-            return
-        user_id, batch_id, scan_task_id = row[0], row[1], row[2]
-        if not user_id or batch_id or scan_task_id:
-            return
-        with get_db() as conn:
-            cur = conn.cursor()
-            cur.execute("SELECT content FROM ai_chat_messages WHERE session_id=%s "
-                        "AND role='user' ORDER BY created_at DESC, id DESC LIMIT 1",
-                        (session_id,))
-            r = cur.fetchone()
-        user_text = ''
-        if r:
-            from utils.memory import _extract_user_text
-            user_text = _extract_user_text(r[0])
-        captured = []
-        for line in (user_text or '').splitlines():
-            m = _REMEMBER_RE.search(line)
-            if m:
-                captured.append(m.group(1).strip())
-        if not captured:
-            return
-
-        def _run():
-            for c in captured[:5]:
-                add_memory_text(user_id, c[:MAX_CONTENT_CHARS], source='heuristic')
-
-        if _sync:
-            _run()
-        else:
-            threading.Thread(target=_run, daemon=True).start()
-    except Exception as e:  # noqa: BLE001
-        logger.warning('local extract_from_turn failed: %s', e)

@@ -3,7 +3,7 @@
     <el-alert v-if="config && config.memoryBackend === 'mem0' && !config.mem0Enabled"
               type="info" show-icon :closable="false"
               class="memory-admin__banner"
-              title="长期记忆（mem0）当前未启用——启用后 AI 会话将自动形成并按用户注入长期记忆；生产 AI 端点不可用时也可切换到「轻量本地」后端" />
+              title="长期记忆（mem0）当前未启用——启用后 AI 会话将按用户检索注入手动添加的长期记忆；生产 AI 端点不可用时也可切换到「轻量本地」后端" />
 
     <el-tabs v-model="activeTab">
       <!-- ── 配置 ─────────────────────────────────────────────── -->
@@ -24,7 +24,7 @@
 
             <el-form-item label="长期记忆 (mem0)" v-if="form.memoryBackend === 'mem0'">
               <el-switch v-model="form.mem0Enabled" data-test="mem0-switch" />
-              <span class="hint">开启后，AI 会话将自动形成并调用按用户的长期记忆</span>
+              <span class="hint">开启后，AI 会话将按用户检索并注入手动添加的长期记忆</span>
             </el-form-item>
 
             <template v-if="form.memoryBackend === 'mem0' && form.mem0Enabled">

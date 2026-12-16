@@ -786,11 +786,6 @@ def _run_listener(sid, opencode_session_id, event_source, directory='',
             logger.debug('persist listener %s->persisted+exit session=%s parts=%d',
                          sig, sid, len(state.get('part_order', [])))
             if sig == 'idle':
-                try:
-                    from utils.memory_registry import extract_from_turn
-                    extract_from_turn(sid, state)
-                except Exception as e:
-                    logger.warning('memory extract_from_turn failed session=%s: %s', sid, e)
                 # F9 长任务完成通知：达到阈值的交互回合，给会话所有者发站内通知。
                 _maybe_notify_turn_done(sid, turn_start)
             # Execution audit: the turn converged — close its attempt.

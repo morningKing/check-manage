@@ -547,14 +547,14 @@ def test_run_one_boot_timing_log_segments(user_id, db_conn, monkeypatch, tmp_pat
     assert 'oc=oc-boot-1' in joined
 
 
-def test_run_one_injects_and_records_memory(user_id, db_conn, monkeypatch, tmp_path):
+def test_run_one_injects_memory_but_does_not_record(user_id, db_conn, monkeypatch, tmp_path):
     """记忆注入：发给 OpenCode 的 prompt 应包含 render_memory_block 的输出；
-    记忆抽取：成功完成后应异步调用 add_memory(user_id, [user, assistant])，
-    且 user 消息用的是未拼记忆块的原始 prompt（不能把记忆块自己再存回记忆库）。"""
-    import threading
+    批任务成功完成后不再自动归档写入长期记忆（2026-12-16：记忆只能由人主动追加）。"""
     from utils.batch_engine import BatchWorker
     import utils.batch_engine as eng
     import utils.memory as mem
+    import utils.memory_local as mem_local
+    import utils.memory_registry as memreg
 
     bid, sids = _seed_batch(db_conn, user_id, n_sessions=1)
 
@@ -579,30 +579,31 @@ def test_run_one_injects_and_records_memory(user_id, db_conn, monkeypatch, tmp_p
         mem, 'search_memory',
         lambda user_id, query, limit=5: [{'memory': '偏好用中文回复'}])
 
-    called = threading.Event()
-    captured = {}
-
-    def _fake_add_memory(user_id, messages, source='conversation'):
-        captured['user_id'] = user_id
-        captured['messages'] = messages
-        captured['source'] = source
-        called.set()
-    monkeypatch.setattr(mem, 'add_memory', _fake_add_memory)
+    writes = []
+    monkeypatch.setattr(mem, 'add_memory_text',
+                        lambda *a, **k: writes.append(('mem0', a, k)) or True)
+    monkeypatch.setattr(mem_local, 'add_memory_text',
+                        lambda *a, **k: writes.append(('local', a, k)) or True)
+    monkeypatch.setattr(memreg, 'add_memory_text',
+                        lambda *a, **k: writes.append(('registry', a, k)) or True)
+    # 旧实现的自动归档走 add_memory（已移除）；保留条件补丁让本用例在旧代码上失败。
+    if hasattr(mem, 'add_memory'):
+        monkeypatch.setattr(mem, 'add_memory',
+                            lambda *a, **k: writes.append(('mem0_add', a, k)))
+    if hasattr(memreg, 'add_memory'):
+        monkeypatch.setattr(memreg, 'add_memory',
+                            lambda *a, **k: writes.append(('registry_add', a, k)))
 
     w = BatchWorker()
     claimed = w._claim_pending_sessions(limit=1)
     w._run_one(claimed[0])
+    import time as _t
+    _t.sleep(0.2)   # 旧实现是 daemon 线程写入，给线程落地窗口
 
     assert sent_prompts, 'send_message was never called'
     assert '偏好用中文回复' in sent_prompts[0]
     assert '关于当前用户的长期记忆' in sent_prompts[0]
-
-    assert called.wait(timeout=5), 'add_memory was not called'
-    assert captured['user_id'] == user_id
-    assert captured['messages'][0]['role'] == 'user'
-    assert '长期记忆' not in captured['messages'][0]['content']
-    assert captured['messages'][1]['role'] == 'assistant'
-    assert 'done!' in captured['messages'][1]['content']
+    assert writes == [], f'批任务不应自动写记忆: {writes}'
 
 
 # ---------------------------------------------------------------------------

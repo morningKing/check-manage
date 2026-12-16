@@ -49,13 +49,6 @@ def search_memory(user_id, query, limit=5):
     return _mem0_search(user_id, query, limit)
 
 
-def add_memory(user_id, messages, source='conversation'):
-    if active_backend() == 'local':
-        return _local().add_memory(user_id, messages, source=source)
-    from utils.memory import add_memory as _mem0_add
-    return _mem0_add(user_id, messages, source=source)
-
-
 def add_memory_text(user_id, text, infer=True, source='manual') -> bool:
     if active_backend() == 'local':
         # local 无 LLM：infer 语义上恒为 verbatim（后端注释口径）
@@ -76,13 +69,6 @@ def delete_memory(memory_id):
         return _local().delete_memory(memory_id)
     from utils.memory import delete_memory as _mem0_delete
     return _mem0_delete(memory_id)
-
-
-def extract_from_turn(session_id, state, _sync=False):
-    if active_backend() == 'local':
-        return _local().extract_from_turn(session_id, state, _sync=_sync)
-    from utils.memory import extract_from_turn as _mem0_extract
-    return _mem0_extract(session_id, state, _sync=_sync)
 
 
 def backend_status() -> dict:

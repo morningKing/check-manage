@@ -6,7 +6,7 @@ Flask stays the sole owner. Guarded by a shared MCP_INTERNAL_TOKEN.
 """
 from flask import Blueprint, request, jsonify
 from config import MCP_INTERNAL_TOKEN
-from utils.memory_registry import add_memory, delete_memory, search_memory
+from utils.memory_registry import delete_memory, search_memory
 
 ai_memory_internal_bp = Blueprint('ai_memory_internal', __name__, url_prefix='/ai/memory/internal')
 
@@ -31,17 +31,6 @@ def internal_search():
     if limit < 1:
         limit = 5
     return jsonify({'results': search_memory(user_id, query, limit)})
-
-
-@ai_memory_internal_bp.route('/add', methods=['POST'])
-def internal_add():
-    if not _authorized():
-        return jsonify({'error': 'forbidden'}), 403
-    body = request.get_json(force=True) or {}
-    # 来源标记（P2 §7.4）：batch 路径显式传 source='batch'，默认对话提取
-    add_memory(body.get('userId', ''), body.get('messages') or [],
-               source=str(body.get('source') or 'batch'))
-    return jsonify({'ok': True})
 
 
 @ai_memory_internal_bp.route('/delete', methods=['POST'])

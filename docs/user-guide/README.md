@@ -62,7 +62,7 @@ Check-Manage 用户使用文档，按功能域分子目录组织。文件名采�
 | [session-groups.md](./ai/session-groups.md) | AI 会话分组与归档：自定义分组、存量自动归档、轨迹分析系统分组 |
 | [execution-audit.md](./ai/execution-audit.md) | AI 执行审计：执行尝试/契约判定/工具失败分析与管理员分析闭环（管理员） |
 | [export-via-chat.md](./ai/export-via-chat.md) | AI 助手调用导出脚本：对话中执行已绑定脚本并下载结果 |
-| [long-term-memory.md](./ai/long-term-memory.md) | AI 长期记忆：自动记住偏好与关键事实，跨会话调用 |
+| [long-term-memory.md](./ai/long-term-memory.md) | AI 长期记忆：人工手动追加记忆，跨会话检索注入 |
 | [smart-customer-service.md](./ai/smart-customer-service.md) | 智能客服：公开匿名访客对话入口，OpenCode Agent 驱动，RBAC 只读钳制 |
 | [suggest-editor.md](./ai/suggest-editor.md) | 智能写作：Notion 式编辑器，停笔自动分析、Word 式批注栏、模板与词表联想，文档/建议自动持久化恢复 |
 | [trace-analysis.md](./ai/trace-analysis.md) | AI 执行轨迹分析：管理员对任意 AI 会话发起六步诊断（评分 / 根因 / 优化建议） |

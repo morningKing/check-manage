@@ -997,8 +997,23 @@ def test_backfill_noop_when_everything_captured():
 
 
 def test_run_listener_idle_runs_backfill_and_persists_subtasks(monkeypatch):
-    """idle 分支：先 REST 兜底，再 persist_turn + persist_subtasks。"""
+    """idle 分支：先 REST 兜底，再 persist_turn + persist_subtasks；
+    不自动抽取写入长期记忆（2026-12-16：记忆只能由人主动追加）。"""
     from utils import chat_persist
+    import utils.memory as mem
+    import utils.memory_local as mem_local
+    import utils.memory_registry as memreg
+    writes = []
+    monkeypatch.setattr(mem, 'add_memory_text', lambda *a, **k: writes.append(('mem0', a)) or True)
+    monkeypatch.setattr(mem_local, 'add_memory_text', lambda *a, **k: writes.append(('local', a)) or True)
+    # 旧实现的逐轮自动提炼钩子会调 extract_from_turn（已移除）；条件补丁使本用例
+    # 在旧代码上失败、新代码上通过。
+    if hasattr(memreg, 'extract_from_turn'):
+        monkeypatch.setattr(memreg, 'extract_from_turn',
+                            lambda *a, **k: writes.append(('extract', a)))
+    if hasattr(mem, 'extract_from_turn'):
+        monkeypatch.setattr(mem, 'extract_from_turn',
+                            lambda *a, **k: writes.append(('mem0_extract', a)))
     calls = []
     monkeypatch.setattr(chat_persist, 'backfill_from_rest',
                         lambda state, client, oc, directory='': calls.append('backfill') or False)
@@ -1014,6 +1029,7 @@ def test_run_listener_idle_runs_backfill_and_persists_subtasks(monkeypatch):
     ]
     chat_persist._run_listener('sess1', 'oc', iter(events), directory='/ws')
     assert calls == ['backfill', 'turn', 'subtasks']
+    assert writes == [], f'idle 不应自动写记忆: {writes}'
 
 
 def test_apply_event_session_error_marks_turn_error():

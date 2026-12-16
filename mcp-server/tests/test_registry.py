@@ -14,7 +14,7 @@ def test_every_registered_tool_has_meta():
     from tools import _TOOLS
     from tools.registry import validate_registry
     validate_registry(set(_TOOLS))          # 不抛 = 全集一致
-    assert len(_TOOLS) == 71                 # 69 模块，memory 出 3 个（spec §5.1）；mcp_credential_refresh +1
+    assert len(_TOOLS) == 70                 # 69 模块，memory 出 2 个（memory_add 已移除）；mcp_credential_refresh +1
 
 
 def test_register_meta_rejects_bad_group():

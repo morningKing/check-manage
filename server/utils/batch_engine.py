@@ -1811,7 +1811,7 @@ class BatchWorker:
         lease_lost = self._start_lease_heartbeat(sid, fencing_token)
         # Only set for a fresh (non-continue) turn — a continued turn reuses an
         # OpenCode session that already has full conversation history, so
-        # re-injecting/re-recording memory there would be redundant.
+        # re-injecting memory there would be redundant.
         user_prompt_for_memory = None
         if is_continue:
             prompt = session_row['continue_prompt']
@@ -2183,8 +2183,6 @@ class BatchWorker:
             self._notify_scan(session_row, final_msg, ok=True)
             self._notify_child_done(
                 session_row, True, elapsed=time.monotonic() - turn_start)
-            if user_prompt_for_memory is not None:
-                self._record_memory(user_id, user_prompt_for_memory, final_msg)
         except _SessionCancelled:
             # 用户主动取消，不发完成通知
             self._mark_cancelled(sid, batch_id, generation=generation,
@@ -2600,24 +2598,6 @@ class BatchWorker:
         try:
             from utils.ai_scan_engine import on_child_finished
             on_child_finished(session_row, final_msg, ok=ok)
-        except Exception:
-            traceback.print_exc()
-
-    def _record_memory(self, user_id, user_text, final_msg):
-        """Best-effort：把这轮批任务/扫描任务的问答写入用户长期记忆（mem0），
-        与交互式聊天的 extract_from_turn 对齐，但走独立的直调路径——
-        extract_from_turn 专为真人交互会话设计，会主动跳过 batch/scan 子会话。"""
-        if not user_id:
-            return
-        try:
-            from utils.ai_scan_engine import message_text
-            assistant_text = message_text(final_msg)
-            if not assistant_text:
-                return
-            from utils.memory_registry import add_memory
-            messages = [{'role': 'user', 'content': user_text},
-                       {'role': 'assistant', 'content': assistant_text}]
-            threading.Thread(target=add_memory, args=(user_id, messages), daemon=True).start()
         except Exception:
             traceback.print_exc()
 
