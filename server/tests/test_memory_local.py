@@ -3,7 +3,6 @@
 分两层：memory_local 的 CRUD/检索/启发式走真库（casemanage_test，数据自清理）；
 registry 的分发/防呆用 monkeypatch（不打真库、不初始化 mem0）。
 """
-import json
 import os
 import sys
 import uuid
@@ -14,15 +13,13 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from utils import memory_local  # noqa: E402
-from utils.memory_registry import (active_backend, add_memory, add_memory_text,
-                                   delete_memory, extract_from_turn,
-                                   list_memories, search_memory)  # noqa: E402
+from utils.memory_registry import (active_backend, add_memory_text,
+                                   delete_memory, list_memories, search_memory)  # noqa: E402
 
 
 @pytest.fixture
 def uid(db_conn):
-    """独立测试用户（memtest 前缀，自清理）——ai_local_memories.user_id 无外键，
-    用户行只为启发式用例的 ai_chat_sessions 外键存在。"""
+    """独立测试用户（memtest 前缀，自清理）。"""
     id_ = 'memtest-' + uuid.uuid4().hex[:12]
     with db_conn.cursor() as cur:
         cur.execute(
@@ -126,82 +123,6 @@ def test_content_length_cap(uid):
     assert len(mems) == 1 and len(mems[0]['memory']) == 2000
 
 
-def test_messages_add_joins_text(uid):
-    # registry 入口：显式钉 local（否则默认 mem0 → 未启用 → 静默 no-op，恰是契约）
-    with patch('utils.ai_query.get_ai_settings',
-               return_value={'memoryBackend': 'local'}):
-        add_memory(uid, [{'role': 'user', 'content': '问 A'},
-                         {'role': 'assistant', 'content': '答 B'}], source='batch')
-    mems = memory_local.list_memories(uid)
-    assert len(mems) == 1 and mems[0]['source'] == 'batch'
-    assert '问 A' in mems[0]['memory'] and '答 B' in mems[0]['memory']
-
-
-# ---------------------------------------------------------------------------
-# 「记住」启发式（extract_from_turn）
-# ---------------------------------------------------------------------------
-
-def _seed_turn(db_conn, uid, user_text):
-    sid = 'sess_memtest-' + uuid.uuid4().hex[:10]
-    with db_conn.cursor() as cur:
-        cur.execute(
-            "INSERT INTO ai_chat_sessions (id, user_id, workspace_path, session_token, "
-            "token_expires_at) VALUES (%s, %s, '/tmp/wsx', %s, NOW() + INTERVAL '1 day')",
-            (sid, uid, 'tok_' + uuid.uuid4().hex[:16]))
-        # content 是 JSONB：必须 json.dumps（Python repr 的单引号不是合法 JSON）
-        cur.execute(
-            "INSERT INTO ai_chat_messages (id, session_id, role, content) VALUES (%s, %s, 'user', %s)",
-            ('msg_' + uuid.uuid4().hex[:12], sid,
-             json.dumps([{'type': 'text', 'text': user_text}])))
-    db_conn.commit()
-    return sid
-
-
-def test_heuristic_captures_remember_sentence(db_conn, uid):
-    sid = _seed_turn(db_conn, uid, '帮我看看日志。记住：部署目标是华北集群')
-    with patch('utils.ai_query.get_ai_settings',
-               return_value={'memoryBackend': 'local'}):
-        extract_from_turn(sid, {}, _sync=True)
-    mems = memory_local.list_memories(uid)
-    assert len(mems) == 1
-    assert mems[0]['memory'] == '部署目标是华北集群'
-    assert mems[0]['source'] == 'heuristic'
-
-
-def test_heuristic_no_match_is_noop(db_conn, uid):
-    sid = _seed_turn(db_conn, uid, '这句里没有触发词，随便聊聊')
-    with patch('utils.ai_query.get_ai_settings',
-               return_value={'memoryBackend': 'local'}):
-        extract_from_turn(sid, {}, _sync=True)
-    assert memory_local.list_memories(uid) == []
-
-
-def test_heuristic_expanded_triggers(db_conn, uid):
-    """扩展触发词：记着 / 别忘了 也应捕获。"""
-    sid = _seed_turn(db_conn, uid, '别忘了：周五之前提交周报')
-    with patch('utils.ai_query.get_ai_settings',
-               return_value={'memoryBackend': 'local'}):
-        extract_from_turn(sid, {}, _sync=True)
-    mems = memory_local.list_memories(uid)
-    assert len(mems) == 1 and '周五之前提交周报' in mems[0]['memory']
-
-
-def test_heuristic_skips_batch_sessions(db_conn, uid):
-    sid = _seed_turn(db_conn, uid, '记住：批任务里的不该被抓取')
-    bid = 'b_memtest_' + uuid.uuid4().hex[:10]
-    with db_conn.cursor() as cur:
-        # batch_id 有 FK：先建真实批次行再挂到会话上
-        cur.execute(
-            "INSERT INTO ai_chat_batches (id, user_id, name, prompt, status, total) "
-            "VALUES (%s, %s, 'mt', 'mt', 'pending', 1)", (bid, uid))
-        cur.execute("UPDATE ai_chat_sessions SET batch_id = %s WHERE id = %s", (bid, sid))
-    db_conn.commit()
-    with patch('utils.ai_query.get_ai_settings',
-               return_value={'memoryBackend': 'local'}):
-        extract_from_turn(sid, {}, _sync=True)
-    assert memory_local.list_memories(uid) == []
-
-
 # ---------------------------------------------------------------------------
 # registry：分发 / fail-closed
 # ---------------------------------------------------------------------------
@@ -244,10 +165,3 @@ def test_registry_db_error_falls_back_to_env(uid):
         with patch('config.MEMORY_BACKEND', _cfg.MEMORY_BACKEND):
             assert active_backend() == (_cfg.MEMORY_BACKEND if _cfg.MEMORY_BACKEND in ('mem0', 'local')
                                         else 'mem0')
-
-
-def test_registry_add_messages_local_join(uid):
-    with patch('utils.ai_query.get_ai_settings',
-               return_value={'memoryBackend': 'local'}):
-        add_memory(uid, [{'role': 'user', 'content': '批任务问答'}], source='batch')
-        assert any('批任务问答' in m['memory'] for m in list_memories(uid))

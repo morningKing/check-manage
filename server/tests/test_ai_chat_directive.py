@@ -24,10 +24,10 @@ def test_agent_directive_says_results_render_as_table():
     assert '表格呈现' in _AGENT_DIRECTIVE
 
 
-def test_agent_directive_instructs_memory_tools():
-    """2026-11-29：长期记忆只有显式写入通道（启发式/agent 工具/手动），
-    directive 必须引导 agent 主动调用 memory_add / memory_search，
-    否则普通对话永远攒不下记忆、跨会话注入也无从谈起。"""
+def test_agent_directive_does_not_instruct_memory_add():
+    """2026-12-16：记忆暂时只允许人工主动追加——directive 不再引导 agent 写入记忆
+    （memory_add 工具与内部 add 通道已移除），但仍可检索已手动添加的记忆。"""
     from routes.ai_chat import _AGENT_DIRECTIVE
-    assert 'memory_add' in _AGENT_DIRECTIVE
+    assert 'memory_add' not in _AGENT_DIRECTIVE
+    assert '不要自行写入记忆' in _AGENT_DIRECTIVE
     assert 'memory_search' in _AGENT_DIRECTIVE

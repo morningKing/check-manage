@@ -12,15 +12,16 @@ def test_search_scopes_to_user():
     s.assert_called_once_with('alice', '技术', 3)
     assert '喜欢 Python' in out
 
-def test_add_uses_ctx_user():
-    with patch('tools.memory.memory_client.add') as a:
-        memtool.handle_add({'text': '记住X'}, CTX)
-    a.assert_called_once_with('alice', '记住X')
-
 def test_delete():
     with patch('tools.memory.memory_client.delete') as d:
         memtool.handle_delete({'memoryId': 'm1'}, CTX)
     d.assert_called_once_with('m1')
+
+
+def test_memory_add_tool_removed():
+    """2026-12-16：记忆暂时只能由人主动追加——agent 侧 memory_add 写入工具已移除。"""
+    assert not hasattr(memtool, 'ADD')
+    assert not hasattr(memtool, 'handle_add')
 
 
 KEFU_CTX = ToolContext(session_id='s', user_id='kefu-bot', role='kefu-guest')
@@ -30,12 +31,6 @@ def test_memory_search_blocked_for_kefu():
     import pytest
     with pytest.raises(PermissionError):
         memtool.handle_search({'query': 'x'}, KEFU_CTX)
-
-
-def test_memory_add_blocked_for_kefu():
-    import pytest
-    with pytest.raises(PermissionError):
-        memtool.handle_add({'text': 'remember this'}, KEFU_CTX)
 
 
 def test_memory_delete_blocked_for_kefu():

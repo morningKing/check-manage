@@ -41,7 +41,6 @@ _TOOLS = {
     list_export_scripts.NAME: (list_export_scripts.TOOL, list_export_scripts.handle),
     run_export_script.NAME: (run_export_script.TOOL, run_export_script.handle),
     memory.SEARCH.name: (memory.SEARCH, memory.handle_search),
-    memory.ADD.name: (memory.ADD, memory.handle_add),
     memory.DELETE.name: (memory.DELETE, memory.handle_delete),
     analyze_trace.NAME: (analyze_trace.TOOL, analyze_trace.handle),
     query_sessions.NAME: (query_sessions.TOOL, query_sessions.handle),

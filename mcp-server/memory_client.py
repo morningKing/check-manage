@@ -46,9 +46,5 @@ def search(user_id: str, query: str, limit: int = 5) -> list:
     return _post('/ai/memory/internal/search', {'userId': user_id, 'query': query, 'limit': limit}).get('results', [])
 
 
-def add(user_id: str, text: str) -> None:
-    _post('/ai/memory/internal/add', {'userId': user_id, 'messages': [{'role': 'user', 'content': text}]})
-
-
 def delete(memory_id: str) -> None:
     _post('/ai/memory/internal/delete', {'memoryId': memory_id})

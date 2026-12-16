@@ -89,7 +89,7 @@ def _no_memory(monkeypatch):
     import utils.memory as mem
     monkeypatch.setattr(mem, 'search_memory', lambda *a, **k: [])
     monkeypatch.setattr(mem, 'render_memory_block', lambda hits: '')
-    monkeypatch.setattr(mem, 'add_memory', lambda *a, **k: None)
+    monkeypatch.setattr(mem, 'add_memory_text', lambda *a, **k: False)
 
 
 def _patch_oc(monkeypatch, **methods):
