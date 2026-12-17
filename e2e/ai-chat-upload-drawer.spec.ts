@@ -90,6 +90,37 @@ test('uploaded file shows up in the 上传文件 drawer group in real time', asy
   rmSync(dir, { recursive: true, force: true })
 })
 
+test('file drawer collapses and expands all groups with one click on its title', async ({ page }) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pw-fold-'))
+  const fileName = `pw-fold-${Date.now()}.txt`
+  const filePath = join(dir, fileName)
+  writeFileSync(filePath, `playwright drawer collapse test ${Date.now()}`)
+
+  await loginAndOpenChat(page)
+  await uploadFile(page, filePath)
+
+  const drawer = page.locator('.ai-outputs')
+  const group = drawer.locator('.output-group', { hasText: '上传文件' })
+  await expect(group.locator('.output-file__name', { hasText: fileName })).toBeVisible({ timeout: 20_000 })
+
+  const toggle = drawer.locator('[data-test="file-drawer-toggle"]')
+  await expect(toggle).toBeVisible({ timeout: 10_000 })
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(group).toBeHidden()
+  // 抽屉头部保留，可再次点击展开
+  await expect(drawer).toBeVisible()
+  await expect(toggle).toContainText('文件')
+
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await expect(group.locator('.output-file__name', { hasText: fileName })).toBeVisible()
+
+  rmSync(dir, { recursive: true, force: true })
+})
+
 test('markdown file previews as rendered HTML in the preview dialog', async ({ page }) => {
   const dir = mkdtempSync(join(tmpdir(), 'pw-md-'))
   const stamp = Date.now()

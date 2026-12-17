@@ -907,6 +907,8 @@ function onChatScrollAll() {
 watch(() => messages.value.length, () => { void nextTick(updateActiveTurn) })
 // 产出文件按目录分组，每个目录一个可折叠分组（默认展开）。
 const groupedOutputs = computed(() => groupFilesByDir(outputs.value))
+// 文件抽屉整体一键折叠（隐藏/恢复全部目录分组，不改变各分组自身的折叠状态）。
+const fileDrawerCollapsed = ref(false)
 const outputsCollapsed = reactive<Record<string, boolean>>({})
 function toggleOutputGroup(dir: string) { outputsCollapsed[dir] = !outputsCollapsed[dir] }
 const changes = computed<ChangedFile[]>(() => store.activeChanges)
@@ -2279,20 +2281,33 @@ function onKey(e: Event) {
             <!-- 文件抽屉：上传文件（uploads/）与 agent 产出（根目录、outputs/ 等）
                  共用同一张卡片，每个目录一个可折叠分组；上传文件排在最前。 -->
             <div v-if="activeId && fileDrawerTotal" class="ai-outputs">
-              <div class="ai-outputs__title">文件 <span class="ai-outputs__count">({{ fileDrawerTotal }})</span></div>
-              <div v-for="g in fileDrawerGroups" :key="g.dir" class="output-group">
-                <button class="output-group__head" type="button" @click="toggleOutputGroup(g.dir)">
-                  <ElIcon class="output-group__chev" :class="{ open: !outputsCollapsed[g.dir] }"><ArrowRight /></ElIcon>
-                  <span class="output-group__dir">{{ g.label }}</span>
-                  <span class="output-group__count">{{ g.files.length }}</span>
-                </button>
-                <div v-show="!outputsCollapsed[g.dir]" class="output-group__body">
-                  <div v-for="f in g.files" :key="f.path" class="output-file">
-                    <ElIcon><Document /></ElIcon>
-                    <span class="output-file__name">{{ f.name }}</span>
-                    <span class="output-file__size">{{ (f.size / 1024).toFixed(1) }} KB</span>
-                    <ElButton size="small" text @click="previewOutput(f)">预览</ElButton>
-                    <a class="output-file__dl" :href="fileUrl(f.path)" target="_blank" rel="noopener">下载</a>
+              <button
+                class="ai-outputs__head" type="button"
+                :title="fileDrawerCollapsed ? '展开文件' : '折叠文件'"
+                :aria-expanded="!fileDrawerCollapsed"
+                aria-controls="ai-outputs-groups"
+                data-test="file-drawer-toggle"
+                @click="fileDrawerCollapsed = !fileDrawerCollapsed"
+              >
+                <ElIcon class="ai-outputs__chev" :class="{ open: !fileDrawerCollapsed }"><ArrowRight /></ElIcon>
+                <span class="ai-outputs__title">文件</span>
+                <span class="ai-outputs__count">({{ fileDrawerTotal }})</span>
+              </button>
+              <div v-show="!fileDrawerCollapsed" id="ai-outputs-groups" class="ai-outputs__body">
+                <div v-for="g in fileDrawerGroups" :key="g.dir" class="output-group">
+                  <button class="output-group__head" type="button" @click="toggleOutputGroup(g.dir)">
+                    <ElIcon class="output-group__chev" :class="{ open: !outputsCollapsed[g.dir] }"><ArrowRight /></ElIcon>
+                    <span class="output-group__dir">{{ g.label }}</span>
+                    <span class="output-group__count">{{ g.files.length }}</span>
+                  </button>
+                  <div v-show="!outputsCollapsed[g.dir]" class="output-group__body">
+                    <div v-for="f in g.files" :key="f.path" class="output-file">
+                      <ElIcon><Document /></ElIcon>
+                      <span class="output-file__name">{{ f.name }}</span>
+                      <span class="output-file__size">{{ (f.size / 1024).toFixed(1) }} KB</span>
+                      <ElButton size="small" text @click="previewOutput(f)">预览</ElButton>
+                      <a class="output-file__dl" :href="fileUrl(f.path)" target="_blank" rel="noopener">下载</a>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -3127,8 +3142,17 @@ function onKey(e: Event) {
   border: 1px dashed var(--el-border-color);
   border-radius: 10px;
   background: var(--el-fill-color-lighter);
-  &__title { font-size: 13px; font-weight: 600; color: var(--el-text-color-secondary); margin-bottom: 8px; }
-  &__count { font-weight: 400; }
+  &__head {
+    display: flex; align-items: center; gap: 4px;
+    width: 100%; padding: 0; margin: 0; border: none; background: none;
+    cursor: pointer; text-align: left; font-family: inherit;
+    color: var(--el-text-color-secondary);
+    &:hover .ai-outputs__title, &:hover .ai-outputs__chev { color: var(--el-color-primary); }
+  }
+  &__chev { transition: transform 0.15s; color: var(--el-text-color-secondary); &.open { transform: rotate(90deg); } }
+  &__title { font-size: 13px; font-weight: 600; }
+  &__count { font-weight: 400; font-size: 13px; }
+  &__body { margin-top: 8px; }
 }
 .output-group { margin-bottom: 2px; }
 .output-group__head {
