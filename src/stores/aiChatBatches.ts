@@ -10,6 +10,11 @@ import type {
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'partial'])
 const DETAIL_POLL_MS = 5000
 const LIST_POLL_MS = 10000
+const LIST_REFRESH_DEBOUNCE_MS = 3000
+// 批事件到达后合并为一次详情拉取：worker 一轮可能连续落多条 child.* 事件，
+// 原先逐帧 getBatch（全子会话列表 + 每行门禁统计）会让详情数组被反复替换、
+// BatchGroup 整表重渲染。300ms 覆盖同一小批事件，同时保持秒级可见性。
+const DETAIL_EVENT_DEBOUNCE_MS = 300
 
 export const useAiChatBatchesStore = defineStore('aiChatBatches', () => {
   const items = ref<AiChatBatch[]>([])
@@ -26,8 +31,10 @@ export const useAiChatBatchesStore = defineStore('aiChatBatches', () => {
     // 内容未变时跳过赋值：10s 轮询 + SSE 防抖刷新都会走这里，无差别替换
     // items 让 AiChatView（3100 行单组件）整树重渲染——实测每次 ~2.2s 主线程
     // 冻结，徽标/错误卡等实时 UI 被系统性推迟（R2 e2e 复测定位）。
-    if (JSON.stringify(rows) === JSON.stringify(items.value)) return
-    items.value = rows
+    if (JSON.stringify(rows) !== JSON.stringify(items.value)) {
+      items.value = rows
+    }
+    syncEventSubscription()
   }
 
   function startListPolling() {
@@ -36,8 +43,9 @@ export const useAiChatBatchesStore = defineStore('aiChatBatches', () => {
     const tick = async () => {
       if (!listPolling.value) return
       try { await fetchList() } catch { /* swallow during polling */ }
-      // 每轮 tick 后按最新列表重建订阅（当页非终态集合会变化）
-      subscribeListEvents()
+      if (!listPolling.value) return
+      // 每轮 tick 后按最新列表刷新订阅（当页非终态集合会变化）
+      syncEventSubscription()
       listTimer = setTimeout(tick, LIST_POLL_MS)
     }
     listTimer = setTimeout(tick, LIST_POLL_MS)
@@ -46,54 +54,99 @@ export const useAiChatBatchesStore = defineStore('aiChatBatches', () => {
   function stopListPolling() {
     listPolling.value = false
     if (listTimer) { clearTimeout(listTimer); listTimer = null }
-    unsubscribeListEvents()
+    clearListRefreshTimer()
+    syncEventSubscription()
   }
 
-  // 列表级 SSE（P3-M11）：订阅当页非终态批次的事件，收到即防抖刷新列表；
-  // 10s 轮询保留为降级路径。
-  let listES: BatchEventStream | null = null
+  // 批任务 SSE 合并（列表级 P3-M11 + 选中批详情）：两者订阅的都是同一
+  // /ai/chat/batches/events 端点，选中批次多数时候就在列表前 20 个非终态
+  // 集合内。原先各开一条 EventSource（每个页签 2 条批 SSE + 1 条聊天 SSE），
+  // 合并后每个页签只占 1 条批 SSE 线程，事件再分别走列表防抖与详情去抖。
+  let batchES: BatchEventStream | null = null
+  let batchESIds: string[] = []
+  let batchESListIds: string[] = []
+  let detailStreamId: string | null = null
   let listRefreshTimer: ReturnType<typeof setTimeout> | null = null
-  // 当前 listES 打开时的 ids 快照（排序后）。10s 轮询每轮 tick 都会走到
-  // 订阅函数：ids 集合未变时必须复用连接——原先每轮 close+open，后端每次
-  // 重建连接（新 waitress 线程 + 归属查询），是生产请求风暴源之一。
-  let listIds: string[] = []
+  let detailRefreshTimer: ReturnType<typeof setTimeout> | null = null
+  let pendingDetailRefreshId: string | null = null
 
-  function subscribeListEvents() {
-    const active = items.value
-      .filter(b => !TERMINAL_STATUSES.has(b.status))
-      .map(b => b.id)
-      .slice(0, 20)  // 后端 ids 上限 20
-    const nextIds = [...active].sort()
-    const unchanged = listES !== null
-      && nextIds.length === listIds.length
-      && nextIds.every((id, i) => id === listIds[i])
+  function syncEventSubscription() {
+    const listIds = listPolling.value
+      ? items.value
+          .filter(b => !TERMINAL_STATUSES.has(b.status))
+          .map(b => b.id)
+          .slice(0, 20)
+      : []
+    const ids: string[] = []
+    if (detailStreamId) ids.push(detailStreamId)
+    for (const id of listIds) {
+      if (ids.length >= 20) break
+      if (!ids.includes(id)) ids.push(id)
+    }
+    ids.sort()
+    const unchanged = batchES !== null
+      && ids.length === batchESIds.length
+      && ids.every((id, i) => id === batchESIds[i])
+    batchESListIds = listIds
     if (unchanged) return
-    listES?.close()
-    listIds = nextIds
-    if (!active.length) { listES = null; return }
-    listES = new BatchEventStream(active, {
-      onEvent: () => {
-        // 防抖：3s 内合并多次事件为一次 fetchList
-        if (listRefreshTimer) return
-        listRefreshTimer = setTimeout(async () => {
-          listRefreshTimer = null
-          try { await fetchList() } catch { /* swallow */ }
-        }, 3000)
-      },
-      onDone: () => {},
-      onError: () => { /* 降级轮询已在运行 */ },
-    })
-    listES.open()
+    batchES?.close()
+    batchES = null
+    batchESIds = ids
+    if (!ids.length) return
+    try {
+      batchES = new BatchEventStream(ids, {
+        onEvent: (bid) => {
+          if (detailStreamId && bid === detailStreamId) scheduleDetailRefresh(bid)
+          if (listPolling.value && batchESListIds.includes(bid)) scheduleListRefresh()
+        },
+        onDone: (bid) => {
+          if (detailStreamId && bid === detailStreamId) {
+            cancelPendingDetailRefresh()
+            void _applyRunningDetail(bid)
+          }
+          if (listPolling.value && batchESListIds.includes(bid)) scheduleListRefresh()
+        },
+        onError: () => { /* 降级轮询已在运行 */ },
+      })
+      batchES.open()
+    } catch {
+      // SSE 不可用（如非浏览器环境/被拦截）→ 既有轮询兜底
+      batchES = null
+      batchESIds = []
+      batchESListIds = []
+    }
   }
 
-  function unsubscribeListEvents() {
-    listES?.close()
-    listES = null
-    listIds = []
+  function scheduleListRefresh() {
+    if (listRefreshTimer) return
+    listRefreshTimer = setTimeout(async () => {
+      listRefreshTimer = null
+      try { await fetchList() } catch { /* swallow */ }
+    }, LIST_REFRESH_DEBOUNCE_MS)
+  }
+
+  function clearListRefreshTimer() {
     if (listRefreshTimer) { clearTimeout(listRefreshTimer); listRefreshTimer = null }
   }
 
+  function scheduleDetailRefresh(batchId: string) {
+    pendingDetailRefreshId = batchId
+    if (detailRefreshTimer) return
+    detailRefreshTimer = setTimeout(() => {
+      detailRefreshTimer = null
+      const bid = pendingDetailRefreshId
+      pendingDetailRefreshId = null
+      if (bid) void _applyRunningDetail(bid)
+    }, DETAIL_EVENT_DEBOUNCE_MS)
+  }
+
+  function cancelPendingDetailRefresh() {
+    if (detailRefreshTimer) { clearTimeout(detailRefreshTimer); detailRefreshTimer = null }
+    pendingDetailRefreshId = null
+  }
+
   async function selectBatch(id: string) {
+    cancelPendingDetailRefresh()
     const detail = await api.getBatch(id)
     applyDetail(detail)
     if (!TERMINAL_STATUSES.has(detail.batch.status)) {
@@ -101,25 +154,19 @@ export const useAiChatBatchesStore = defineStore('aiChatBatches', () => {
       watchBatchEvents(id)
     } else {
       stopBatchEvents()
+      stopDetailPolling()
     }
   }
 
-  // 批任务事件流（P1 §7.2，缺口补齐 4.1）：SSE 帧到达即拉详情——把"状态
-  // 可见延迟"从轮询间隔降到秒级；detail polling 保留为降级路径。
-  let sseStream: BatchEventStream | null = null
   function watchBatchEvents(batchId: string) {
-    try {
-      sseStream?.close()
-      sseStream = new BatchEventStream([batchId], {
-        onEvent: (bid) => { void _applyRunningDetail(bid) },
-        onDone: (bid) => { void _applyRunningDetail(bid) },
-      })
-      sseStream.open()
-    } catch { /* SSE 不可用 → 既有轮询兜底 */ }
+    detailStreamId = batchId
+    syncEventSubscription()
   }
+
   function stopBatchEvents() {
-    sseStream?.close()
-    sseStream = null
+    detailStreamId = null
+    cancelPendingDetailRefresh()
+    syncEventSubscription()
   }
 
   // 搜索结果直开（批任务搜索 Spec §8.2）：命中的子会话所属批次可能不在当前
@@ -129,11 +176,56 @@ export const useAiChatBatchesStore = defineStore('aiChatBatches', () => {
     if (items.value.some(b => b.id === id)) return
     const detail = await api.getBatch(id)
     items.value = [detail.batch, ...items.value.filter(b => b.id !== id)]
+    syncEventSubscription()
+  }
+
+  function sameSessionRow(a: AiChatBatchSession, b: AiChatBatchSession): boolean {
+    return a.id === b.id && a.status === b.status && a.batch_seq === b.batch_seq
+      && a.batch_input_file === b.batch_input_file
+      && a.opencode_session_id === b.opencode_session_id
+      && a.error_message === b.error_message
+      && a.last_message_preview === b.last_message_preview
+      && (a.model ?? null) === (b.model ?? null)
+      && (a.gate_failed ?? 0) === (b.gate_failed ?? 0)
+      && (a.gate_passed ?? 0) === (b.gate_passed ?? 0)
+  }
+
+  // 增量合并：未变化的行/数组保持旧引用，Vue 不会因为每 5s 一次轮询把整批
+  // 子会话行重新挂载；只有真正变化的子任务行触发更新。
+  function mergeSessions(
+    prev: AiChatBatchSession[], next: AiChatBatchSession[],
+  ): AiChatBatchSession[] {
+    if (prev.length !== next.length) return next
+    let changed = false
+    const merged = next.map((row, i) => {
+      const old = prev[i]
+      if (old && sameSessionRow(old, row)) return old
+      changed = true
+      return row
+    })
+    return changed ? merged : prev
   }
 
   function applyDetail(detail: AiChatBatchDetail) {
-    activeBatch.value = detail.batch
-    activeSessions.value = detail.sessions
+    const curBatch = activeBatch.value
+    if (!curBatch || curBatch.id !== detail.batch.id
+        || JSON.stringify(curBatch) !== JSON.stringify(detail.batch)) {
+      activeBatch.value = detail.batch
+    }
+    activeSessions.value = mergeSessions(activeSessions.value, detail.sessions)
+    if (TERMINAL_STATUSES.has(detail.batch.status)
+        && detailStreamId === detail.batch.id) {
+      detailStreamId = null
+      stopDetailPolling()
+      syncEventSubscription()
+    }
+  }
+
+  function updateListItem(batchId: string, batch: AiChatBatch) {
+    const idx = items.value.findIndex(b => b.id === batchId)
+    if (idx < 0) return
+    if (JSON.stringify(items.value[idx]) === JSON.stringify(batch)) return
+    items.value[idx] = batch
   }
 
   function startDetailPolling(id: string) {
@@ -143,12 +235,14 @@ export const useAiChatBatchesStore = defineStore('aiChatBatches', () => {
       if (!polling.value) return
       try {
         const detail = await api.getBatch(id)
+        if (activeBatch.value?.id !== id) return
         applyDetail(detail)
         if (TERMINAL_STATUSES.has(detail.batch.status)) {
           stopDetailPolling()
           return
         }
       } catch { /* swallow */ }
+      if (!polling.value) return
       detailTimer = setTimeout(tick, DETAIL_POLL_MS)
     }
     detailTimer = setTimeout(tick, DETAIL_POLL_MS)
@@ -175,8 +269,7 @@ export const useAiChatBatchesStore = defineStore('aiChatBatches', () => {
     await api.retryFailedSessions(id)
     const detail = await api.getBatch(id)
     // reflect new counts in the list row so the group header updates
-    const idx = items.value.findIndex(b => b.id === id)
-    if (idx >= 0) items.value[idx] = detail.batch
+    updateListItem(id, detail.batch)
     if (activeBatch.value?.id === id) {
       applyDetail(detail)
       if (!TERMINAL_STATUSES.has(detail.batch.status)) startDetailPolling(id)
@@ -187,8 +280,7 @@ export const useAiChatBatchesStore = defineStore('aiChatBatches', () => {
   // 详情 + 恢复轮询」的收尾，避免两处各写一份。
   async function _applyRunningDetail(batchId: string) {
     const detail = await api.getBatch(batchId)
-    const idx = items.value.findIndex(b => b.id === batchId)
-    if (idx >= 0) items.value[idx] = detail.batch
+    updateListItem(batchId, detail.batch)
     if (activeBatch.value?.id === batchId) {
       applyDetail(detail)
       if (!TERMINAL_STATUSES.has(detail.batch.status)) startDetailPolling(batchId)
@@ -231,6 +323,7 @@ export const useAiChatBatchesStore = defineStore('aiChatBatches', () => {
     await api.deleteBatch(id, opts.stop === true)
     items.value = items.value.filter(b => b.id !== id)
     if (activeBatch.value?.id === id) clearSelection()
+    else syncEventSubscription()
   }
 
   async function appendToBatch(id: string, files: { name: string; path: string }[]) {
@@ -317,8 +410,7 @@ export const useAiChatBatchesStore = defineStore('aiChatBatches', () => {
     // 调用）必须同步清空，否则页面继续渲染上一轮残留。
     const { useAiChatStore } = await import('./aiChat')
     useAiChatStore().resetSessionRunState(sessionId)
-    const idx = items.value.findIndex(b => b.id === batchId)
-    if (idx >= 0) items.value[idx] = detail.batch
+    updateListItem(batchId, detail.batch)
     if (activeBatch.value?.id === batchId) {
       applyDetail(detail)
       if (!TERMINAL_STATUSES.has(detail.batch.status)) startDetailPolling(batchId)
@@ -330,8 +422,7 @@ export const useAiChatBatchesStore = defineStore('aiChatBatches', () => {
   // 消费；非终态由后端 409 拦截（composer 对非终态已禁用，这里是兜底）。
   async function continueChild(batchId: string, sessionId: string, prompt: string) {
     const detail = await api.continueChild(batchId, sessionId, prompt)
-    const idx = items.value.findIndex(b => b.id === batchId)
-    if (idx >= 0) items.value[idx] = detail.batch
+    updateListItem(batchId, detail.batch)
     if (activeBatch.value?.id === batchId) {
       applyDetail(detail)
       if (!TERMINAL_STATUSES.has(detail.batch.status)) startDetailPolling(batchId)
@@ -342,8 +433,7 @@ export const useAiChatBatchesStore = defineStore('aiChatBatches', () => {
   // 单任务继续：只把目标 paused 子任务推回 pending，其余暂停/中断任务不动。
   async function resumeChild(batchId: string, sessionId: string) {
     const detail = await api.resumeChild(batchId, sessionId)
-    const idx = items.value.findIndex(b => b.id === batchId)
-    if (idx >= 0) items.value[idx] = detail.batch
+    updateListItem(batchId, detail.batch)
     if (activeBatch.value?.id === batchId) {
       applyDetail(detail)
       if (!TERMINAL_STATUSES.has(detail.batch.status)) startDetailPolling(batchId)
@@ -353,8 +443,7 @@ export const useAiChatBatchesStore = defineStore('aiChatBatches', () => {
 
   async function updateBatchConfig(id: string, body: Parameters<typeof import('@/api/aiChatBatches').updateBatchConfig>[1]) {
     const detail = await api.updateBatchConfig(id, body)
-    const idx = items.value.findIndex(b => b.id === id)
-    if (idx >= 0) items.value[idx] = detail.batch
+    updateListItem(id, detail.batch)
     if (activeBatch.value?.id === id) applyDetail(detail)
     return detail
   }

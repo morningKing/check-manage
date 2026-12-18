@@ -157,8 +157,8 @@ describe('aiChatBatches store', () => {
     expect(FakeBatchEventStream.last).toBeNull()
   })
 
-  it('SSE batch_event triggers detail refresh into store', async () => {
-    // 首次 selectBatch 拉到 done=1；事件帧到达后再拉到 done=2
+  it('SSE batch_event triggers debounced detail refresh into store', async () => {
+    // 首次 selectBatch 拉到 done=1；事件帧到达后防抖窗口结束再拉到 done=2
     vi.mocked(api.getBatch)
       .mockResolvedValueOnce({ batch: mockBatch, sessions: [] })
       .mockResolvedValue({
@@ -171,11 +171,99 @@ describe('aiChatBatches store', () => {
     FakeBatchEventStream.last!.emitEvent('b1', {
       batchId: 'b1', eventSeq: 1, type: 'child_done', data: {},
     })
-    // onEvent → _applyRunningDetail（异步 refetch + applyDetail）
-    await vi.advanceTimersByTimeAsync(0)
+    // onEvent → 300ms 防抖后 _applyRunningDetail（异步 refetch + applyDetail）
+    await vi.advanceTimersByTimeAsync(299)
+    expect(s.activeBatch?.done).toBe(1)
+    await vi.advanceTimersByTimeAsync(1)
     expect(s.activeBatch?.done).toBe(2)
     // 轮询仍作为降级路径保留（未被 SSE 停掉）
     expect(s.polling).toBe(true)
+  })
+
+  it('coalesces a burst of detail events into one refresh request', async () => {
+    vi.mocked(api.getBatch).mockResolvedValue({ batch: mockBatch, sessions: [] })
+    const s = useAiChatBatchesStore()
+    await s.selectBatch('b1')
+    expect(vi.mocked(api.getBatch)).toHaveBeenCalledTimes(1)
+    const stream = FakeBatchEventStream.last!
+    for (let i = 0; i < 4; i++) {
+      stream.emitEvent('b1', { batchId: 'b1', eventSeq: i + 1, type: 'child_progress', data: {} })
+    }
+    await vi.advanceTimersByTimeAsync(299)
+    expect(vi.mocked(api.getBatch)).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(vi.mocked(api.getBatch)).toHaveBeenCalledTimes(2)
+    s.clearSelection()
+  })
+
+  it('merges list and detail subscriptions into one SSE connection and reuses it', async () => {
+    const b2 = { ...mockBatch, id: 'b2' }
+    vi.mocked(api.listBatches).mockResolvedValue({ items: [mockBatch, b2], total: 2 })
+    vi.mocked(api.getBatch).mockResolvedValue({ batch: mockBatch, sessions: [] })
+    const s = useAiChatBatchesStore()
+    s.startListPolling()
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(FakeBatchEventStream.instances).toHaveLength(1)
+    expect(FakeBatchEventStream.last!.batchIds).toEqual(['b1', 'b2'])
+
+    await s.selectBatch('b1')
+    // 详情订阅已包含在列表连接里：不新建第二条 SSE
+    expect(FakeBatchEventStream.instances).toHaveLength(1)
+    expect(FakeBatchEventStream.last!.batchIds).toEqual(['b1', 'b2'])
+    expect(FakeBatchEventStream.last!.closed).toBe(false)
+    // 详情事件走详情刷新；列表事件走列表刷新
+    FakeBatchEventStream.last!.emitEvent('b1', {
+      batchId: 'b1', eventSeq: 1, type: 'child_done', data: {},
+    })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(vi.mocked(api.getBatch)).toHaveBeenCalledTimes(2)
+    s.clearSelection()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(vi.mocked(api.listBatches)).toHaveBeenCalledTimes(2)
+    s.stopListPolling()
+  })
+
+  it('unchanged detail poll keeps activeBatch and activeSessions identities', async () => {
+    const rows = [{ id: 's-1', status: 'running', batch_seq: 1, batch_input_file: 'a.txt' }]
+    vi.mocked(api.getBatch).mockImplementation(async () => ({
+      batch: { ...mockBatch },
+      sessions: rows.map(s => ({ ...s })) as never,
+    }))
+    const s = useAiChatBatchesStore()
+    await s.selectBatch('b1')
+    const batchRef = s.activeBatch
+    const sessionsRef = s.activeSessions
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(vi.mocked(api.getBatch)).toHaveBeenCalledTimes(2)
+    expect(s.activeBatch).toBe(batchRef)
+    expect(s.activeSessions).toBe(sessionsRef)
+    s.clearSelection()
+  })
+
+  it('changed detail merges only changed session rows (keeps unchanged row identity)', async () => {
+    const base = [
+      { id: 's-1', status: 'running', batch_seq: 1, batch_input_file: 'a.txt' },
+      { id: 's-2', status: 'pending', batch_seq: 2, batch_input_file: 'b.txt' },
+    ]
+    vi.mocked(api.getBatch)
+      .mockResolvedValueOnce({ batch: mockBatch, sessions: base.map(x => ({ ...x })) as never })
+      .mockResolvedValue({
+        batch: { ...mockBatch, done: 1 },
+        sessions: [
+          { ...base[0] },
+          { ...base[1], status: 'running' },
+        ] as never,
+      })
+    const s = useAiChatBatchesStore()
+    await s.selectBatch('b1')
+    const oldRows = s.activeSessions
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(vi.mocked(api.getBatch)).toHaveBeenCalledTimes(2)
+    expect(s.activeSessions).not.toBe(oldRows)
+    expect(s.activeSessions[0]).toBe(oldRows[0])
+    expect(s.activeSessions[1]).not.toBe(oldRows[1])
+    expect(s.activeSessions[1].status).toBe('running')
+    s.clearSelection()
   })
 
   it('SSE batch_done triggers final detail refresh', async () => {
@@ -305,23 +393,23 @@ describe('aiChatBatches store', () => {
   // ------------------------------------------------------------------
   // 2026-12-15 饱和线：后台/keep-alive 失活同时关闭详情/列表两个 SSE
   // ------------------------------------------------------------------
-  it('closes both detail and list SSE on document.hidden, reopens on visible', async () => {
+  it('closes the merged batch SSE on document.hidden, reopens on visible', async () => {
     vi.mocked(api.getBatch).mockResolvedValue({ batch: mockBatch, sessions: [] })
     vi.mocked(api.listBatches).mockResolvedValue({ items: [mockBatch], total: 1 })
     const s = useAiChatBatchesStore()
     await s.selectBatch('b1')
     s.startListPolling()
     await vi.advanceTimersByTimeAsync(10000)
-    expect(FakeBatchEventStream.instances).toHaveLength(2)
-    const [detailStream, listStream] = FakeBatchEventStream.instances
-    expect(detailStream.closed).toBe(false)
-    expect(listStream.closed).toBe(false)
+    // 列表+详情合并为一条 SSE
+    expect(FakeBatchEventStream.instances).toHaveLength(1)
+    const stream = FakeBatchEventStream.instances[0]
+    expect(stream.closed).toBe(false)
+    expect(stream.batchIds).toEqual(['b1'])
     const getBatchCallsBefore = vi.mocked(api.getBatch).mock.calls.length
 
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
     document.dispatchEvent(new Event('visibilitychange'))
-    expect(detailStream.closed).toBe(true)
-    expect(listStream.closed).toBe(true)
+    expect(stream.closed).toBe(true)
     expect(s.polling).toBe(false)
     expect(s.listPolling).toBe(false)
 
@@ -329,7 +417,8 @@ describe('aiChatBatches store', () => {
     document.dispatchEvent(new Event('visibilitychange'))
     await vi.advanceTimersByTimeAsync(0)
     expect(vi.mocked(api.getBatch).mock.calls.length).toBeGreaterThan(getBatchCallsBefore)
-    expect(FakeBatchEventStream.instances.length).toBeGreaterThan(2)
+    expect(FakeBatchEventStream.last).not.toBe(stream)
+    expect(FakeBatchEventStream.last!.closed).toBe(false)
     expect(s.polling).toBe(true)
     expect(s.listPolling).toBe(true)
     s.stopListPolling()
@@ -342,7 +431,7 @@ describe('aiChatBatches store', () => {
     await s.selectBatch('b1')
     s.startListPolling()
     await vi.advanceTimersByTimeAsync(10000)
-    expect(FakeBatchEventStream.instances).toHaveLength(2)
+    expect(FakeBatchEventStream.instances).toHaveLength(1)
 
     s.setRouteActive(false)
     expect(FakeBatchEventStream.instances.every((x) => x.closed)).toBe(true)

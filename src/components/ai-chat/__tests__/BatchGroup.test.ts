@@ -168,6 +168,35 @@ describe('BatchGroup', () => {
     expect(w.find('.bg-child__reexec').exists()).toBe(false)
   })
 
+  it('windows long child lists and loads more on demand', async () => {
+    const sessions = Array.from({ length: 120 }, (_, i) =>
+      session({ id: `s-${i}`, batch_seq: i + 1 }))
+    const w = await mountGroup(batch({ total: 120 }), sessions)
+    await w.find('.batch-group__head').trigger('click')
+    await flushPromises()
+    expect(w.findAll('.bg-child')).toHaveLength(50)
+    const more = w.find('[data-test="batch-children-more"]')
+    expect(more.exists()).toBe(true)
+    await more.trigger('click')
+    expect(w.findAll('.bg-child')).toHaveLength(100)
+    await w.find('[data-test="batch-children-more"]').trigger('click')
+    expect(w.findAll('.bg-child')).toHaveLength(120)
+    expect(w.find('[data-test="batch-children-more"]').exists()).toBe(false)
+  })
+
+  it('auto-expands the child window so an active child stays rendered', async () => {
+    const sessions = Array.from({ length: 120 }, (_, i) =>
+      session({ id: `s-${i}`, batch_seq: i + 1 }))
+    const w = await mountGroup(batch({ total: 120 }), sessions)
+    await w.find('.batch-group__head').trigger('click')
+    await flushPromises()
+    expect(w.findAll('.bg-child')).toHaveLength(50)
+    await w.setProps({ activeSessionId: 's-0' })  // seq=1 → 排序后最末（索引 119）
+    await flushPromises()
+    expect(w.find('.bg-child.active').exists()).toBe(true)
+    expect(w.findAll('.bg-child')).toHaveLength(120)
+  })
+
   it('emits selectChild with the session id on child click', async () => {
     const w = await mountGroup(batch(), [session({ id: 's-click' })])
     await w.find('.batch-group__head').trigger('click')
