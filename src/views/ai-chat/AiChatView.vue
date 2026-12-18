@@ -569,6 +569,47 @@ const messages = computed(() => store.activeMessages)
 const analysisSessions = computed(() => store.analysisSessions)
 // 自定义分组：未分组会话 = group_id 为空的普通会话
 const ungroupedSessions = computed(() => store.groupedSessions(null))
+// 侧栏大列表窗口化：未分组与各自定义分组默认各渲染前 SIDEBAR_PAGE_SIZE 条，
+// 「显示更多」按页放大。生产/长跑库可能有数百条近期会话，全量挂载 DOM（每行
+// 含 SessionRowActions 的 dropdown 等）会长时间占住主线程；当前打开的会话
+// 通过 ensureActiveSessionVisible 自动扩窗，永远在可见窗口内。
+const SIDEBAR_PAGE_SIZE = 60
+const sessionLimit = ref(SIDEBAR_PAGE_SIZE)
+const groupLimits = reactive<Record<string, number>>({})
+const visibleUngroupedSessions = computed(() =>
+  ungroupedSessions.value.slice(0, sessionLimit.value))
+const hiddenUngroupedCount = computed(() =>
+  Math.max(0, ungroupedSessions.value.length - visibleUngroupedSessions.value.length))
+function groupVisibleLimit(gid: string) {
+  return groupLimits[gid] ?? SIDEBAR_PAGE_SIZE
+}
+function visibleGroupSessions(gid: string) {
+  return store.groupedSessions(gid).slice(0, groupVisibleLimit(gid))
+}
+function hiddenGroupCount(gid: string) {
+  return Math.max(0, store.groupedSessions(gid).length - groupVisibleLimit(gid))
+}
+function showMoreSessions() { sessionLimit.value += SIDEBAR_PAGE_SIZE }
+function showMoreGroup(gid: string) {
+  groupLimits[gid] = groupVisibleLimit(gid) + SIDEBAR_PAGE_SIZE
+}
+function ensureActiveSessionVisible(id: string | null) {
+  if (!id) return
+  const ui = ungroupedSessions.value.findIndex(s => s.id === id)
+  if (ui >= sessionLimit.value) sessionLimit.value = ui + 1
+  for (const g of store.groups) {
+    const idx = store.groupedSessions(g.id).findIndex(s => s.id === id)
+    if (idx >= 0) {
+      const limit = groupVisibleLimit(g.id)
+      if (idx >= limit) groupLimits[g.id] = idx + 1
+    }
+  }
+}
+watch(
+  [activeId, () => store.sessions, () => store.groups],
+  () => ensureActiveSessionVisible(activeId.value),
+  { immediate: true },
+)
 // 历史会话系统折叠区：非置顶且超过闲置阈值（服务端判定，默认收起、状态本地记忆）
 const historicalSessions = computed(() => store.historicalSessions)
 const historyCollapsed = ref(
@@ -1977,7 +2018,7 @@ function onKey(e: Event) {
               </div>
             </template>
             <!-- 未分组会话（group_id 为空；已置顶的在上方置顶区） -->
-            <template v-for="s in ungroupedSessions" :key="s.id">
+            <template v-for="s in visibleUngroupedSessions" :key="s.id">
               <div
                 class="session-item" :class="{ active: s.id === activeId, 'is-closed': s.status === 'closed' }"
                 @click="selectSession(s.id)"
@@ -1993,6 +2034,10 @@ function onKey(e: Event) {
                 />
               </div>
             </template>
+            <button v-if="hiddenUngroupedCount > 0" class="session-more" type="button"
+                    data-test="sessions-more" @click="showMoreSessions">
+              显示更多（还有 {{ hiddenUngroupedCount }} 个）
+            </button>
 
             <!-- 自定义分组（可折叠 / 重命名 / 删除；组内会话可移出） -->
             <div v-for="g in store.groups" :key="g.id" class="cgroup">
@@ -2009,7 +2054,7 @@ function onKey(e: Event) {
               </div>
               <div v-show="!isCustomGroupCollapsed(g.id)" class="cgroup__body">
                 <div
-                  v-for="s in store.groupedSessions(g.id)" :key="s.id"
+                  v-for="s in visibleGroupSessions(g.id)" :key="s.id"
                   class="session-item cgroup__item"
                   :class="{ active: s.id === activeId, 'is-closed': s.status === 'closed' }"
                   @click="selectSession(s.id)"
@@ -2024,6 +2069,11 @@ function onKey(e: Event) {
                     @move="(t: string) => onMoveCommand(t, s)" @createmove="openCreateGroup(s.id)"
                   />
                 </div>
+                <button v-if="hiddenGroupCount(g.id) > 0" class="session-more session-more--group"
+                        type="button" data-test="group-sessions-more"
+                        @click.stop="showMoreGroup(g.id)">
+                  显示更多（还有 {{ hiddenGroupCount(g.id) }} 个）
+                </button>
               </div>
             </div>
             <ElEmpty v-if="!sessions.length" description="暂无会话" :image-size="48" />
@@ -2835,6 +2885,13 @@ function onKey(e: Event) {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px;
   }
   .ai-sidebar__search-scope-x { cursor: pointer; &:hover { color: var(--el-color-danger); } }
+}
+.session-more {
+  display: block; width: 100%; margin: 2px 0 4px; padding: 6px 10px;
+  border: none; border-radius: 6px; background: none; cursor: pointer;
+  text-align: left; font-size: 12.5px; color: var(--el-color-primary);
+  &:hover { background: var(--el-fill-color-light); }
+  &--group { padding-left: 22px; }
 }
 .session-item {
   display: flex;

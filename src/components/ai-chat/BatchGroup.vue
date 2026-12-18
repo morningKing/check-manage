@@ -27,7 +27,7 @@
       </div>
     </div>
     <div v-if="expanded" class="batch-group__body">
-      <div v-for="s in sortedSessions" :key="s.id"
+      <div v-for="s in visibleSessions" :key="s.id"
            class="bg-child" :class="{ active: s.id === activeSessionId }"
            @click="$emit('selectChild', s.id)">
         <span :class="`dot dot--${s.status}`" />
@@ -56,13 +56,21 @@
                 @click.stop="onReexec(s.id)"><RefreshLeft /></ElIcon>
       </div>
       <div v-if="!store.activeSessions.length" class="bg-empty">加载中…</div>
+      <button
+        v-if="hiddenChildCount > 0"
+        class="bg-children-more" type="button"
+        data-test="batch-children-more"
+        @click.stop="childLimit += CHILD_PAGE_SIZE"
+      >
+        显示更多（还有 {{ hiddenChildCount }} 个）
+      </button>
     </div>
     <AppendFilesDialog v-model="appendOpen" :batch-id="batch.id" @appended="onAppended" />
     <EditBatchConfigDialog v-model="editOpen" :batch="batch" @saved="onConfigSaved" />
   </div>
 </template>
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { ElIcon, ElMessageBox, ElMessage } from 'element-plus'
 import { ArrowRight, ArrowDown, Plus, RefreshRight, RefreshLeft, Delete, Setting, VideoPause, VideoPlay, CircleClose, Search, DocumentCopy } from '@element-plus/icons-vue'
 import { useAiChatBatchesStore } from '@/stores/aiChatBatches'
@@ -91,6 +99,22 @@ const expanded = computed(() => store.activeBatch?.id === props.batch.id)
 // 子任务会话按 batch_seq 降序展示：最新创建/追加的排最上面（旧会话沉底）。
 const sortedSessions = computed(() =>
   [...store.activeSessions].sort((a, b) => (b.batch_seq ?? 0) - (a.batch_seq ?? 0)))
+// 大批次只渲染前 CHILD_PAGE_SIZE 行（每行带操作图标/悬浮态，数百行会拖死主线程）；
+// 「显示更多」按页放大窗口。当前打开的子任务必须始终留在窗口内。
+const CHILD_PAGE_SIZE = 50
+const childLimit = ref(CHILD_PAGE_SIZE)
+const visibleSessions = computed(() => sortedSessions.value.slice(0, childLimit.value))
+const hiddenChildCount = computed(() =>
+  Math.max(0, sortedSessions.value.length - visibleSessions.value.length))
+watch(
+  [() => props.activeSessionId, () => sortedSessions.value],
+  ([sid, rows]) => {
+    if (!sid) return
+    const idx = rows.findIndex(s => s.id === sid)
+    if (idx >= childLimit.value) childLimit.value = idx + 1
+  },
+  { immediate: true },
+)
 
 // 多模型批（2026-10-27）展示：批行 model 只存首模型（兼容旧读者），组头
 // 若照搬会让人误以为整批只有一个模型——列表非空时标注模型数，悬浮给全量；
@@ -258,6 +282,12 @@ async function onConfigSaved() { if (expanded.value) await store.selectBatch(pro
 .bg-child__reexec { cursor: pointer; flex: 0 0 auto; color: var(--el-text-color-secondary); }
 .bg-child__reexec:hover { color: var(--el-color-primary); }
 .bg-empty { padding: 6px 8px; color: var(--el-text-color-secondary); font-size: 12px; }
+.bg-children-more {
+  display: block; width: 100%; margin: 2px 0 4px; padding: 5px 8px;
+  border: none; border-radius: 6px; background: none; cursor: pointer;
+  text-align: left; font-size: 12px; color: var(--el-color-primary);
+}
+.bg-children-more:hover { background: var(--el-fill-color-light); }
 .badge { font-size: 10px; padding: 1px 6px; border-radius: 8px; background: var(--el-fill-color);
   color: var(--el-text-color-secondary); flex: 0 0 auto; }
 .badge--running { background: var(--el-color-warning-light-8); color: var(--el-color-warning); }
