@@ -491,7 +491,8 @@ class OpenCodeClient:
         resp.raise_for_status()
         return resp.json()
 
-    def subscribe_events(self, directory: str = "", read_timeout=None) -> Iterator[dict]:
+    def subscribe_events(self, directory: str = "", read_timeout=None,
+                         stop_event=None, on_response=None) -> Iterator[dict]:
         """Yield parsed SSE events as {"event": <type>, "data": <full object>}.
 
         OpenCode sends `data:`-only frames (no SSE `event:` line); the event name
@@ -503,7 +504,14 @@ class OpenCodeClient:
         the per-directory event stream; the un-scoped /event yields only global
         heartbeats. Each session has a unique workspace dir, so this stream
         carries only that session's events; callers still filter by sessionID.
+
+        `stop_event` / `on_response` are optional cancellation hooks used by the
+        shared event hub: the hub keeps the response reference and closes it
+        when the last consumer leaves; line-loop checks stop_event for prompt
+        exit when heartbeats keep the socket alive.
         """
+        if stop_event is not None and stop_event.is_set():
+            return
         params = {"directory": directory} if directory else None
         with requests.get(
             self._url("/event"),
@@ -513,8 +521,12 @@ class OpenCodeClient:
             headers={"Accept": "text/event-stream"},
         ) as resp:
             resp.raise_for_status()
+            if on_response is not None:
+                on_response(resp)
             data_buf: list[str] = []
             for raw in resp.iter_lines():
+                if stop_event is not None and stop_event.is_set():
+                    return
                 if raw is None:
                     continue
                 line = raw.decode("utf-8") if isinstance(raw, bytes) else raw

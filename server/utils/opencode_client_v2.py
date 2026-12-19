@@ -669,7 +669,8 @@ class OpenCodeClientV2:
 
     # ---- 事件流 ----
     def subscribe_events(self, directory: str = "",
-                         read_timeout=None) -> Iterator[dict]:
+                         read_timeout=None, stop_event=None,
+                         on_response=None) -> Iterator[dict]:
         """GET /api/event 全局流（V2 无 per-directory 订阅；Basic auth 同样
         要求，真机实测）→ 按 location.directory 过滤 → 事件桥翻译成 V1
         帧序列。
@@ -687,6 +688,8 @@ class OpenCodeClientV2:
                     return r.get('id') or ''
             return ''
 
+        if stop_event is not None and stop_event.is_set():
+            return
         bridge = V2EventBridge(permission_id_resolver=_resolve_permission_id)
 
         params = {}
@@ -700,8 +703,12 @@ class OpenCodeClientV2:
             headers={'Accept': 'text/event-stream', **self._headers()},
         ) as resp:
             resp.raise_for_status()
+            if on_response is not None:
+                on_response(resp)
             data_buf = []
             for raw in resp.iter_lines():
+                if stop_event is not None and stop_event.is_set():
+                    return
                 if raw is None:
                     continue
                 line = raw.decode('utf-8') if isinstance(raw, bytes) else raw

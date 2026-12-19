@@ -85,9 +85,11 @@ def test_chat_sse_pings_while_upstream_idle(client, admin_headers, monkeypatch):
     assert resp.status_code == 200
     body = _drain(resp, lambda b: b.count(': ping') >= 2)
     assert body.count(': ping') >= 2
-    # read_timeout 必须下发到上游订阅——上游挂死时 pump 有限期退出的保证
+    # read_timeout 必须下发到上游共享订阅（Hub 统一采用长超时以兼容后台
+    # listener 的静默工具调用窗口；SSE 自身有 300s 寿命与显式 close 取消）
+    from utils import opencode_event_hub as hub
     assert fake.read_timeouts and \
-        fake.read_timeouts[0] == m.SSE_UPSTREAM_READ_TIMEOUT
+        fake.read_timeouts[0] == hub.UPSTREAM_READ_TIMEOUT
 
     # 放行上游 → 哨兵 → 客户端流自然收口（迭代到 StopIteration，不悬挂）
     fake.hold.set()

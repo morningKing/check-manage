@@ -87,6 +87,7 @@ from utils.memory import render_memory_block
 from utils.memory_registry import search_memory
 from utils.operation_log import log_operation
 from utils.sse_guard import acquire_sse_slot, ping_frame
+from utils import opencode_event_hub
 from config import (
     AI_WORKSPACE_ROOT, OPENCODE_BASE_URL, MCP_SERVER_URL,
     AI_MCP_TOKEN_TTL_HOURS, AI_SESSION_HISTORY_IDLE_DAYS, get_default_chat_model,
@@ -100,9 +101,10 @@ logger = logging.getLogger(__name__)
 # 无限期滞留（几个空闲流就能占满线程池，全站请求排队 5-10s 甚至超时）。
 #   SSE_PING_SEC             队列空转这么久就向客户端 yield ': ping'——写失败
 #                            即 GeneratorExit，死连接 ≤ 一个 ping 周期内释放线程
-#   SSE_UPSTREAM_READ_TIMEOUT 上游读超时：pump 线程最长阻塞这么久，OpenCode
-#                            挂死不再变成永久占用（超时结束客户端流，浏览器
-#                            EventSource 自动重连走既有收敛路径）
+#   SSE_UPSTREAM_READ_TIMEOUT 旧上游读超时配置（兼容保留）；上游订阅现统一由
+#                            utils.opencode_event_hub 共享管理（默认读超时见
+#                            OPENCODE_EVENT_HUB_READ_TIMEOUT），SSE 收流时显式
+#                            close 订阅取消上游，不再残留 pump 线程
 SSE_PING_SEC = float(os.getenv('AI_SSE_PING_SEC', '') or 15)
 SSE_UPSTREAM_READ_TIMEOUT = float(os.getenv('AI_SSE_UPSTREAM_READ_TIMEOUT', '') or 60)
 # 单条聊天 SSE 的生命周期上限：到期主动收流（浏览器 EventSource 自动重连，
@@ -2144,25 +2146,6 @@ def session_skill_fit(sid):
     return jsonify({'data': fits or None})
 
 
-def _pump_upstream_events(q, client, directory: str):
-    """后台线程：把「读上游 SSE」从请求线程里拆出来。
-
-    事件原样入队；EOF / 异常 / 读超时统一以 None 哨兵收尾。请求线程只在
-    q.get(timeout=SSE_PING_SEC) 上有界等待，空转即向客户端发 ping——两头的
-    死连接（浏览器已关 / OpenCode 挂死）都能在有限时间内被发现并释放线程。
-    上游结束时主循环收流，浏览器 EventSource 自动重连（订阅起点快照爆发 +
-    _syncAfterReconnect 的收敛语义与断线场景完全一致，不新造状态机）。
-    """
-    try:
-        for evt in client.subscribe_events(
-                directory=directory, read_timeout=SSE_UPSTREAM_READ_TIMEOUT):
-            q.put(evt)
-    except Exception:  # noqa: BLE001 —— 上游断开/超时统一走哨兵，主循环决定收流
-        logger.info('sse upstream ended dir=%s', directory, exc_info=True)
-    finally:
-        q.put(None)
-
-
 def _pump_bus_events(bus_q, out_q):
     """平台侧事件（session.revert 等）转发进主流队列；unregister 后以 None 收尾。"""
     while True:
@@ -2202,6 +2185,7 @@ def sse_events(sid):
         # live stream — including rendered tool results (e.g. query_collection).
         state = new_state()
         bus_q = None
+        hub_sub = None
         logger.info('sse stream open session=%s oc=%s', sid, opencode_session_id)
         try:
             # 订阅锚点：先把本会话的 OpenCode sessionID 告诉前端——事件携带
@@ -2224,11 +2208,11 @@ def sse_events(sid):
                 apply_event(state, evt, opencode_session_id)
                 yield _format_sse(evt['event'], evt['data']['properties'])
             q = queue.Queue()
-            pump = threading.Thread(
-                target=_pump_upstream_events, args=(q, client, sess[4]),
-                daemon=True, name=f'sse-pump-{sid[:8]}')
-            pump.start()
-            # 平台总线转发线程：与 OC pump 并行喂同一个主流队列，帧形一致，
+            # 共享上游订阅：同一工作区只保留一条 OpenCode /event，多个页签/
+            # 后台 listener/客服流共享；generator 退出时 close() 主动取消
+            # 上游（修复 300s 收流后旧 pump 线程与 /event 订阅永久残留）。
+            hub_sub = opencode_event_hub.subscribe(client, sess[4], out_queue=q)
+            # 平台总线转发线程：与共享 Hub 并行喂同一个主流队列，帧形一致，
             # 主循环零特判（session.revert 无 sessionID → 相关性闸门放行，
             # apply_event 对未知类型返回 None → 原样转发给前端）。
             bus_pump = threading.Thread(target=_pump_bus_events, args=(bus_q, q),
@@ -2318,6 +2302,8 @@ def sse_events(sid):
             logger.exception('sse stream error session=%s oc=%s', sid, opencode_session_id)
             return
         finally:
+            if hub_sub is not None:
+                hub_sub.close()      # 取消共享上游订阅（最后一个订阅者时关流）
             slot.release()
             if bus_q is not None:
                 session_event_bus.unregister(sid, bus_q)
