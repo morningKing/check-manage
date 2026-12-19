@@ -340,9 +340,10 @@ def create_batch(user_id: str, *, name: str, prompt: str,
     empty falls back to the global OPENCODE_MODEL / the agent's default.
     `api_key_id` stamps the source API key (open API callers) that created this
     batch; None for UI/scan-task created batches.
-    `callback_url`/`callback_secret` (open API only): when set, batch_engine
-    POSTs an HMAC-signed completion notification to `callback_url` once the
-    batch reaches a terminal status, instead of requiring the caller to poll.
+    `callback_url`/`callback_secret`: when set, batch_engine POSTs an
+    HMAC-signed completion notification to `callback_url` once the batch reaches
+    a terminal status, instead of requiring the caller to poll. Configured by
+    both internal UI and the Open API.
     Returns {batch, sessions}.
     """
     # 门禁策略引用（spec §8.2）：存在且 enabled 才放行；路由层有同款预检，
@@ -389,6 +390,8 @@ def create_batch(user_id: str, *, name: str, prompt: str,
                  Json(models) if models else None),
             )
             batch = dict(cur.fetchone())
+            # callback_secret 永不回显（HMAC 密钥只写不读；与 Open API 出参同口径）
+            batch.pop('callback_secret', None)
 
             sessions = []
             for seq, f in enumerate(files):
@@ -442,6 +445,8 @@ def list_batches(user_id: str, *, page: int, page_size: int,
                 (*base, page_size, offset),
             )
             items = [dict(r) for r in cur.fetchall()]
+            for _item in items:
+                _item.pop('callback_secret', None)
             cur.execute(f"SELECT count(*) AS n FROM ai_chat_batches {scope}", tuple(base))
             total = cur.fetchone()['n']
     return {'items': items, 'total': total, 'page': page, 'pageSize': page_size}
@@ -478,8 +483,10 @@ def get_batch_detail(user_id: str, batch_id: str, *,
             batch = cur.fetchone()
             if not batch:
                 return None
+            batch = dict(batch)
+            batch.pop('callback_secret', None)
             if not with_sessions:
-                return {'batch': dict(batch), 'sessions': []}
+                return {'batch': batch, 'sessions': []}
             cur.execute(
                 "SELECT id, status, batch_seq, batch_input_file, workspace_path, "
                 "       opencode_session_id, error_message, last_message_preview, model, "
@@ -494,7 +501,7 @@ def get_batch_detail(user_id: str, batch_id: str, *,
                 (batch_id,),
             )
             sessions = [dict(r) for r in cur.fetchall()]
-    return {'batch': dict(batch), 'sessions': sessions}
+    return {'batch': batch, 'sessions': sessions}
 
 
 def delete_batch(user_id: str, batch_id: str, *,
@@ -1101,17 +1108,21 @@ def update_batch_config(user_id: str, batch_id: str, *,
                         prompt= _UNSET,
                         models= _UNSET,
                         api_key_id: str | None = None,
-                        callback_url: str | None = None,
-                        callback_secret: str | None = None) -> dict | None:
-    """Update a batch's agent/model/provision repo/callback (owner-only). This
-    is a full-replace, not a partial patch: every column here is set to
-    whatever was passed, so an omitted field (default None) is cleared to the
-    default — callers must resend a field to keep it. Returns updated detail,
-    or None if not found / not owned. Takes effect on the next run the worker
-    claims (retry / reexecute / pending), since the worker reads these fresh
-    per run via _fetch_batch_context.
+                        callback_url= _UNSET,
+                        callback_secret= _UNSET) -> dict | None:
+    """Update a batch's agent/model/provision repo/callback (owner-only). The
+    agent/model/provision fields are full-replace: omitted defaults are written
+    as None — callers must resend them to keep existing values. Returns updated
+    detail, or None if not found / not owned. Takes effect on the next run the
+    worker claims (retry / reexecute / pending), since the worker reads these
+    fresh per run via _fetch_batch_context.
 
     `api_key_id` non-None additionally scopes the update to that source key.
+
+    `callback_url`/`callback_secret`（完成回调）：显式传入才更新，未传保留原值。
+    Open API PATCH 总是显式传两个字段（省略=清空），保持其整体替换契约；内部
+    UI 传 callback_url 但省略 callback_secret 表示保留已有密钥。显式把
+    callback_url 清为 None 时同时清空 callback_secret，避免残留无效密钥。
 
     `name`/`prompt`（编辑对话框，2026-09-29）为 _UNSET 哨兵语义：显式传入才
     更新，未传保持原值；prompt 对未执行子任务生效（worker 派发实时读）。
@@ -1208,12 +1219,35 @@ def update_batch_config(user_id: str, batch_id: str, *,
                     )
                 conn.commit()
 
+    # 回调字段哨兵语义：未传保留既有值；显式清空 URL 同时清空密钥。
+    # 单独读取当前回调列（不改动上面的归属预检查询）；预检已确认归属。
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT callback_url, callback_secret FROM ai_chat_batches "
+                "WHERE id = %s AND user_id = %s",
+                (batch_id, user_id),
+            )
+            cb_row = cur.fetchone()
+    cur_callback_url = cb_row[0] if cb_row else None
+    cur_callback_secret = cb_row[1] if cb_row else None
+    if callback_url is _UNSET:
+        effective_callback_url = cur_callback_url
+    else:
+        effective_callback_url = callback_url
+    if callback_url is not _UNSET and callback_url is None:
+        effective_callback_secret = None
+    elif callback_secret is _UNSET:
+        effective_callback_secret = cur_callback_secret
+    else:
+        effective_callback_secret = callback_secret
+
     sql = ("UPDATE ai_chat_batches SET agent = %s, model = %s, "
            "  provision_repo = %s, provision_ref = %s, "
            "  callback_url = %s, callback_secret = %s "
            "WHERE id = %s AND user_id = %s")
     params = [agent, model, provision_repo, provision_ref,
-             callback_url, callback_secret, batch_id, user_id]
+             effective_callback_url, effective_callback_secret, batch_id, user_id]
     if api_key_id is not None:
         sql += " AND api_key_id = %s"
         params.append(api_key_id)

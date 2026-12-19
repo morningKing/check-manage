@@ -39,6 +39,19 @@
     </div>
 
     <div class="row">
+      <label>完成 Webhook <span class="hint">（可选 · 批任务进入终态 completed/partial/failed 时主动 POST 该 URL；清空 URL = 关闭回调并清除密钥）</span></label>
+      <ElInput v-model="callbackUrl" clearable data-test="edit-callback-url"
+               placeholder="https://example.com/webhook（留空=关闭回调）" />
+      <ElInput v-model="callbackSecret" data-test="edit-callback-secret"
+               type="password" show-password autocomplete="new-password"
+               placeholder="签名密钥（留空=保持现有密钥；输入新值可覆盖）" style="margin-top:6px" />
+      <div class="hint" style="margin-top:4px">
+        请求头 X-Webhook-Event: ai_batch_completed、X-Webhook-Timestamp、X-Webhook-Signature；
+        密钥只写不读，这里不会回显已有密钥。
+      </div>
+    </div>
+
+    <div class="row">
       <label>子代理会话复用 <span class="hint">（可选 · 勾选的子代理在本任务内跨轮次续跑同一子会话，保留历史上下文；气泡展开可分段查看）</span></label>
       <ElSelect v-model="reuseAgents" multiple filterable clearable
                 placeholder="选择需要复用会话的子代理（留空=不启用）" style="width:100%">
@@ -112,6 +125,9 @@ const subagentList = ref<AgentInfo[]>([])
 // 批并发上限（2026-10-27）：null=不限（跟随全局并发）；保存始终显式传，
 // 后端幂等 upsert
 const maxConcurrency = ref<number | null>(null)
+// 完成 Webhook：URL 回显；密钥不回显（留空=保持已有密钥，填新值覆盖）
+const callbackUrl = ref<string>('')
+const callbackSecret = ref<string>('')
 
 // 动作门禁(设计 §5.2 入口 A 的编辑面):预填批任务上已保存的期望
 // 行编辑形态与提交归一见共享组件 GateCheckRows(行类型/serializeChecks 同源)
@@ -142,6 +158,8 @@ function prefill() {
   reuseAgents.value = Array.isArray((props.batch as any).subagent_reuse)
     ? ((props.batch as any).subagent_reuse as string[]) : []
   maxConcurrency.value = (props.batch as any).max_concurrency ?? null
+  callbackUrl.value = (props.batch as any).callback_url || ''
+  callbackSecret.value = ''   // 密钥只写不读：每次打开都留空，留空保存=保持不变
   // 引用门禁策略(spec §8.2):批详情里有 gate_policy_id 就选中;初值留作
   // 「未动不传」比对基线
   gatePolicyIdInitial.value = (props.batch as any).gate_policy_id || ''
@@ -177,6 +195,16 @@ async function save() {
   }
   if (!prompt.value.trim()) {
     ElMessage.warning('提示词不能为空')
+    return
+  }
+  const cbUrl = callbackUrl.value.trim()
+  const cbSecret = callbackSecret.value.trim()
+  if (cbUrl && !/^https?:\/\//.test(cbUrl)) {
+    ElMessage.error('Webhook URL 必须以 http:// 或 https:// 开头')
+    return
+  }
+  if (cbSecret && !cbUrl) {
+    ElMessage.warning('填写 Webhook 签名密钥前请先填写 Webhook URL')
     return
   }
   saving.value = true
@@ -224,6 +252,9 @@ async function save() {
       subagent_reuse: reuseAgents.value,
       // 并发上限始终显式传（后端幂等窄 upsert）：null=清除上限
       max_concurrency: maxConcurrency.value ?? null,
+      // URL 始终显式传（null=关闭回调并清密钥）；密钥留空不传=保持已有密钥
+      callback_url: cbUrl || null,
+      ...(cbUrl && cbSecret ? { callback_secret: cbSecret } : {}),
     }
     // 引用门禁策略(spec §8.2):显式键哨兵语义——清空/换选传新值,关闸传 null
     // 解绑,未动不传。例外:批引用了策略但门禁从未启用过(policy-only,开放

@@ -1082,3 +1082,89 @@ def test_create_batch_rejects_inactive_api_key(setup_app, tmp_path, monkeypatch,
         assert '已停用' in r.get_json()['error']
     finally:
         _drop_api_key(db_conn, kid)
+
+
+# ---------------------------------------------------------------------------
+# 批任务完成 Webhook（内部 UI / 内部接口配置）
+# ---------------------------------------------------------------------------
+
+def test_create_batch_stores_callback_and_hides_secret(setup_app, tmp_path, monkeypatch, db_conn):
+    """内部创建支持 callback_url/callback_secret 落库，响应不回显密钥明文。"""
+    client, headers = setup_app
+    monkeypatch.setenv('AI_CHAT_WORKSPACE_ROOT', str(tmp_path))
+    callback_url = 'https://hooks.example.test/batch-done'
+    callback_secret = uuid.uuid4().hex + uuid.uuid4().hex  # 测试生成，非固定凭据
+    f = _stage_one(client, headers, name='cb.txt', upload_session_id='u-cb-create')
+    r = client.post('/ai/chat/batches', json={
+        'name': 'cb-create', 'prompt': 'p', 'files': [f],
+        'callback_url': callback_url, 'callback_secret': callback_secret,
+    }, headers=headers)
+    assert r.status_code == 201, r.get_data(as_text=True)
+    body_text = r.get_data(as_text=True)
+    assert callback_secret not in body_text
+    assert 'callback_secret' not in body_text
+    body = r.get_json()
+    assert body['batch']['callback_url'] == callback_url
+    assert 'callback_secret' not in body['batch']
+    bid = body['batch']['id']
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT callback_url, callback_secret FROM ai_chat_batches WHERE id = %s",
+                    (bid,))
+        assert cur.fetchone() == (callback_url, callback_secret)
+
+
+def test_create_batch_rejects_invalid_callback_url(setup_app, tmp_path, monkeypatch):
+    client, headers = setup_app
+    monkeypatch.setenv('AI_CHAT_WORKSPACE_ROOT', str(tmp_path))
+    f = _stage_one(client, headers, name='cb-bad.txt', upload_session_id='u-cb-bad')
+    r = client.post('/ai/chat/batches', json={
+        'name': 'cb-bad', 'prompt': 'p', 'files': [f],
+        'callback_url': 'ftp://hooks.example.test/batch-done',
+    }, headers=headers)
+    assert r.status_code == 400
+    assert 'callback_url' in r.get_json()['error']
+
+
+def test_patch_batch_callback_config_sentinel_and_clear(setup_app, tmp_path, monkeypatch, db_conn):
+    """内部 PATCH：显式键才改回调；未传保留既有配置；清空 URL 同时清密钥。"""
+    client, headers = setup_app
+    monkeypatch.setenv('AI_CHAT_WORKSPACE_ROOT', str(tmp_path))
+    bid = _mk_config_batch(client, headers, name='cfg-cb', upload_session_id='u-cfg-cb')
+    callback_url = 'https://hooks.example.test/patched'
+    callback_secret = uuid.uuid4().hex + uuid.uuid4().hex
+
+    bad = client.patch(f'/ai/chat/batches/{bid}', headers=headers,
+                       json={'callback_url': 'ftp://invalid'})
+    assert bad.status_code == 400
+    assert 'callback_url' in bad.get_json()['error']
+
+    r = client.patch(f'/ai/chat/batches/{bid}', headers=headers, json={
+        'callback_url': callback_url, 'callback_secret': callback_secret,
+    })
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert callback_secret not in r.get_data(as_text=True)
+    assert 'callback_secret' not in r.get_data(as_text=True)
+    assert r.get_json()['batch']['callback_url'] == callback_url
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT callback_url, callback_secret FROM ai_chat_batches WHERE id = %s",
+                    (bid,))
+        assert cur.fetchone() == (callback_url, callback_secret)
+
+    # 未传回调字段的普通编辑保留原回调配置
+    r2 = client.patch(f'/ai/chat/batches/{bid}', headers=headers,
+                      json={'name': 'cfg-cb-keep'})
+    assert r2.status_code == 200
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT name, callback_url, callback_secret FROM ai_chat_batches WHERE id = %s",
+                    (bid,))
+        assert cur.fetchone() == ('cfg-cb-keep', callback_url, callback_secret)
+
+    # 清空 URL 同时清空密钥
+    r3 = client.patch(f'/ai/chat/batches/{bid}', headers=headers,
+                      json={'callback_url': ''})
+    assert r3.status_code == 200
+    assert r3.get_json()['batch']['callback_url'] is None
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT callback_url, callback_secret FROM ai_chat_batches WHERE id = %s",
+                    (bid,))
+        assert cur.fetchone() == (None, None)
