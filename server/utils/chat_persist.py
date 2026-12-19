@@ -828,17 +828,22 @@ def _run_listener(sid, opencode_session_id, event_source, directory='',
 def _listener_thread(sid, opencode_session_id, directory, known_subtasks=None):
     """Thread target: subscribe to OpenCode events for this session's workspace
     and run the persist loop. Exits on inactivity read-timeout or any error;
-    removes itself from the registry so a later turn can start a fresh one."""
+    removes itself from the registry so a later turn can start a fresh one.
+
+    事件源统一走 opencode_event_hub：与浏览器聊天 SSE、客服 SSE 共享同一
+    工作区的一条 OpenCode /event 订阅；本线程结束（回合 idle/error 或异常）
+    时 close 自己的订阅，最后一个订阅者离开会立即取消上游 HTTP 流。"""
+    hub_sub = None
     try:
         logger.info('persist listener start session=%s oc=%s', sid, opencode_session_id)
         # OC2 适配：按会话绑定栈订阅（registry fail-closed v1——存量会话
         # 拿到的仍是 V1 client，行为逐字节等价；v2 会话拿到 client_v2，
         # 其 subscribe_events 内部经事件桥吐 V1 形态帧）。
+        from utils import opencode_event_hub
         from utils.runtime import registry as _oc_registry
-        source = _oc_registry.client_for_session(sid).subscribe_events(
-            directory=directory, read_timeout=INACTIVITY_TIMEOUT,
-        )
-        _run_listener(sid, opencode_session_id, source, directory=directory,
+        client = _oc_registry.client_for_session(sid)
+        hub_sub = opencode_event_hub.subscribe(client, directory)
+        _run_listener(sid, opencode_session_id, hub_sub, directory=directory,
                       known_subtasks=known_subtasks,
                       owner_thread=threading.current_thread())
         logger.info('persist listener stream ended session=%s', sid)
@@ -846,6 +851,8 @@ def _listener_thread(sid, opencode_session_id, directory, known_subtasks=None):
         # Previously swallowed — the #1 reason a "stuck" session left no trace.
         logger.exception('persist listener crashed session=%s', sid)
     finally:
+        if hub_sub is not None:
+            hub_sub.close()
         with _lock:
             _listeners.pop(sid, None)
 

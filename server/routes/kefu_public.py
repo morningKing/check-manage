@@ -5,13 +5,16 @@ import logging
 import os
 import secrets
 import threading
+import time
 import queue as _queue
 from flask import Blueprint, request, jsonify, Response, stream_with_context, send_file
 from db import get_db
 from utils import kefu_repo
 from utils import kefu_event_bus
+from utils import opencode_event_hub
 from utils.rate_limit import RateLimiter
 from utils.opencode_client import OpenCodeClient
+from utils.sse_guard import ping_frame
 
 
 def _oc_client(platform_sid: str):
@@ -51,6 +54,19 @@ _sse_lock = threading.Lock()
 MAX_HUMAN_SSE_PER_VISITOR = 2   # 人工事件流独立上限，不占 OpenCode 流配额
 HUMAN_SSE_HEARTBEAT = 20        # 秒，心跳保活 + 探测断连
 _human_sse_active: dict = {}
+
+# 访客 AI 事件流：与聊天 SSE 一致的心跳 / 最大寿命 / 上游取消。
+# 此前直接 for ... in client.subscribe_events() 常驻：无 ping、无寿命、
+# 无 read_timeout，访客断连/长期停留会无限占用 OpenCode /event 监听器。
+try:
+    KEFU_SSE_PING_SEC = float(os.getenv('AI_KEFU_SSE_PING_SEC', '') or 15)
+except ValueError:
+    KEFU_SSE_PING_SEC = 15.0
+try:
+    KEFU_SSE_MAX_LIFETIME_SEC = float(
+        os.getenv('AI_KEFU_SSE_MAX_LIFETIME_SEC', '') or 300)
+except ValueError:
+    KEFU_SSE_MAX_LIFETIME_SEC = 300.0
 
 
 def _format_sse(event, data):
@@ -327,8 +343,27 @@ def events(sid):
         def generate():
             logger.info('kefu sse open session=%s oc=%s', sid, oc_sid)
             state = new_state()
+            hub_sub = None
             try:
-                for evt in client.subscribe_events(directory=sess[4]):
+                q = _queue.Queue()
+                hub_sub = opencode_event_hub.subscribe(
+                    client, sess[4], out_queue=q)
+                deadline = time.monotonic() + KEFU_SSE_MAX_LIFETIME_SEC
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        logger.info('kefu sse max lifetime reached session=%s', sid)
+                        return
+                    try:
+                        evt = q.get(timeout=min(KEFU_SSE_PING_SEC, remaining))
+                    except _queue.Empty:
+                        if time.monotonic() >= deadline:
+                            logger.info('kefu sse max lifetime reached session=%s', sid)
+                            return
+                        yield ping_frame()
+                        continue
+                    if evt is None:
+                        return
                     etype = evt.get('event', '')
                     props = (evt.get('data') or {}).get('properties') or {}
                     ev_sid = event_session_id(props)
@@ -345,6 +380,8 @@ def events(sid):
                 logger.exception('kefu sse stream error session=%s oc=%s', sid, oc_sid)
                 return
             finally:
+                if hub_sub is not None:
+                    hub_sub.close()
                 _sse_release(sse_key)
                 _sse_release_ip(ip_key)
                 logger.info('kefu sse closed session=%s', sid)

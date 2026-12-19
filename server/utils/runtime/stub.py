@@ -158,7 +158,8 @@ class StubClient:
         return {'vcs': None, 'worktree': ''}
 
     # ---- 事件总线 ----
-    def subscribe_events(self, directory: str = '', read_timeout=None):
+    def subscribe_events(self, directory: str = '', read_timeout=None,
+                         stop_event=None, on_response=None):
         """按 directory 过滤的事件流；晚订阅不重放（对齐 OpenCode 语义）。
 
         Yield {'event': <type>, 'data': {'type': <type>, 'properties': {...}}}，
@@ -166,6 +167,7 @@ class StubClient:
         为 apply_event 的路由键，由 _emit 统一写入。read_timeout 语义对齐
         OpenCode /event：连续无事件超过该秒数即结束流（消费方通常是
         chat_persist 监听线程，靠它从"回合事件已错过"的饿死态退出）。
+        stop_event/on_response 为共享 hub 的取消钩子（stub 无 HTTP response）。
         """
         q: queue.SimpleQueue = queue.SimpleQueue()
         with self._lock:
@@ -174,6 +176,8 @@ class StubClient:
             else time.monotonic() + float(read_timeout)
         try:
             while True:
+                if stop_event is not None and stop_event.is_set():
+                    return
                 try:
                     etype, props = q.get(timeout=0.5)
                 except queue.Empty:
