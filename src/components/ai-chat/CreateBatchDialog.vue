@@ -103,6 +103,19 @@
       </div>
 
       <div class="row">
+        <label>完成 Webhook <span style="color:var(--el-text-color-placeholder);font-size:11px">（可选 · 批任务进入终态 completed/partial/failed 时主动 POST 通知该 URL；可配置 HMAC-SHA256 签名密钥）</span></label>
+        <ElInput v-model="callbackUrl" data-test="callback-url" clearable
+                 placeholder="https://example.com/webhook（留空=不回调）" />
+        <ElInput v-model="callbackSecret" data-test="callback-secret"
+                 type="password" show-password autocomplete="new-password"
+                 placeholder="签名密钥（可选 · 留空则回调不携带签名）" style="margin-top:6px" />
+        <div style="color:var(--el-text-color-placeholder);font-size:11px;margin-top:4px">
+          请求头 X-Webhook-Event: ai_batch_completed、X-Webhook-Timestamp、X-Webhook-Signature；
+          签名密钥只写不读，创建后不会再回显。
+        </div>
+      </div>
+
+      <div class="row">
         <label>子代理会话复用 <span style="color:var(--el-text-color-placeholder);font-size:11px">（可选 · 勾选的子代理在本任务内跨轮次续跑同一会话，保留历史上下文；气泡展开可分段查看）</span></label>
         <ElSelect v-model="reuseAgents" multiple filterable clearable data-test="reuse-select"
                   placeholder="选择需要复用会话的子代理（留空=不启用）" style="width:100%">
@@ -214,6 +227,9 @@ const subagentOptions = computed(() => subagentList.value)
 // 批并发上限（2026-10-27）：本批同时执行的子任务数，落 ai_execution_budgets；
 // null=不限（跟随全局并发 AI_BATCH_CONCURRENCY）
 const maxConcurrency = ref<number | null>(null)
+// 完成 Webhook（可选）：终态主动 POST；secret 仅用于 HMAC 签名且不回显
+const callbackUrl = ref<string>('')
+const callbackSecret = ref<string>('')
 
 /** M1.5:AI 提炼——只产出建议并预填表单,登记仍由用户点「创建」确认 */
 async function onExtract() {
@@ -348,6 +364,16 @@ function removeFailed(f: { id: number }) {
 
 async function submit() {
   if (!canCreate.value) return
+  const cbUrl = callbackUrl.value.trim()
+  const cbSecret = callbackSecret.value.trim()
+  if (cbUrl && !/^https?:\/\//.test(cbUrl)) {
+    ElMessage.error('Webhook URL 必须以 http:// 或 https:// 开头')
+    return
+  }
+  if (cbSecret && !cbUrl) {
+    ElMessage.warning('填写 Webhook 签名密钥前请先填写 Webhook URL')
+    return
+  }
   // 判官核对要点长度守卫:超长直接阻断(后端 validate_checks 同口径拒绝,前端先行拦截)
   if (gateEnabled.value && gateChecks.value.some(c => (c.rubric || '').length > 2000)) {
     ElMessage.error('判官核对要点超长（>2000 字）')
@@ -397,6 +423,8 @@ async function submit() {
       action_checks,
       subagent_reuse: reuseAgents.value.length ? reuseAgents.value : null,
       max_concurrency: maxConcurrency.value ?? null,
+      callback_url: cbUrl || null,
+      callback_secret: cbSecret || null,
       files: stagedFiles.value,
       // 引用门禁策略(2026-10-11 spec §8.2):启用门禁且选中才下发(后端键
       // gatePolicyId;undefined 键经 JSON 序列化自动剔除)
@@ -434,6 +462,8 @@ function reset() {
   gateChecks.value = []
   reuseAgents.value = []
   maxConcurrency.value = null
+  callbackUrl.value = ''
+  callbackSecret.value = ''
   stagedFiles.value = []
   saveAsTemplate.value = false
   templateName.value = ''

@@ -365,4 +365,42 @@ describe('CreateBatchDialog', () => {
     await flushPromises()
     expect(batchApi.createBatch).not.toHaveBeenCalled()
   })
+
+  it('完成 Webhook: submits callback_url/secret and blocks non-http(s) URL', async () => {
+    vi.mocked(batchApi.createBatch).mockClear()
+    vi.mocked(batchApi.createBatch).mockResolvedValue({
+      batch: { id: 'b', user_id: 'u', name: 'B', prompt: 'p',
+               template_id: null, agent: null, model: null, status: 'pending', total: 1,
+               done: 0, failed: 0, created_at: '', completed_at: null },
+      sessions: [],
+    })
+    const w = mount(CreateBatchDialog, {
+      props: { modelValue: true },
+      global: { stubs },
+    })
+    const testSecret = ['unit', 'webhook', crypto.randomUUID()].join('-')
+    await w.find('input[data-test="name"]').setValue('B')
+    await w.find('input[data-test="prompt"]').setValue('p')
+    await w.find('input[data-test="callback-url"]').setValue('https://hooks.example.test/cb')
+    await w.find('input[data-test="callback-secret"]').setValue(testSecret)
+    ;(w.vm as any).stagedFiles = [{ name: 'a', path: 'p' }]
+    await flushPromises()
+    await w.find('button[data-test="create-btn"]').trigger('click')
+    await flushPromises()
+    expect(batchApi.createBatch).toHaveBeenCalledWith(expect.objectContaining({
+      callback_url: 'https://hooks.example.test/cb',
+      callback_secret: testSecret,
+    }))
+
+    // 提交成功后表单已重置；非法协议 URL 必须被前端拦截
+    vi.mocked(batchApi.createBatch).mockClear()
+    await w.find('input[data-test="name"]').setValue('B2')
+    await w.find('input[data-test="prompt"]').setValue('p2')
+    await w.find('input[data-test="callback-url"]').setValue('ftp://hooks.example.test/cb')
+    ;(w.vm as any).stagedFiles = [{ name: 'a', path: 'p' }]
+    await flushPromises()
+    await w.find('button[data-test="create-btn"]').trigger('click')
+    await flushPromises()
+    expect(batchApi.createBatch).not.toHaveBeenCalled()
+  })
 })

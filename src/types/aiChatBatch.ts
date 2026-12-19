@@ -30,6 +30,9 @@ export interface AiChatBatch {
   /** 多模型列表(2026-10-27):≥2 个时子会话按 batch_seq 轮询分配(session.model),
    *  派发子会话快照优先、批级回退;model 列保留首模型兼容旧读者 */
   models?: string[] | null
+  /** 完成 Webhook 回调 URL（可选；批任务进入 completed/partial/failed 时 POST 通知）。
+   *  签名密钥 callback_secret 只写不读，接口不回显。 */
+  callback_url?: string | null
   status: BatchStatus
   total: number
   done: number

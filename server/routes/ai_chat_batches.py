@@ -95,6 +95,19 @@ def staging_upload():
     return jsonify({'name': filename, 'path': rel}), 201
 
 
+def _clean_opt_text(value) -> str | None:
+    text = (value if isinstance(value, str)
+            else ('' if value is None else str(value))).strip()
+    return text or None
+
+
+def _validate_callback_url(url: str | None) -> str | None:
+    """内部批任务完成回调 URL 校验：空合法，非空必须是 http(s) URL。"""
+    if url and not (url.startswith('http://') or url.startswith('https://')):
+        return 'callback_url 必须是 http:// 或 https:// 开头的 URL'
+    return None
+
+
 @ai_chat_batches_bp.post('')
 @login_required
 def create():
@@ -119,6 +132,13 @@ def create():
     path_err = validate_staged_files(files, g.current_user['userId'])
     if path_err:
         return jsonify({'error': path_err}), 400
+
+    # 批任务完成 Webhook（可选）：进入终态时主动 POST 通知；与对外 API 同语义
+    callback_url = _clean_opt_text(body.get('callback_url'))
+    callback_secret = _clean_opt_text(body.get('callback_secret'))
+    url_err = _validate_callback_url(callback_url)
+    if url_err:
+        return jsonify({'error': url_err}), 400
 
     agent = (body.get('agent') or '').strip() or None
     model = (body.get('model') or '').strip() or None
@@ -190,7 +210,9 @@ def create():
                           gate_retry=bool(body.get('gate_retry')),
                           subagent_reuse=subagent_reuse or None,
                           models=models,
-                          api_key_id=api_key_id)
+                          api_key_id=api_key_id,
+                          callback_url=callback_url,
+                          callback_secret=callback_secret)
     # 并发上限在 notify 之前落库：worker 被唤醒后的首个 claim tick 就会读
     # 预算表，晚落会让首批子任务超上限被认领。create_batch 的 RETURNING 行
     # 不含预算子查询——落完重拉 detail，保证创建响应回显真实生效值
@@ -374,6 +396,19 @@ def update_config(batch_id):
     # 保存后再打开设置门禁就"消失"了。先校验再落库,校验失败不半更新。
     checks = None
     patch_kwargs = {}
+    # 完成回调字段（显式键哨兵语义；未传保留原值，兼容旧调用方与已有回调）
+    if 'callback_url' in body or 'callbackUrl' in body:
+        raw_cb = (body.get('callback_url') if 'callback_url' in body
+                  else body.get('callbackUrl'))
+        cb_url = _clean_opt_text(raw_cb)
+        url_err = _validate_callback_url(cb_url)
+        if url_err:
+            return jsonify({'error': url_err}), 400
+        patch_kwargs['callback_url'] = cb_url
+    if 'callback_secret' in body or 'callbackSecret' in body:
+        raw_cb_secret = (body.get('callback_secret') if 'callback_secret' in body
+                         else body.get('callbackSecret'))
+        patch_kwargs['callback_secret'] = _clean_opt_text(raw_cb_secret)
     if 'action_checks' in body:
         try:
             checks = agent_ledger.validate_checks(body.get('action_checks'))

@@ -167,3 +167,65 @@ describe('EditBatchConfigDialog pre 规则行 round-trip', () => {
     })
   })
 })
+
+describe('EditBatchConfigDialog 完成 Webhook', () => {
+  it('回填 callback_url,密钥不回显;保存可更新 URL/密钥,留空密钥保持不变,清空 URL 传 null', async () => {
+    updateBatchConfigMock.mockResolvedValue({ batch: {}, sessions: [] })
+    const secret = ['unit', 'webhook', crypto.randomUUID()].join('-')
+    const w = mount(EditBatchConfigDialog, {
+      props: {
+        modelValue: true,
+        batch: { ...baseBatch, callback_url: 'https://hooks.example.test/old' },
+      },
+      global: { stubs },
+    })
+    await flushPromises()
+    expect((w.vm as any).callbackUrl).toBe('https://hooks.example.test/old')
+    expect((w.vm as any).callbackSecret).toBe('')
+
+    const save = () => w.findAll('button').find(b => b.text().includes('保存'))!
+    await w.find('input[data-test="edit-callback-url"]')
+      .setValue('https://hooks.example.test/new')
+    await w.find('input[data-test="edit-callback-secret"]').setValue(secret)
+    await save().trigger('click')
+    await flushPromises()
+    expect(updateBatchConfigMock).toHaveBeenCalledTimes(1)
+    let body = updateBatchConfigMock.mock.calls[0][1] as Record<string, unknown>
+    expect(body.callback_url).toBe('https://hooks.example.test/new')
+    expect(body.callback_secret).toBe(secret)
+
+    // 密钥输入留空再次保存：只传 callback_url，后端保留已有密钥
+    updateBatchConfigMock.mockClear()
+    await w.find('input[data-test="edit-callback-secret"]').setValue('')
+    await save().trigger('click')
+    await flushPromises()
+    expect(updateBatchConfigMock).toHaveBeenCalledTimes(1)
+    body = updateBatchConfigMock.mock.calls[0][1] as Record<string, unknown>
+    expect(body.callback_url).toBe('https://hooks.example.test/new')
+    expect('callback_secret' in body).toBe(false)
+
+    // 清空 URL 保存：callback_url=null（后端同时清密钥）
+    updateBatchConfigMock.mockClear()
+    await w.find('input[data-test="edit-callback-url"]').setValue('')
+    await save().trigger('click')
+    await flushPromises()
+    expect(updateBatchConfigMock).toHaveBeenCalledTimes(1)
+    body = updateBatchConfigMock.mock.calls[0][1] as Record<string, unknown>
+    expect(body.callback_url).toBeNull()
+    expect('callback_secret' in body).toBe(false)
+  })
+
+  it('非法 Webhook URL 阻止保存', async () => {
+    const w = mount(EditBatchConfigDialog, {
+      props: { modelValue: true, batch: { ...baseBatch, callback_url: '' } },
+      global: { stubs },
+    })
+    await flushPromises()
+    await w.find('input[data-test="edit-callback-url"]')
+      .setValue('ftp://hooks.example.test/bad')
+    const save = w.findAll('button').find(b => b.text().includes('保存'))!
+    await save.trigger('click')
+    await flushPromises()
+    expect(updateBatchConfigMock).not.toHaveBeenCalled()
+  })
+})

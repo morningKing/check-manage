@@ -58,6 +58,9 @@ export function createBatch(body: {
   max_concurrency?: number | null
   /** 多模型列表(2026-10-27):≥2 个时子会话轮询分配;null/未传=单模型(用 model) */
   models?: string[] | null
+  /** 完成 Webhook（可选）：进入终态时 POST 该 URL；secret 用于 HMAC-SHA256 签名 */
+  callback_url?: string | null
+  callback_secret?: string | null
   files: StagedFile[]
 }) {
   return post<AiChatBatchDetail>('/ai/chat/batches', body)
@@ -145,6 +148,10 @@ export function updateBatchConfig(id: string, body: {
   max_concurrency?: number | null
   /** 多模型列表(2026-10-27):显式键哨兵——传了才更新,null=回到单模型 */
   models?: string[] | null
+  /** 完成 Webhook URL：显式传了才更新，null/空=清空回调（同时清密钥） */
+  callback_url?: string | null
+  /** 签名密钥：显式传了才更新；留空/不传保持已有密钥 */
+  callback_secret?: string | null
 }) {
   return patch<AiChatBatchDetail>(`/ai/chat/batches/${requireId(id)}`, body)
 }
