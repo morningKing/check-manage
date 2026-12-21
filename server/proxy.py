@@ -207,6 +207,13 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, '') or default)
+    except (TypeError, ValueError):
+        return default
+
+
 def _openapi_port() -> int:
     return _env_int('OPENAPI_PORT', OPENAPI_PORT_DEFAULT)
 
@@ -750,9 +757,20 @@ class ProxyHandler(SimpleHTTPRequestHandler):
 # （message 接口 pending 的服务端机制）。64 仍 < DB 池上限 72（见 db.py），
 # env BACKEND_THREADS 可覆盖。
 BACKEND_THREADS_DEFAULT = 64
+# Flask 主后端进程看门狗：运行中进程退出后自动拉起，避免 proxy 活着但
+# 全部 /api/* 因连不上 127.0.0.1:3001 返回 502。
+#   BACKEND_WATCHDOG_INTERVAL_SEC  探测周期秒，默认 3；0 = 关闭看门狗
+#   BACKEND_WATCHDOG_MAX_BACKOFF_SEC 连续快速崩溃的最大重启退避秒，默认 60
+#   BACKEND_WATCHDOG_STABLE_SEC    进程存活超过该秒数视为稳定，重置退避，默认 60
+BACKEND_WATCHDOG_INTERVAL_SEC = max(
+    0.0, _env_float('BACKEND_WATCHDOG_INTERVAL_SEC', 3.0))
+BACKEND_WATCHDOG_MAX_BACKOFF_SEC = max(
+    0.0, _env_float('BACKEND_WATCHDOG_MAX_BACKOFF_SEC', 60.0))
+BACKEND_WATCHDOG_STABLE_SEC = max(
+    0.0, _env_float('BACKEND_WATCHDOG_STABLE_SEC', 60.0))
 
 
-def start_backend():
+def start_backend(*, append_log: bool = False):
     """Start the Flask backend as a subprocess (production WSGI server).
 
     Uses waitress with a *bounded* thread pool instead of Werkzeug's unbounded
@@ -776,17 +794,26 @@ def start_backend():
     # Send stdout+stderr to a log file, NOT DEVNULL: a failed start (missing
     # 'waitress', DB down, port in use, import error) must be diagnosable rather
     # than vanishing silently. _report_dead_subprocess() surfaces this on failure.
-    log = open(BACKEND_LOG, 'w', encoding='utf-8', errors='replace')
-    proc = subprocess.Popen(
-        [sys.executable, '-c',
-         'import app; from waitress import serve; '
-         f'serve(app.app, host="0.0.0.0", port={_backend_port()}, threads={threads})'],
-        cwd=server_dir,
-        env=env,
-        creationflags=_NO_WINDOW,
-        stdout=log,
-        stderr=subprocess.STDOUT,
-    )
+    # 自动重启用 append 保留首次崩溃栈（'w' 会把上一轮故障现场覆盖掉）。
+    log = open(BACKEND_LOG, 'a' if append_log else 'w',
+               encoding='utf-8', errors='replace')
+    try:
+        if append_log:
+            log.write(
+                f'\n===== backend respawn ({time.strftime("%Y-%m-%d %H:%M:%S")}) =====\n')
+            log.flush()
+        proc = subprocess.Popen(
+            [sys.executable, '-c',
+             'import app; from waitress import serve; '
+             f'serve(app.app, host="0.0.0.0", port={_backend_port()}, threads={threads})'],
+            cwd=server_dir,
+            env=env,
+            creationflags=_NO_WINDOW,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+    finally:
+        log.close()
     return proc
 
 
@@ -1144,6 +1171,115 @@ def _kill_tree(p):
 
 
 # ---------------------------------------------------------------------------
+# Flask 主后端进程看门狗（运行中崩溃自动拉起）
+# ---------------------------------------------------------------------------
+
+def _backend_restart_delay(consecutive_restarts: int,
+                           max_backoff: float = 60.0) -> float:
+    """连续崩溃时的重启延迟（纯函数，可单测）。
+
+    第 1 次立即拉起（0s），随后 1/2/5/10/30/60s 退避；封顶 max_backoff。
+    进程稳定运行超过 BACKEND_WATCHDOG_STABLE_SEC 会在调用方重置计数。
+    """
+    delays = (0.0, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0)
+    idx = min(max(0, int(consecutive_restarts) - 1), len(delays) - 1)
+    return min(delays[idx], max(0.0, float(max_backoff)))
+
+
+def _backend_watchdog_loop(backend_state, procs, *, stop_event=None,
+                           start_fn=None, wait_fn=None, interval=None,
+                           log_path=None, max_backoff=None, stable_sec=None):
+    """监看 Flask 主后端进程：poll() 发现退出 → 打印现场 → 自动重建。
+
+    - 进程存活时不访问 HTTP（只看 Popen.poll）；退出后按退避策略调用
+      start_backend(append_log=True) 并 wait_for_backend()；
+    - 重启后的新 Popen 追加到 procs（主线程 shutdown 会统一树杀，旧进程留在
+      procs 里也无害——shutdown 按 poll() 跳过已退出项）；
+    - fail-open：循环内异常只打印，不退出看门狗；
+    - stop_event 置位后不再重启，供 proxy 正常退出时收口。
+
+    设计边界：只处理进程退出（崩溃/被杀），不做 HTTP 健康检查；后端进程
+    活着但内部卡死不在此看门狗职责内。
+    """
+    interval = BACKEND_WATCHDOG_INTERVAL_SEC if interval is None else interval
+    if interval <= 0:
+        return
+    stop = stop_event if stop_event is not None else threading.Event()
+    start_fn = start_fn or (lambda: start_backend(append_log=True))
+    wait_fn = wait_fn or (lambda: wait_for_backend(BACKEND_URL))
+    log_path = log_path or BACKEND_LOG
+    max_backoff = (BACKEND_WATCHDOG_MAX_BACKOFF_SEC
+                   if max_backoff is None else max_backoff)
+    stable_sec = (BACKEND_WATCHDOG_STABLE_SEC
+                  if stable_sec is None else stable_sec)
+    consecutive = 0
+
+    while not stop.wait(interval):
+        try:
+            proc = backend_state.get('proc')
+            if proc is None:
+                continue
+            code = proc.poll()
+            if code is None:
+                uptime = time.monotonic() - backend_state.get(
+                    'started_at', time.monotonic())
+                if uptime >= stable_sec:
+                    consecutive = 0
+                continue
+
+            pid = getattr(proc, 'pid', '?')
+            uptime = max(0.0, time.monotonic() - backend_state.get(
+                'started_at', time.monotonic()))
+            if uptime >= stable_sec:
+                consecutive = 0
+            consecutive += 1
+            delay = _backend_restart_delay(consecutive, max_backoff)
+            print(f'\n[Backend] 检测到后端进程退出 (pid={pid}, exit={code}, '
+                  f'uptime={uptime:.0f}s, 第 {consecutive} 次自动重启)'
+                  f'{"，" + str(round(delay, 1)) + "s 后拉起" if delay > 0 else "，立即拉起"}',
+                  flush=True)
+            tail = _read_tail(log_path, n=30)
+            if tail.strip():
+                print('       ----- proxy-backend.log (崩溃前尾部) -----', flush=True)
+                for line in tail.rstrip().splitlines():
+                    print(f'       | {line}', flush=True)
+            if delay > 0 and stop.wait(delay):
+                return
+            if stop.is_set():
+                return
+
+            new_proc = start_fn()
+            if stop.is_set():
+                # 关停竞态：刚拉起就遇到 proxy 退出，别留孤儿
+                try:
+                    _kill_tree(new_proc)
+                except Exception:  # noqa: BLE001
+                    pass
+                return
+            backend_state['proc'] = new_proc
+            backend_state['started_at'] = time.monotonic()
+            procs.append(new_proc)
+            try:
+                ok = bool(wait_fn())
+            except Exception as e:  # noqa: BLE001
+                ok = False
+                print(f'[Backend] 自动重启后探活异常：{type(e).__name__}: {e}',
+                      flush=True)
+            if stop.is_set():
+                return
+            if ok:
+                print(f'[Backend] 自动重启成功 (pid={getattr(new_proc, "pid", "?")})',
+                      flush=True)
+            else:
+                print(f'[Backend] 自动重启已拉起但未在等待窗内就绪 '
+                      f'(pid={getattr(new_proc, "pid", "?")}, 继续观察；'
+                      f'详情见 {log_path})', flush=True)
+        except Exception as e:  # noqa: BLE001 —— fail-open：看门狗自身不能死
+            print(f'[Backend] watchdog 异常（忽略，下轮重试）：'
+                  f'{type(e).__name__}: {e}', flush=True)
+
+
+# ---------------------------------------------------------------------------
 # 行为指纹自动释放（prestart_cleanup 第②步「父存活身份不明」的归属确认）
 # ---------------------------------------------------------------------------
 # 「父存活身份不明」的端口占用者从进程系谱认不出归属：venv trampoline /
@@ -1460,6 +1596,9 @@ def main():
 
     # Subprocesses we manage; killed on shutdown (OpenCode is NOT one of them).
     procs = []
+    backend_state = {}
+    backend_watchdog_stop = threading.Event()
+    backend_watchdog_thread = None
 
     # Start Flask backend
     print('[1/5] Starting backend (Flask) ...', flush=True)
@@ -1477,6 +1616,23 @@ def main():
     else:
         print(f'       [WARN] Backend slow to respond but still running; '
               f'see {BACKEND_LOG}', flush=True)
+
+    # 运行中后端进程退出 → 自动拉起（所有 /api/* 依赖它，挂掉即全站 502）。
+    backend_state.update({'proc': backend_proc,
+                          'started_at': time.monotonic()})
+    if BACKEND_WATCHDOG_INTERVAL_SEC > 0:
+        backend_watchdog_thread = threading.Thread(
+            target=_backend_watchdog_loop,
+            args=(backend_state, procs),
+            kwargs={'stop_event': backend_watchdog_stop},
+            daemon=True, name='backend-watchdog')
+        backend_watchdog_thread.start()
+        print(f'       Backend watchdog enabled (interval='
+              f'{BACKEND_WATCHDOG_INTERVAL_SEC:g}s, auto-restart on exit)',
+              flush=True)
+    else:
+        print('       [WARN] Backend watchdog disabled '
+              '(BACKEND_WATCHDOG_INTERVAL_SEC=0)', flush=True)
 
     # 对外 AI 接口独立进程（OPENAPI_SPLIT=1）：归在步骤 1（主后端）名下，不新增步骤编号——
     # [N/5] 标记被单测 / E2E / 提示文案 / 运行手册同时依赖。失败不致命：/api/v1 的
@@ -1581,7 +1737,11 @@ def main():
     def shutdown(sig=None, frame=None):
         print('\n[Shutdown] Stopping services...', flush=True)
         try:
-            for p in procs:
+            backend_watchdog_stop.set()
+            if backend_watchdog_thread is not None \
+                    and backend_watchdog_thread.is_alive():
+                backend_watchdog_thread.join(timeout=2.0)
+            for p in list(procs):
                 if p is None or p.poll() is not None:
                     continue
                 _kill_tree(p)   # 杀整棵树：孙子进程（multiprocessing）不留孤儿
@@ -1593,7 +1753,7 @@ def main():
             shutdown_thread.start()
 
             # Wait for each managed process to terminate (with timeout)
-            for p in procs:
+            for p in list(procs):
                 if p is None:
                     continue
                 try:
