@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1840" height="855" viewBox="0 0 1840 855" role="img" aria-label="批任务相关辅助线程生命周期">
+<svg xmlns="http://www.w3.org/2000/svg" width="1840" height="863" viewBox="0 0 1840 863" role="img" aria-label="批任务相关辅助线程生命周期">
   <defs>
     <style>
       text { font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", Arial, sans-serif; }
@@ -13,6 +13,7 @@
       .boxline { font-size: 11.5px; fill: #334155; }
       .looplabel { font-size: 11px; fill: #64748b; }
       .note { font-size: 11.5px; fill: #64748b; }
+      .kindbadge { font-size: 10.5px; font-weight: 700; }
     </style>
     <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/>
@@ -21,21 +22,23 @@
       <path d="M 0 0 L 10 5 L 0 10 z" fill="#b91c1c"/>
     </marker>
   </defs>
-  <rect x="0" y="0" width="1840" height="855" fill="#ffffff"/>
+  <rect x="0" y="0" width="1840" height="863" fill="#ffffff"/>
   <text x="34" y="42" class="title" >批任务相关辅助线程生命周期（交互持久化 + 完成回调）</text>
-<text x="34" y="66" class="subtitle" >与批子会话执行/查看侧互补；除 chat_persist listener 为交互会话专用外，其余按批次/全局触发。</text>
+<text x="34" y="66" class="subtitle" >生命周期分类：深蓝=进程级常驻/交互回合；紫=瞬时；除 chat_persist listener 为交互会话专用外，其余按批次/全局触发。</text>
 <rect x="34" y="79" width="16" height="16" rx="3" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
 <text x="56" y="92" class="legend" >交互持久化</text>
 <rect x="180" y="79" width="16" height="16" rx="3" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
 <text x="202" y="92" class="legend" >批次完成回调（outbox / 回退）</text>
 <rect x="450" y="79" width="16" height="16" rx="3" fill="#fef2f2" stroke="#fecaca" stroke-width="1.4"/>
 <text x="472" y="92" class="legend" >退出/异常</text>
-<rect x="34" y="116" width="330" height="194" rx="10" fill="#f8fafc" stroke="#bfdbfe" stroke-width="1.4"/>
-<rect x="34" y="116" width="6" height="194" rx="3" fill="#2563eb"/>
+<rect x="34" y="116" width="330" height="196" rx="10" fill="#f8fafc" stroke="#bfdbfe" stroke-width="1.4"/>
+<rect x="34" y="116" width="6" height="196" rx="3" fill="#2563eb"/>
 <text x="52" y="142" class="lanename" fill="#2563eb">chat_persist listener</text>
-<text x="52" y="163" class="lanemeta" >数量：按活跃交互回合（1/sid）</text>
-<text x="52" y="179" class="lanemeta" >线程名：Thread-*（target=_listener_thread）</text>
-<text x="52" y="195" class="lanemeta" >角色：交互会话持久化，批子会话不使用</text>
+<rect x="52" y="151" width="75.5" height="20" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="1.1"/>
+<text x="89.75" y="165" class="kindbadge" fill="#2563eb" text-anchor="middle">交互回合级</text>
+<text x="52" y="189" class="lanemeta" >数量：按活跃交互回合（1/sid）</text>
+<text x="52" y="205" class="lanemeta" >线程名：Thread-*（target=_listener_thread）</text>
+<text x="52" y="221" class="lanemeta" >角色：交互会话持久化，批子会话不使用</text>
 <rect x="420" y="130" width="210" height="86" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
 <rect x="420" y="130" width="5" height="86" rx="2" fill="#2563eb"/>
 <text x="434" y="151" class="boxtitle" fill="#2563eb">触发 ensure_listener(sid)</text>
@@ -74,104 +77,110 @@
 <text x="1027.5" y="247" class="looplabel" text-anchor="middle">等待下一条事件（循环）</text>
 <text x="450" y="266" class="note" >异常：记录 persist listener crashed 日志 → finally close Hub 订阅 / pop 注册表；读超时/空闲结束同样退出</text>
 <text x="450" y="290" class="note" >注意：批子会话由 batch_engine 唯一落库，查看其 SSE 不会创建此 listener（sse_events 中 not sess[5] 跳过兜底持久化）</text>
-<rect x="34" y="322" width="330" height="187" rx="10" fill="#f8fafc" stroke="#ddd6fe" stroke-width="1.4"/>
-<rect x="34" y="322" width="6" height="187" rx="3" fill="#6d28d9"/>
-<text x="52" y="348" class="lanename" fill="#6d28d9">outbox-delivery</text>
-<text x="52" y="369" class="lanemeta" >数量：0/1（按需启动）</text>
-<text x="52" y="385" class="lanemeta" >角色：批次完成回调投递</text>
-<text x="52" y="401" class="lanemeta" >默认 outbox 开启；非子会话线程</text>
-<rect x="420" y="336" width="205" height="103" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
-<rect x="420" y="336" width="5" height="103" rx="2" fill="#6d28d9"/>
-<text x="434" y="357" class="boxtitle" fill="#6d28d9">按需启动</text>
-<text x="434" y="376" class="boxline" >批次终态写入 outbox 后</text>
-<text x="434" y="393" class="boxline" >OutboxDeliveryLoop.start()</text>
-<text x="434" y="410" class="boxline" >抢 delivery 实例租约</text>
-<rect x="675" y="336" width="265" height="103" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
-<rect x="675" y="336" width="5" height="103" rx="2" fill="#6d28d9"/>
-<text x="689" y="357" class="boxtitle" fill="#6d28d9">投递循环（每 5s）</text>
-<text x="689" y="376" class="boxline" >drain_due_once()</text>
-<text x="689" y="393" class="boxline" >读 ai_delivery_outbox 待投递行</text>
-<text x="689" y="410" class="boxline" >HMAC 签名 POST 回调 URL</text>
-<text x="689" y="427" class="boxline" >失败按退避重试（最多 8 次）</text>
-<rect x="990" y="336" width="230" height="103" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
-<rect x="990" y="336" width="5" height="103" rx="2" fill="#6d28d9"/>
-<text x="1004" y="357" class="boxtitle" fill="#6d28d9">周期续租</text>
-<text x="1004" y="376" class="boxline" >execution_lease.heartbeat</text>
-<text x="1004" y="393" class="boxline" >delivery lease 心跳</text>
-<text x="1004" y="410" class="boxline" >保持单实例投递</text>
-<rect x="1270" y="336" width="245" height="103" rx="10" fill="#fef2f2" stroke="#fecaca" stroke-width="1.4" stroke-dasharray="5,4"/>
-<rect x="1270" y="336" width="5" height="103" rx="2" fill="#b91c1c"/>
-<text x="1284" y="357" class="boxtitle" fill="#b91c1c">退出路径</text>
-<text x="1284" y="376" class="boxline" >stop() 或 lease lost</text>
-<text x="1284" y="393" class="boxline" >break 出循环</text>
-<text x="1284" y="410" class="boxline" >清理并释放 delivery lease</text>
-<path d="M 625 387.5 L 673 387.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 940 387.5 L 988 387.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 1220 387.5 L 1268 387.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 773.5 439 L 773.5 455 L 841.5 455 L 841.5 439" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<text x="807.5" y="470" class="looplabel" text-anchor="middle">每 5s 继续投递与续租循环</text>
-<text x="450" y="489" class="note" >首次抢不到 delivery 租约时，不直接失败：转由 outbox-delivery-lease-retry 线程每 5s 重试（见下一条泳道）</text>
-<rect x="34" y="521" width="330" height="130" rx="10" fill="#f8fafc" stroke="#ddd6fe" stroke-width="1.4"/>
-<rect x="34" y="521" width="6" height="130" rx="3" fill="#6d28d9"/>
-<text x="52" y="547" class="lanename" fill="#6d28d9">outbox-delivery-lease-retry</text>
-<text x="52" y="568" class="lanemeta" >数量：0/1（仅启动抢租失败）</text>
-<text x="52" y="584" class="lanemeta" >角色：outbox 实例租约抢占重试</text>
-<rect x="420" y="535" width="230" height="70" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
-<rect x="420" y="535" width="5" height="70" rx="2" fill="#6d28d9"/>
-<text x="434" y="556" class="boxtitle" fill="#6d28d9">启动 acquire 失败</text>
-<text x="434" y="575" class="boxline" >旧实例租约未过期</text>
-<text x="434" y="592" class="boxline" >创建 daemon 重试线程</text>
-<rect x="700" y="535" width="240" height="70" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
-<rect x="700" y="535" width="5" height="70" rx="2" fill="#6d28d9"/>
-<text x="714" y="556" class="boxtitle" fill="#6d28d9">每 5s 重试</text>
-<text x="714" y="575" class="boxline" >execution_lease.acquire</text>
-<text x="714" y="592" class="boxline" >lease_key=&quot;delivery&quot;</text>
-<rect x="990" y="535" width="250" height="70" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
-<rect x="990" y="535" width="5" height="70" rx="2" fill="#6d28d9"/>
-<text x="1004" y="556" class="boxtitle" fill="#6d28d9">抢到租约</text>
-<text x="1004" y="575" class="boxline" >启动 outbox-delivery 主循环</text>
-<text x="1004" y="592" class="boxline" >持有 delivery lease</text>
-<rect x="1290" y="535" width="180" height="70" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
-<rect x="1290" y="535" width="5" height="70" rx="2" fill="#334155"/>
-<text x="1304" y="556" class="boxtitle" fill="#334155">本线程退出</text>
-<text x="1304" y="575" class="boxline" >retry 线程结束</text>
-<path d="M 650 570.0 L 698 570.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 940 570.0 L 988 570.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 1240 570.0 L 1288 570.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 786.0 605 L 786.0 621 L 854.0 621 L 854.0 605" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<text x="820.0" y="636" class="looplabel" text-anchor="middle">仍失败则继续 5s 重试</text>
-<rect x="34" y="663" width="330" height="136" rx="10" fill="#f8fafc" stroke="#ddd6fe" stroke-width="1.4"/>
-<rect x="34" y="663" width="6" height="136" rx="3" fill="#6d28d9"/>
-<text x="52" y="689" class="lanename" fill="#6d28d9">直发 Webhook 线程</text>
-<text x="52" y="710" class="lanemeta" >数量：批次终态瞬时 0/1</text>
-<text x="52" y="726" class="lanemeta" >线程名：Thread-*（_notify_callback）</text>
-<text x="52" y="742" class="lanemeta" >仅 AI_DELIVERY_OUTBOX_ENABLED=0 的回退路径</text>
-<rect x="420" y="677" width="265" height="86" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
-<rect x="420" y="677" width="5" height="86" rx="2" fill="#6d28d9"/>
-<text x="434" y="698" class="boxtitle" fill="#6d28d9">触发条件（同时满足）</text>
-<text x="434" y="717" class="boxline" >默认 outbox 关闭</text>
-<text x="434" y="734" class="boxline" >AI_DELIVERY_OUTBOX_ENABLED=0</text>
-<text x="434" y="751" class="boxline" >批次终态且配置 callback_url</text>
-<rect x="740" y="677" width="245" height="86" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
-<rect x="740" y="677" width="5" height="86" rx="2" fill="#6d28d9"/>
-<text x="754" y="698" class="boxtitle" fill="#6d28d9">创建一次性 daemon 线程</text>
-<text x="754" y="717" class="boxline" >_notify_callback → _fire</text>
-<text x="754" y="734" class="boxline" >不阻塞 dispatcher/执行线程</text>
-<text x="754" y="751" class="boxline" >避免慢回调卡住批并发</text>
-<rect x="1040" y="677" width="270" height="86" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
-<rect x="1040" y="677" width="5" height="86" rx="2" fill="#6d28d9"/>
-<text x="1054" y="698" class="boxtitle" fill="#6d28d9">签名 POST + 重试</text>
-<text x="1054" y="717" class="boxline" >webhook_engine._fire_single_webhook</text>
-<text x="1054" y="734" class="boxline" >30s timeout × 重试 3</text>
-<text x="1054" y="751" class="boxline" >payload: ai_batch_completed</text>
-<rect x="1355" y="677" width="190" height="86" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
-<rect x="1355" y="677" width="5" height="86" rx="2" fill="#334155"/>
-<text x="1369" y="698" class="boxtitle" fill="#334155">完成即退出</text>
-<text x="1369" y="717" class="boxline" >成功或重试耗尽</text>
-<text x="1369" y="734" class="boxline" >daemon 线程结束</text>
-<path d="M 685 720.0 L 738 720.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 985 720.0 L 1038 720.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 1310 720.0 L 1353 720.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<text x="450" y="779" class="note" >说明：该线程是“批次级”回调，不是每个子会话线程；默认 outbox 开启时由全局 outbox-delivery 负责，不创建此直发线程</text>
-<text x="34" y="827" class="note" >注：辅助线程数量同样受部署配置（outbox 开关、回调配置、活跃交互会话数）影响；详见同目录运维文档。</text>
+<rect x="34" y="324" width="330" height="189" rx="10" fill="#f8fafc" stroke="#ddd6fe" stroke-width="1.4"/>
+<rect x="34" y="324" width="6" height="189" rx="3" fill="#6d28d9"/>
+<text x="52" y="350" class="lanename" fill="#6d28d9">outbox-delivery</text>
+<rect x="52" y="359" width="75.5" height="20" rx="10" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.1"/>
+<text x="89.75" y="373" class="kindbadge" fill="#1d4ed8" text-anchor="middle">进程级常驻</text>
+<text x="52" y="397" class="lanemeta" >数量：0/1（outbox 开启常驻）</text>
+<text x="52" y="413" class="lanemeta" >角色：批次完成回调投递</text>
+<text x="52" y="429" class="lanemeta" >默认 outbox 开启；非子会话线程</text>
+<rect x="420" y="338" width="205" height="103" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
+<rect x="420" y="338" width="5" height="103" rx="2" fill="#6d28d9"/>
+<text x="434" y="359" class="boxtitle" fill="#6d28d9">按需启动</text>
+<text x="434" y="378" class="boxline" >批次终态写入 outbox 后</text>
+<text x="434" y="395" class="boxline" >OutboxDeliveryLoop.start()</text>
+<text x="434" y="412" class="boxline" >抢 delivery 实例租约</text>
+<rect x="675" y="338" width="265" height="103" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
+<rect x="675" y="338" width="5" height="103" rx="2" fill="#6d28d9"/>
+<text x="689" y="359" class="boxtitle" fill="#6d28d9">投递循环（每 5s）</text>
+<text x="689" y="378" class="boxline" >drain_due_once()</text>
+<text x="689" y="395" class="boxline" >读 ai_delivery_outbox 待投递行</text>
+<text x="689" y="412" class="boxline" >HMAC 签名 POST 回调 URL</text>
+<text x="689" y="429" class="boxline" >失败按退避重试（最多 8 次）</text>
+<rect x="990" y="338" width="230" height="103" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
+<rect x="990" y="338" width="5" height="103" rx="2" fill="#6d28d9"/>
+<text x="1004" y="359" class="boxtitle" fill="#6d28d9">周期续租</text>
+<text x="1004" y="378" class="boxline" >execution_lease.heartbeat</text>
+<text x="1004" y="395" class="boxline" >delivery lease 心跳</text>
+<text x="1004" y="412" class="boxline" >保持单实例投递</text>
+<rect x="1270" y="338" width="245" height="103" rx="10" fill="#fef2f2" stroke="#fecaca" stroke-width="1.4" stroke-dasharray="5,4"/>
+<rect x="1270" y="338" width="5" height="103" rx="2" fill="#b91c1c"/>
+<text x="1284" y="359" class="boxtitle" fill="#b91c1c">退出路径</text>
+<text x="1284" y="378" class="boxline" >stop() 或 lease lost</text>
+<text x="1284" y="395" class="boxline" >break 出循环</text>
+<text x="1284" y="412" class="boxline" >清理并释放 delivery lease</text>
+<path d="M 625 389.5 L 673 389.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 940 389.5 L 988 389.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 1220 389.5 L 1268 389.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 773.5 441 L 773.5 457 L 841.5 457 L 841.5 441" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<text x="807.5" y="472" class="looplabel" text-anchor="middle">每 5s 继续投递与续租循环</text>
+<text x="450" y="491" class="note" >首次抢不到 delivery 租约时，不直接失败：转由 outbox-delivery-lease-retry 线程每 5s 重试（见下一条泳道）</text>
+<rect x="34" y="525" width="330" height="132" rx="10" fill="#f8fafc" stroke="#ddd6fe" stroke-width="1.4"/>
+<rect x="34" y="525" width="6" height="132" rx="3" fill="#6d28d9"/>
+<text x="52" y="551" class="lanename" fill="#6d28d9">outbox-delivery-lease-retry</text>
+<rect x="52" y="560" width="64.0" height="20" rx="10" fill="#ede9fe" stroke="#6d28d9" stroke-width="1.1"/>
+<text x="84.0" y="574" class="kindbadge" fill="#6d28d9" text-anchor="middle">启动瞬时</text>
+<text x="52" y="598" class="lanemeta" >数量：0/1（仅启动抢租失败）</text>
+<text x="52" y="614" class="lanemeta" >角色：outbox 实例租约抢占重试</text>
+<rect x="420" y="539" width="230" height="70" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
+<rect x="420" y="539" width="5" height="70" rx="2" fill="#6d28d9"/>
+<text x="434" y="560" class="boxtitle" fill="#6d28d9">启动 acquire 失败</text>
+<text x="434" y="579" class="boxline" >旧实例租约未过期</text>
+<text x="434" y="596" class="boxline" >创建 daemon 重试线程</text>
+<rect x="700" y="539" width="240" height="70" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
+<rect x="700" y="539" width="5" height="70" rx="2" fill="#6d28d9"/>
+<text x="714" y="560" class="boxtitle" fill="#6d28d9">每 5s 重试</text>
+<text x="714" y="579" class="boxline" >execution_lease.acquire</text>
+<text x="714" y="596" class="boxline" >lease_key=&quot;delivery&quot;</text>
+<rect x="990" y="539" width="250" height="70" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
+<rect x="990" y="539" width="5" height="70" rx="2" fill="#6d28d9"/>
+<text x="1004" y="560" class="boxtitle" fill="#6d28d9">抢到租约</text>
+<text x="1004" y="579" class="boxline" >启动 outbox-delivery 主循环</text>
+<text x="1004" y="596" class="boxline" >持有 delivery lease</text>
+<rect x="1290" y="539" width="180" height="70" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
+<rect x="1290" y="539" width="5" height="70" rx="2" fill="#334155"/>
+<text x="1304" y="560" class="boxtitle" fill="#334155">本线程退出</text>
+<text x="1304" y="579" class="boxline" >retry 线程结束</text>
+<path d="M 650 574.0 L 698 574.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 940 574.0 L 988 574.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 1240 574.0 L 1288 574.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 786.0 609 L 786.0 625 L 854.0 625 L 854.0 609" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<text x="820.0" y="640" class="looplabel" text-anchor="middle">仍失败则继续 5s 重试</text>
+<rect x="34" y="669" width="330" height="138" rx="10" fill="#f8fafc" stroke="#ddd6fe" stroke-width="1.4"/>
+<rect x="34" y="669" width="6" height="138" rx="3" fill="#6d28d9"/>
+<text x="52" y="695" class="lanename" fill="#6d28d9">直发 Webhook 线程</text>
+<rect x="52" y="704" width="87.0" height="20" rx="10" fill="#ede9fe" stroke="#6d28d9" stroke-width="1.1"/>
+<text x="95.5" y="718" class="kindbadge" fill="#6d28d9" text-anchor="middle">批次终态瞬时</text>
+<text x="52" y="742" class="lanemeta" >数量：批次终态瞬时 0/1</text>
+<text x="52" y="758" class="lanemeta" >线程名：Thread-*（_notify_callback）</text>
+<text x="52" y="774" class="lanemeta" >仅 AI_DELIVERY_OUTBOX_ENABLED=0 的回退路径</text>
+<rect x="420" y="683" width="265" height="86" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
+<rect x="420" y="683" width="5" height="86" rx="2" fill="#6d28d9"/>
+<text x="434" y="704" class="boxtitle" fill="#6d28d9">触发条件（同时满足）</text>
+<text x="434" y="723" class="boxline" >默认 outbox 关闭</text>
+<text x="434" y="740" class="boxline" >AI_DELIVERY_OUTBOX_ENABLED=0</text>
+<text x="434" y="757" class="boxline" >批次终态且配置 callback_url</text>
+<rect x="740" y="683" width="245" height="86" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
+<rect x="740" y="683" width="5" height="86" rx="2" fill="#6d28d9"/>
+<text x="754" y="704" class="boxtitle" fill="#6d28d9">创建一次性 daemon 线程</text>
+<text x="754" y="723" class="boxline" >_notify_callback → _fire</text>
+<text x="754" y="740" class="boxline" >不阻塞 dispatcher/执行线程</text>
+<text x="754" y="757" class="boxline" >避免慢回调卡住批并发</text>
+<rect x="1040" y="683" width="270" height="86" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
+<rect x="1040" y="683" width="5" height="86" rx="2" fill="#6d28d9"/>
+<text x="1054" y="704" class="boxtitle" fill="#6d28d9">签名 POST + 重试</text>
+<text x="1054" y="723" class="boxline" >webhook_engine._fire_single_webhook</text>
+<text x="1054" y="740" class="boxline" >30s timeout × 重试 3</text>
+<text x="1054" y="757" class="boxline" >payload: ai_batch_completed</text>
+<rect x="1355" y="683" width="190" height="86" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
+<rect x="1355" y="683" width="5" height="86" rx="2" fill="#334155"/>
+<text x="1369" y="704" class="boxtitle" fill="#334155">完成即退出</text>
+<text x="1369" y="723" class="boxline" >成功或重试耗尽</text>
+<text x="1369" y="740" class="boxline" >daemon 线程结束</text>
+<path d="M 685 726.0 L 738 726.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 985 726.0 L 1038 726.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 1310 726.0 L 1353 726.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<text x="450" y="785" class="note" >说明：该线程是“批次级”回调，不是每个子会话线程；默认 outbox 开启时由全局 outbox-delivery 负责，不创建此直发线程</text>
+<text x="34" y="835" class="note" >注：辅助线程数量同样受部署配置（outbox 开关、回调配置、活跃交互会话数）影响；详见同目录运维文档。</text>
 </svg>

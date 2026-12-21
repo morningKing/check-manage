@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1840" height="1792" viewBox="0 0 1840 1792" role="img" aria-label="批任务线程生命周期（执行侧 + 浏览器查看侧）">
+<svg xmlns="http://www.w3.org/2000/svg" width="1840" height="1808" viewBox="0 0 1840 1808" role="img" aria-label="批任务线程生命周期（执行侧 + 浏览器查看侧）">
   <defs>
     <style>
       text { font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", Arial, sans-serif; }
@@ -13,6 +13,7 @@
       .boxline { font-size: 11.5px; fill: #334155; }
       .looplabel { font-size: 11px; fill: #64748b; }
       .note { font-size: 11.5px; fill: #64748b; }
+      .kindbadge { font-size: 10.5px; font-weight: 700; }
     </style>
     <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/>
@@ -21,9 +22,9 @@
       <path d="M 0 0 L 10 5 L 0 10 z" fill="#b91c1c"/>
     </marker>
   </defs>
-  <rect x="0" y="0" width="1840" height="1792" fill="#ffffff"/>
+  <rect x="0" y="0" width="1840" height="1808" fill="#ffffff"/>
   <text x="34" y="42" class="title" >批任务线程生命周期（执行侧 + 浏览器查看侧）</text>
-<text x="34" y="66" class="subtitle" >线程 × 生命周期示意（非时间比例）。实线箭头=顺序/循环；虚线箭头=可选失败/分支路径；红框=退出或异常分支。</text>
+<text x="34" y="66" class="subtitle" >生命周期分类：深蓝=进程级常驻池；青绿=会话/工作区级；橙黄=执行/连接级；紫=瞬时事件级。箭头=阶段流转（非时间比例）。</text>
 <rect x="34" y="79" width="16" height="16" rx="3" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
 <text x="56" y="92" class="legend" >执行侧线程</text>
 <rect x="160" y="79" width="16" height="16" rx="3" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
@@ -35,12 +36,14 @@
 <text x="620" y="92" class="legend" >循环箭头：回到当前阶段继续等待下一次事件/轮询</text>
 <rect x="34" y="112" width="1772" height="32" rx="8" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
 <text x="48" y="134" class="panel" fill="#2563eb">A. 后台执行侧：每个执行中的批任务子会话（后端默认全局并发 3，来自 AI_BATCH_CONCURRENCY）</text>
-<rect x="34" y="154" width="330" height="146" rx="10" fill="#f8fafc" stroke="#bfdbfe" stroke-width="1.4"/>
-<rect x="34" y="154" width="6" height="146" rx="3" fill="#2563eb"/>
+<rect x="34" y="154" width="330" height="148" rx="10" fill="#f8fafc" stroke="#bfdbfe" stroke-width="1.4"/>
+<rect x="34" y="154" width="6" height="148" rx="3" fill="#2563eb"/>
 <text x="52" y="180" class="lanename" fill="#2563eb">batch-worker</text>
-<text x="52" y="201" class="lanemeta" >数量：1（全局常驻）</text>
-<text x="52" y="217" class="lanemeta" >角色：批任务 dispatcher</text>
-<text x="52" y="233" class="lanemeta" >start() 抢到实例租约后启动</text>
+<rect x="52" y="189" width="75.5" height="20" rx="10" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.1"/>
+<text x="89.75" y="203" class="kindbadge" fill="#1d4ed8" text-anchor="middle">进程级常驻</text>
+<text x="52" y="227" class="lanemeta" >数量：1（全局常驻）</text>
+<text x="52" y="243" class="lanemeta" >角色：批任务 dispatcher</text>
+<text x="52" y="259" class="lanemeta" >start() 抢到实例租约后启动</text>
 <rect x="420" y="168" width="160" height="86" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
 <rect x="420" y="168" width="5" height="86" rx="2" fill="#2563eb"/>
 <text x="434" y="189" class="boxtitle" fill="#2563eb">启动 / 租约</text>
@@ -77,306 +80,322 @@
 <path d="M 1335 211.0 L 1373 211.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
 <path d="M 1490.0 254 L 1490.0 270 L 715.0 270 L 715.0 254" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
 <text x="1102.5" y="285" class="looplabel" text-anchor="middle">下一 tick 回到等待；stop() 时退出并释放实例租约</text>
-<rect x="34" y="312" width="330" height="146" rx="10" fill="#f8fafc" stroke="#bfdbfe" stroke-width="1.4"/>
-<rect x="34" y="312" width="6" height="146" rx="3" fill="#2563eb"/>
-<text x="52" y="338" class="lanename" fill="#2563eb">batch-worker-lease</text>
-<text x="52" y="359" class="lanemeta" >数量：1（随 dispatcher 启动）</text>
-<text x="52" y="375" class="lanemeta" >角色：实例级租约续租</text>
-<rect x="420" y="326" width="205" height="86" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
-<rect x="420" y="326" width="5" height="86" rx="2" fill="#2563eb"/>
-<text x="434" y="347" class="boxtitle" fill="#2563eb">启动续租循环</text>
-<text x="434" y="366" class="boxline" >随 _start_with_lease 启动</text>
-<text x="434" y="383" class="boxline" >周期心跳 ai_batch_worker_leases</text>
-<rect x="675" y="326" width="250" height="86" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
-<rect x="675" y="326" width="5" height="86" rx="2" fill="#2563eb"/>
-<text x="689" y="347" class="boxtitle" fill="#2563eb">周期续租</text>
-<text x="689" y="366" class="boxline" >execution_lease.heartbeat</text>
-<text x="689" y="383" class="boxline" >成功 → 等待下一周期</text>
-<text x="689" y="400" class="boxline" >失败计数 +1</text>
-<rect x="975" y="326" width="240" height="86" rx="10" fill="#fef2f2" stroke="#fecaca" stroke-width="1.4" stroke-dasharray="5,4"/>
-<rect x="975" y="326" width="5" height="86" rx="2" fill="#b91c1c"/>
-<text x="989" y="347" class="boxtitle" fill="#b91c1c">连续 3 次失败</text>
-<text x="989" y="366" class="boxline" >认为实例租约丢失</text>
-<text x="989" y="383" class="boxline" >置 _stop + _wake</text>
-<text x="989" y="400" class="boxline" >停止 dispatcher 防双跑</text>
-<rect x="1265" y="326" width="195" height="86" rx="10" fill="#fef2f2" stroke="#fecaca" stroke-width="1.4"/>
-<rect x="1265" y="326" width="5" height="86" rx="2" fill="#b91c1c"/>
-<text x="1279" y="347" class="boxtitle" fill="#b91c1c">线程退出</text>
-<text x="1279" y="366" class="boxline" >while not stop 结束</text>
-<text x="1279" y="383" class="boxline" >不再续租</text>
-<path d="M 625 369.0 L 673 369.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 925 369.0 L 973 369.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 1215 369.0 L 1263 369.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 766.0 412 L 766.0 428 L 834.0 428 L 834.0 412" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<text x="800.0" y="443" class="looplabel" text-anchor="middle">成功则继续下一周期</text>
-<rect x="34" y="470" width="330" height="130" rx="10" fill="#f8fafc" stroke="#bfdbfe" stroke-width="1.4"/>
-<rect x="34" y="470" width="6" height="130" rx="3" fill="#2563eb"/>
-<text x="52" y="496" class="lanename" fill="#2563eb">batch-worker-lease-retry</text>
-<text x="52" y="517" class="lanemeta" >数量：0/1（仅抢租失败）</text>
-<text x="52" y="533" class="lanemeta" >角色：启动期抢实例租约重试</text>
-<rect x="420" y="484" width="205" height="70" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
-<rect x="420" y="484" width="5" height="70" rx="2" fill="#2563eb"/>
-<text x="434" y="505" class="boxtitle" fill="#2563eb">启动 acquire 失败</text>
-<text x="434" y="524" class="boxline" >旧实例租约 TTL 未过期</text>
-<text x="434" y="541" class="boxline" >创建 daemon 重试线程</text>
-<rect x="675" y="484" width="220" height="70" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
-<rect x="675" y="484" width="5" height="70" rx="2" fill="#2563eb"/>
-<text x="689" y="505" class="boxtitle" fill="#2563eb">每 5s 重试</text>
-<text x="689" y="524" class="boxline" >ACQUIRE_RETRY_SEC</text>
-<text x="689" y="541" class="boxline" >重新 acquire(batch, owner)</text>
-<rect x="945" y="484" width="225" height="70" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
-<rect x="945" y="484" width="5" height="70" rx="2" fill="#2563eb"/>
-<text x="959" y="505" class="boxtitle" fill="#2563eb">抢到租约</text>
-<text x="959" y="524" class="boxline" >启动 batch-worker</text>
-<text x="959" y="541" class="boxline" >启动 batch-worker-lease</text>
-<rect x="1220" y="484" width="190" height="70" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
-<rect x="1220" y="484" width="5" height="70" rx="2" fill="#334155"/>
-<text x="1234" y="505" class="boxtitle" fill="#334155">本线程退出</text>
-<text x="1234" y="524" class="boxline" >retry 循环结束</text>
-<path d="M 625 519.0 L 673 519.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 895 519.0 L 943 519.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 1170 519.0 L 1218 519.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 751.0 554 L 751.0 570 L 819.0 570 L 819.0 554" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<text x="785.0" y="585" class="looplabel" text-anchor="middle">失败继续等待 5s 重试（循环）；start() 直接抢到租约时本线程根本不创建</text>
-<rect x="34" y="612" width="330" height="187" rx="10" fill="#f8fafc" stroke="#bfdbfe" stroke-width="1.4"/>
-<rect x="34" y="612" width="6" height="187" rx="3" fill="#2563eb"/>
-<text x="52" y="638" class="lanename" fill="#2563eb">ThreadPoolExecutor-*</text>
-<text x="52" y="659" class="lanemeta" >数量：0~AI_BATCH_CONCURRENCY</text>
-<text x="52" y="675" class="lanemeta" >默认 3；懒创建、完成后复用</text>
-<text x="52" y="691" class="lanemeta" >角色：子会话完整执行</text>
-<rect x="420" y="626" width="160" height="103" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
-<rect x="420" y="626" width="5" height="103" rx="2" fill="#2563eb"/>
-<text x="434" y="647" class="boxtitle" fill="#2563eb">空闲 / 懒创建</text>
-<text x="434" y="666" class="boxline" >线程池 worker</text>
-<text x="434" y="683" class="boxline" >无任务时停队列</text>
-<text x="434" y="700" class="boxline" >线程保留复用</text>
-<rect x="620" y="626" width="185" height="103" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
-<rect x="620" y="626" width="5" height="103" rx="2" fill="#2563eb"/>
-<text x="634" y="647" class="boxtitle" fill="#2563eb">被 dispatcher 提交</text>
-<text x="634" y="666" class="boxline" >submit(_safe_run_one)</text>
-<text x="634" y="683" class="boxline" >每执行中子会话占 1 条</text>
-<text x="634" y="700" class="boxline" >同线程不并行多子会话</text>
-<rect x="845" y="626" width="255" height="103" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
-<rect x="845" y="626" width="5" height="103" rx="2" fill="#2563eb"/>
-<text x="859" y="647" class="boxtitle" fill="#2563eb">_run_one 前半段</text>
-<text x="859" y="666" class="boxline" >读上下文/门禁期望登记</text>
-<text x="859" y="683" class="boxline" >工作区/provision/技能/凭据</text>
-<text x="859" y="700" class="boxline" >建或复用 OC 会话 → send</text>
-<rect x="1140" y="626" width="270" height="103" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
-<rect x="1140" y="626" width="5" height="103" rx="2" fill="#2563eb"/>
-<text x="1154" y="647" class="boxtitle" fill="#2563eb">_await_finished 轮询</text>
-<text x="1154" y="666" class="boxline" >每 2s REST 查 OC 消息</text>
-<text x="1154" y="683" class="boxline" >取消/暂停/完成稳定窗</text>
-<text x="1154" y="700" class="boxline" >停滞/工具卡死/子代理作保</text>
-<text x="1154" y="717" class="boxline" >每 2.5s 增量持久化</text>
-<rect x="1450" y="626" width="350" height="103" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
-<rect x="1450" y="626" width="5" height="103" rx="2" fill="#2563eb"/>
-<text x="1464" y="647" class="boxtitle" fill="#2563eb">终态收尾 + 归还</text>
-<text x="1464" y="666" class="boxline" >写状态/消息/子任务/账本/用量</text>
-<text x="1464" y="683" class="boxline" >预算/checkpoint/诊断/通知</text>
-<text x="1464" y="700" class="boxline" >notify() 唤醒 dispatcher</text>
-<text x="1464" y="717" class="boxline" >finally 停心跳 → 回线程池</text>
-<path d="M 580 677.5 L 618 677.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 805 677.5 L 843 677.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 1100 677.5 L 1138 677.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 1410 677.5 L 1448 677.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 1625.0 729 L 1625.0 745 L 500.0 745 L 500.0 729" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<text x="1062.5" y="760" class="looplabel" text-anchor="middle">完成后线程回池，等待下一子会话复用；BatchWorker.stop 时池 shutdown</text>
-<text x="450" y="779" class="note" >异常：捕获记录 → finally 停心跳/移除 running/notify → 归还线程池</text>
-<rect x="34" y="811" width="330" height="146" rx="10" fill="#f8fafc" stroke="#ddd6fe" stroke-width="1.4"/>
-<rect x="34" y="811" width="6" height="146" rx="3" fill="#6d28d9"/>
-<text x="52" y="837" class="lanename" fill="#6d28d9">lease-hb-&lt;sid8&gt;</text>
-<text x="52" y="858" class="lanemeta" >数量：1/执行中子会话</text>
-<text x="52" y="874" class="lanemeta" >线程名：lease-hb-xxxxxxxx</text>
-<text x="52" y="890" class="lanemeta" >角色：子会话行租约续租</text>
-<rect x="420" y="825" width="195" height="86" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
-<rect x="420" y="825" width="5" height="86" rx="2" fill="#6d28d9"/>
-<text x="434" y="846" class="boxtitle" fill="#6d28d9">_run_one 启动</text>
-<text x="434" y="865" class="boxline" >_start_lease_heartbeat</text>
-<text x="434" y="882" class="boxline" >创建线程并登记 _heartbeats</text>
-<rect x="665" y="825" width="245" height="86" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
-<rect x="665" y="825" width="5" height="86" rx="2" fill="#6d28d9"/>
-<text x="679" y="846" class="boxtitle" fill="#6d28d9">周期续租（循环）</text>
-<text x="679" y="865" class="boxline" >间隔 min(20s, ttl/3) 下限 1s</text>
-<text x="679" y="882" class="boxline" >短 DB UPDATE 刷新</text>
-<text x="679" y="899" class="boxline" >heartbeat_at + lease_until</text>
-<rect x="960" y="825" width="235" height="86" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
-<rect x="960" y="825" width="5" height="86" rx="2" fill="#6d28d9"/>
-<text x="974" y="846" class="boxtitle" fill="#6d28d9">用于长阻塞阶段</text>
-<text x="974" y="865" class="boxline" >覆盖 create_session 120s</text>
-<text x="974" y="882" class="boxline" >门禁核对/收敛等等待</text>
-<text x="974" y="899" class="boxline" >校验 owner+fencing_token</text>
-<rect x="1245" y="825" width="230" height="86" rx="10" fill="#fef2f2" stroke="#fecaca" stroke-width="1.4" stroke-dasharray="5,4"/>
-<rect x="1245" y="825" width="5" height="86" rx="2" fill="#b91c1c"/>
-<text x="1259" y="846" class="boxtitle" fill="#b91c1c">续租失败 → 置位</text>
-<text x="1259" y="865" class="boxline" >lease_lost.set()</text>
-<text x="1259" y="882" class="boxline" >executor 静默放手</text>
-<text x="1259" y="899" class="boxline" >不 abort、不写过期终态</text>
-<rect x="1525" y="825" width="210" height="86" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
-<rect x="1525" y="825" width="5" height="86" rx="2" fill="#334155"/>
-<text x="1539" y="846" class="boxtitle" fill="#334155">finally 停止</text>
-<text x="1539" y="865" class="boxline" >_run_one finally stop</text>
-<text x="1539" y="882" class="boxline" >_safe_run_one 兜底 stop</text>
-<text x="1539" y="899" class="boxline" >线程退出</text>
-<path d="M 615 868.0 L 663 868.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 910 868.0 L 958 868.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 1195 868.0 L 1243 868.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 1475 868.0 L 1523 868.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 753.5 911 L 753.5 927 L 821.5 927 L 821.5 911" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<text x="787.5" y="942" class="looplabel" text-anchor="middle">续租成功：继续下一周期循环</text>
-<rect x="34" y="973" width="1772" height="32" rx="8" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
-<text x="48" y="995" class="panel" fill="#b45309">B. 浏览器实时查看侧：打开批子会话（SSE 共享并发槽位 48、每工作区 Hub 共享、单流 300s 寿命）</text>
-<rect x="34" y="1015" width="330" height="153" rx="10" fill="#f8fafc" stroke="#fde68a" stroke-width="1.4"/>
-<rect x="34" y="1015" width="6" height="153" rx="3" fill="#b45309"/>
-<text x="52" y="1041" class="lanename" fill="#b45309">waitress-* / handler</text>
-<text x="52" y="1062" class="lanemeta" >数量：1/SSE 连接</text>
-<text x="52" y="1078" class="lanemeta" >角色：SSE 请求线程</text>
-<text x="52" y="1094" class="lanemeta" >占用 waitress 64 线程池 1 条</text>
-<rect x="420" y="1029" width="165" height="103" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
-<rect x="420" y="1029" width="5" height="103" rx="2" fill="#b45309"/>
-<text x="434" y="1050" class="boxtitle" fill="#b45309">请求进入</text>
-<text x="434" y="1069" class="boxline" >GET /sessions/&lt;sid&gt;/events</text>
-<text x="434" y="1086" class="boxline" >_load_session_for_user</text>
-<text x="434" y="1103" class="boxline" >鉴权/刷新 token_expires_at</text>
-<rect x="615" y="1029" width="175" height="103" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
-<rect x="615" y="1029" width="5" height="103" rx="2" fill="#b45309"/>
-<text x="629" y="1050" class="boxtitle" fill="#b45309">准入与初始化</text>
-<text x="629" y="1069" class="boxline" >acquire_sse_slot()</text>
-<text x="629" y="1086" class="boxline" >上限 48；满则 503</text>
-<text x="629" y="1103" class="boxline" >注册 bus / yield hello</text>
-<rect x="820" y="1029" width="190" height="103" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
-<rect x="820" y="1029" width="5" height="103" rx="2" fill="#b45309"/>
-<text x="834" y="1050" class="boxtitle" fill="#b45309">流建立</text>
-<text x="834" y="1069" class="boxline" >REST 快照爆发(midturn)</text>
-<text x="834" y="1086" class="boxline" >Hub subscribe(out_queue=q)</text>
-<text x="834" y="1103" class="boxline" >启动 sse-bus 线程</text>
-<rect x="1040" y="1029" width="220" height="103" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
-<rect x="1040" y="1029" width="5" height="103" rx="2" fill="#b45309"/>
-<text x="1054" y="1050" class="boxtitle" fill="#b45309">事件循环（阻塞）</text>
-<text x="1054" y="1069" class="boxline" >q.get(timeout≤15s)</text>
-<text x="1054" y="1086" class="boxline" >事件→apply_event→yield</text>
-<text x="1054" y="1103" class="boxline" >空闲→yield ping_frame</text>
-<text x="1054" y="1120" class="boxline" >暂停时 yield 也可能阻塞</text>
-<rect x="1290" y="1029" width="220" height="103" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
-<rect x="1290" y="1029" width="5" height="103" rx="2" fill="#b45309"/>
-<text x="1304" y="1050" class="boxtitle" fill="#b45309">收口条件</text>
-<text x="1304" y="1069" class="boxline" >300s 寿命到 / 客户端断开</text>
-<text x="1304" y="1086" class="boxline" >上游 None 哨兵</text>
-<text x="1304" y="1103" class="boxline" >→ return/GeneratorExit</text>
-<rect x="1540" y="1029" width="200" height="103" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
-<rect x="1540" y="1029" width="5" height="103" rx="2" fill="#b45309"/>
-<text x="1554" y="1050" class="boxtitle" fill="#b45309">finally + 退出</text>
-<text x="1554" y="1069" class="boxline" >hub_sub.close()</text>
-<text x="1554" y="1086" class="boxline" >slot.release()</text>
-<text x="1554" y="1103" class="boxline" >注销 bus + None 哨兵</text>
-<text x="1554" y="1120" class="boxline" >waitress 线程释放回池</text>
-<path d="M 585 1080.5 L 613 1080.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 790 1080.5 L 818 1080.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 1010 1080.5 L 1038 1080.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 1260 1080.5 L 1288 1080.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 1510 1080.5 L 1538 1080.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<text x="450" y="1148" class="note" >整个流生命周期内该线程一直被占用；Hub 上游线程与 sse-bus 线程是额外后台线程，不占 waitress 线程池</text>
-<rect x="34" y="1180" width="330" height="130" rx="10" fill="#f8fafc" stroke="#fde68a" stroke-width="1.4"/>
-<rect x="34" y="1180" width="6" height="130" rx="3" fill="#b45309"/>
-<text x="52" y="1206" class="lanename" fill="#b45309">sse-bus-&lt;sid8&gt;</text>
-<text x="52" y="1227" class="lanemeta" >数量：1/SSE 连接</text>
-<text x="52" y="1243" class="lanemeta" >角色：平台事件总线转发</text>
-<rect x="420" y="1194" width="195" height="70" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
-<rect x="420" y="1194" width="5" height="70" rx="2" fill="#b45309"/>
-<text x="434" y="1215" class="boxtitle" fill="#b45309">随 SSE 启动</text>
-<text x="434" y="1234" class="boxline" >threading.Thread</text>
-<text x="434" y="1251" class="boxline" >name=sse-bus-xxxxxxxx</text>
-<rect x="660" y="1194" width="240" height="70" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
-<rect x="660" y="1194" width="5" height="70" rx="2" fill="#b45309"/>
-<text x="674" y="1215" class="boxtitle" fill="#b45309">阻塞 bus_q.get()</text>
-<text x="674" y="1234" class="boxline" >等待平台事件总线队列</text>
-<text x="674" y="1251" class="boxline" >无事件时不占 CPU</text>
-<rect x="945" y="1194" width="255" height="70" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
-<rect x="945" y="1194" width="5" height="70" rx="2" fill="#b45309"/>
-<text x="959" y="1215" class="boxtitle" fill="#b45309">收到事件（循环）</text>
-<text x="959" y="1234" class="boxline" >如 session.revert 等广播</text>
-<text x="959" y="1251" class="boxline" >out_q.put(事件) 汇入 SSE</text>
-<rect x="1245" y="1194" width="245" height="70" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
-<rect x="1245" y="1194" width="5" height="70" rx="2" fill="#334155"/>
-<text x="1259" y="1215" class="boxtitle" fill="#334155">收到 None 哨兵</text>
-<text x="1259" y="1234" class="boxline" >SSE finally unregister</text>
-<text x="1259" y="1251" class="boxline" >投递 None → break → 退出</text>
-<path d="M 615 1229.0 L 658 1229.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 900 1229.0 L 943 1229.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 1200 1229.0 L 1243 1229.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 1038.5 1264 L 1038.5 1280 L 1106.5 1280 L 1106.5 1264" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<text x="1072.5" y="1295" class="looplabel" text-anchor="middle">转发事件后继续阻塞等待下一事件（循环）；SSE 收口时必被 None 哨兵唤醒退出</text>
-<rect x="34" y="1322" width="330" height="260" rx="10" fill="#f8fafc" stroke="#99f6e4" stroke-width="1.4"/>
-<rect x="34" y="1322" width="6" height="260" rx="3" fill="#0f766e"/>
-<text x="52" y="1348" class="lanename" fill="#0f766e">oc-event-hub-&lt;目录&gt;</text>
-<text x="52" y="1369" class="lanemeta" >数量：1/活跃工作区（共享）</text>
-<text x="52" y="1385" class="lanemeta" >所有页签/listener/kefu 共用</text>
-<text x="52" y="1401" class="lanemeta" >角色：OpenCode /event 上游</text>
-<rect x="420" y="1336" width="190" height="104" rx="10" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1.4"/>
-<rect x="420" y="1336" width="5" height="104" rx="2" fill="#0f766e"/>
-<text x="434" y="1357" class="boxtitle" fill="#0f766e">首个订阅者创建</text>
-<text x="434" y="1376" class="boxline" >_hubs[key] 不存在</text>
-<text x="434" y="1393" class="boxline" >创建 _Hub 并 add</text>
-<text x="434" y="1410" class="boxline" >启动 Hub 线程</text>
-<rect x="660" y="1336" width="245" height="104" rx="10" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1.4"/>
-<rect x="660" y="1336" width="5" height="104" rx="2" fill="#0f766e"/>
-<text x="674" y="1357" class="boxtitle" fill="#0f766e">打开上游（1 条连接）</text>
-<text x="674" y="1376" class="boxline" >GET /event?directory=...</text>
-<text x="674" y="1393" class="boxline" >OpenCodeClient.subscribe_events</text>
-<text x="674" y="1410" class="boxline" >read_timeout/stop_event/on_response</text>
-<rect x="955" y="1336" width="265" height="104" rx="10" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1.4"/>
-<rect x="955" y="1336" width="5" height="104" rx="2" fill="#0f766e"/>
-<text x="969" y="1357" class="boxtitle" fill="#0f766e">读流 + 扇出循环</text>
-<text x="969" y="1376" class="boxline" >iter_lines 解析事件</text>
-<text x="969" y="1393" class="boxline" >put_nowait 到所有订阅队列</text>
-<text x="969" y="1410" class="boxline" >多订阅者共享同一上游</text>
-<rect x="1270" y="1336" width="265" height="88" rx="10" fill="#fef2f2" stroke="#fecaca" stroke-width="1.4" stroke-dasharray="5,4"/>
-<rect x="1270" y="1336" width="5" height="88" rx="2" fill="#b91c1c"/>
-<text x="1284" y="1357" class="boxtitle" fill="#b91c1c">结束路径① 上游结束</text>
-<text x="1284" y="1376" class="boxline" >EOF/异常 → 保存 _error</text>
-<text x="1284" y="1393" class="boxline" >各订阅队列投 None</text>
-<text x="1284" y="1410" class="boxline" >注销 Hub → 线程退出</text>
-<rect x="1270" y="1452" width="265" height="88" rx="10" fill="#fef2f2" stroke="#fecaca" stroke-width="1.4" stroke-dasharray="5,4"/>
-<rect x="1270" y="1452" width="5" height="88" rx="2" fill="#b91c1c"/>
-<text x="1284" y="1473" class="boxtitle" fill="#b91c1c">结束路径② 最后订阅 close</text>
-<text x="1284" y="1492" class="boxline" >stop_event + 注销 Hub</text>
-<text x="1284" y="1509" class="boxline" >强关 socket 唤醒读线程</text>
-<text x="1284" y="1526" class="boxline" >读线程退出 → close resp</text>
-<path d="M 610 1388.0 L 658 1388.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 905 1388.0 L 953 1388.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 1220 1388.0 L 1268 1388.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 1120 1440 L 1120 1496.0 L 1268 1496.0" fill="none" stroke="#b91c1c" stroke-width="1.8" marker-end="url(#arrRed)" stroke-dasharray="5,4"/>
-<text x="450" y="1568" class="looplabel" >所有订阅者退出后 Hub 线程立即退出；下次再有订阅会创建新 Hub（旧上游残留会拖垮 OpenCode/后端，见 §9 修复）</text>
-<rect x="34" y="1594" width="330" height="136" rx="10" fill="#f8fafc" stroke="#99f6e4" stroke-width="1.4"/>
-<rect x="34" y="1594" width="6" height="136" rx="3" fill="#0f766e"/>
-<text x="52" y="1620" class="lanename" fill="#0f766e">oc-event-hub-close</text>
-<text x="52" y="1641" class="lanemeta" >数量：瞬时 0/1</text>
-<text x="52" y="1657" class="lanemeta" >角色：Hub 关闭兜底</text>
-<text x="52" y="1673" class="lanemeta" >不常驻，不按子会话增长</text>
-<rect x="420" y="1608" width="205" height="86" rx="10" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1.4"/>
-<rect x="420" y="1608" width="5" height="86" rx="2" fill="#0f766e"/>
-<text x="434" y="1629" class="boxtitle" fill="#0f766e">Hub 关闭触发</text>
-<text x="434" y="1648" class="boxline" >_close_response_async</text>
-<text x="434" y="1665" class="boxline" >最后一个订阅者离开或 reset</text>
-<rect x="670" y="1608" width="300" height="86" rx="10" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1.4"/>
-<rect x="670" y="1608" width="5" height="86" rx="2" fill="#0f766e"/>
-<text x="684" y="1629" class="boxtitle" fill="#0f766e">① 先强制打断读</text>
-<text x="684" y="1648" class="boxline" >_abort_stream_response(resp)</text>
-<text x="684" y="1665" class="boxline" >POSIX: shutdown(SHUT_RDWR)</text>
-<text x="684" y="1682" class="boxline" >Windows: socket._real_close()</text>
-<rect x="1015" y="1608" width="230" height="86" rx="10" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1.4"/>
-<rect x="1015" y="1608" width="5" height="86" rx="2" fill="#0f766e"/>
-<text x="1029" y="1629" class="boxtitle" fill="#0f766e">② 再起 daemon 线程</text>
-<text x="1029" y="1648" class="boxline" >resp.close() 兜底</text>
-<text x="1029" y="1665" class="boxline" >释放 requests/urllib3 对象</text>
-<rect x="1290" y="1608" width="180" height="86" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
-<rect x="1290" y="1608" width="5" height="86" rx="2" fill="#334155"/>
-<text x="1304" y="1629" class="boxtitle" fill="#334155">③ 立即退出</text>
-<text x="1304" y="1648" class="boxline" >线程瞬时结束</text>
-<text x="1304" y="1665" class="boxline" >不算常驻占用</text>
-<path d="M 625 1651.0 L 668 1651.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 970 1651.0 L 1013 1651.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<path d="M 1245 1651.0 L 1288 1651.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
-<text x="450" y="1710" class="note" >注意：不能只做异步 resp.close()——读线程持有 BufferedReader 锁时会阻塞到上游超时（1800s）</text>
-<text x="34" y="1762" class="note" >注：线程数量按默认配置与常规路径估算；实际并发受 AI_BATCH_CONCURRENCY、BACKEND_THREADS、SSE 槽位和客户端连接数约束。详见同目录运维文档。</text>
+<rect x="34" y="314" width="330" height="148" rx="10" fill="#f8fafc" stroke="#bfdbfe" stroke-width="1.4"/>
+<rect x="34" y="314" width="6" height="148" rx="3" fill="#2563eb"/>
+<text x="52" y="340" class="lanename" fill="#2563eb">batch-worker-lease</text>
+<rect x="52" y="349" width="75.5" height="20" rx="10" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.1"/>
+<text x="89.75" y="363" class="kindbadge" fill="#1d4ed8" text-anchor="middle">进程级常驻</text>
+<text x="52" y="387" class="lanemeta" >数量：1（随 dispatcher 启动）</text>
+<text x="52" y="403" class="lanemeta" >角色：实例级租约续租</text>
+<rect x="420" y="328" width="205" height="86" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
+<rect x="420" y="328" width="5" height="86" rx="2" fill="#2563eb"/>
+<text x="434" y="349" class="boxtitle" fill="#2563eb">启动续租循环</text>
+<text x="434" y="368" class="boxline" >随 _start_with_lease 启动</text>
+<text x="434" y="385" class="boxline" >周期心跳 ai_batch_worker_leases</text>
+<rect x="675" y="328" width="250" height="86" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
+<rect x="675" y="328" width="5" height="86" rx="2" fill="#2563eb"/>
+<text x="689" y="349" class="boxtitle" fill="#2563eb">周期续租</text>
+<text x="689" y="368" class="boxline" >execution_lease.heartbeat</text>
+<text x="689" y="385" class="boxline" >成功 → 等待下一周期</text>
+<text x="689" y="402" class="boxline" >失败计数 +1</text>
+<rect x="975" y="328" width="240" height="86" rx="10" fill="#fef2f2" stroke="#fecaca" stroke-width="1.4" stroke-dasharray="5,4"/>
+<rect x="975" y="328" width="5" height="86" rx="2" fill="#b91c1c"/>
+<text x="989" y="349" class="boxtitle" fill="#b91c1c">连续 3 次失败</text>
+<text x="989" y="368" class="boxline" >认为实例租约丢失</text>
+<text x="989" y="385" class="boxline" >置 _stop + _wake</text>
+<text x="989" y="402" class="boxline" >停止 dispatcher 防双跑</text>
+<rect x="1265" y="328" width="195" height="86" rx="10" fill="#fef2f2" stroke="#fecaca" stroke-width="1.4"/>
+<rect x="1265" y="328" width="5" height="86" rx="2" fill="#b91c1c"/>
+<text x="1279" y="349" class="boxtitle" fill="#b91c1c">线程退出</text>
+<text x="1279" y="368" class="boxline" >while not stop 结束</text>
+<text x="1279" y="385" class="boxline" >不再续租</text>
+<path d="M 625 371.0 L 673 371.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 925 371.0 L 973 371.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 1215 371.0 L 1263 371.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 766.0 414 L 766.0 430 L 834.0 430 L 834.0 414" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<text x="800.0" y="445" class="looplabel" text-anchor="middle">成功则继续下一周期</text>
+<rect x="34" y="474" width="330" height="132" rx="10" fill="#f8fafc" stroke="#bfdbfe" stroke-width="1.4"/>
+<rect x="34" y="474" width="6" height="132" rx="3" fill="#2563eb"/>
+<text x="52" y="500" class="lanename" fill="#2563eb">batch-worker-lease-retry</text>
+<rect x="52" y="509" width="64.0" height="20" rx="10" fill="#ede9fe" stroke="#6d28d9" stroke-width="1.1"/>
+<text x="84.0" y="523" class="kindbadge" fill="#6d28d9" text-anchor="middle">启动瞬时</text>
+<text x="52" y="547" class="lanemeta" >数量：0/1（仅抢租失败）</text>
+<text x="52" y="563" class="lanemeta" >角色：启动期抢实例租约重试</text>
+<rect x="420" y="488" width="205" height="70" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
+<rect x="420" y="488" width="5" height="70" rx="2" fill="#2563eb"/>
+<text x="434" y="509" class="boxtitle" fill="#2563eb">启动 acquire 失败</text>
+<text x="434" y="528" class="boxline" >旧实例租约 TTL 未过期</text>
+<text x="434" y="545" class="boxline" >创建 daemon 重试线程</text>
+<rect x="675" y="488" width="220" height="70" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
+<rect x="675" y="488" width="5" height="70" rx="2" fill="#2563eb"/>
+<text x="689" y="509" class="boxtitle" fill="#2563eb">每 5s 重试</text>
+<text x="689" y="528" class="boxline" >ACQUIRE_RETRY_SEC</text>
+<text x="689" y="545" class="boxline" >重新 acquire(batch, owner)</text>
+<rect x="945" y="488" width="225" height="70" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
+<rect x="945" y="488" width="5" height="70" rx="2" fill="#2563eb"/>
+<text x="959" y="509" class="boxtitle" fill="#2563eb">抢到租约</text>
+<text x="959" y="528" class="boxline" >启动 batch-worker</text>
+<text x="959" y="545" class="boxline" >启动 batch-worker-lease</text>
+<rect x="1220" y="488" width="190" height="70" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
+<rect x="1220" y="488" width="5" height="70" rx="2" fill="#334155"/>
+<text x="1234" y="509" class="boxtitle" fill="#334155">本线程退出</text>
+<text x="1234" y="528" class="boxline" >retry 循环结束</text>
+<path d="M 625 523.0 L 673 523.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 895 523.0 L 943 523.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 1170 523.0 L 1218 523.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 751.0 558 L 751.0 574 L 819.0 574 L 819.0 558" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<text x="785.0" y="589" class="looplabel" text-anchor="middle">失败继续等待 5s 重试（循环）；start() 直接抢到租约时本线程根本不创建</text>
+<rect x="34" y="618" width="330" height="189" rx="10" fill="#f8fafc" stroke="#bfdbfe" stroke-width="1.4"/>
+<rect x="34" y="618" width="6" height="189" rx="3" fill="#2563eb"/>
+<text x="52" y="644" class="lanename" fill="#2563eb">ThreadPoolExecutor-*</text>
+<rect x="52" y="653" width="133.0" height="20" rx="10" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.1"/>
+<text x="118.5" y="667" class="kindbadge" fill="#1d4ed8" text-anchor="middle">常驻池 / 执行占用</text>
+<text x="52" y="691" class="lanemeta" >数量：0~AI_BATCH_CONCURRENCY</text>
+<text x="52" y="707" class="lanemeta" >默认 3；懒创建、完成后复用</text>
+<text x="52" y="723" class="lanemeta" >角色：子会话完整执行</text>
+<rect x="420" y="632" width="160" height="103" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
+<rect x="420" y="632" width="5" height="103" rx="2" fill="#2563eb"/>
+<text x="434" y="653" class="boxtitle" fill="#2563eb">空闲 / 懒创建</text>
+<text x="434" y="672" class="boxline" >线程池 worker</text>
+<text x="434" y="689" class="boxline" >无任务时停队列</text>
+<text x="434" y="706" class="boxline" >线程保留复用</text>
+<rect x="620" y="632" width="185" height="103" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
+<rect x="620" y="632" width="5" height="103" rx="2" fill="#2563eb"/>
+<text x="634" y="653" class="boxtitle" fill="#2563eb">被 dispatcher 提交</text>
+<text x="634" y="672" class="boxline" >submit(_safe_run_one)</text>
+<text x="634" y="689" class="boxline" >每执行中子会话占 1 条</text>
+<text x="634" y="706" class="boxline" >同线程不并行多子会话</text>
+<rect x="845" y="632" width="255" height="103" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
+<rect x="845" y="632" width="5" height="103" rx="2" fill="#2563eb"/>
+<text x="859" y="653" class="boxtitle" fill="#2563eb">_run_one 前半段</text>
+<text x="859" y="672" class="boxline" >读上下文/门禁期望登记</text>
+<text x="859" y="689" class="boxline" >工作区/provision/技能/凭据</text>
+<text x="859" y="706" class="boxline" >建或复用 OC 会话 → send</text>
+<rect x="1140" y="632" width="270" height="103" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
+<rect x="1140" y="632" width="5" height="103" rx="2" fill="#2563eb"/>
+<text x="1154" y="653" class="boxtitle" fill="#2563eb">_await_finished 轮询</text>
+<text x="1154" y="672" class="boxline" >每 2s REST 查 OC 消息</text>
+<text x="1154" y="689" class="boxline" >取消/暂停/完成稳定窗</text>
+<text x="1154" y="706" class="boxline" >停滞/工具卡死/子代理作保</text>
+<text x="1154" y="723" class="boxline" >每 2.5s 增量持久化</text>
+<rect x="1450" y="632" width="350" height="103" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.4"/>
+<rect x="1450" y="632" width="5" height="103" rx="2" fill="#2563eb"/>
+<text x="1464" y="653" class="boxtitle" fill="#2563eb">终态收尾 + 归还</text>
+<text x="1464" y="672" class="boxline" >写状态/消息/子任务/账本/用量</text>
+<text x="1464" y="689" class="boxline" >预算/checkpoint/诊断/通知</text>
+<text x="1464" y="706" class="boxline" >notify() 唤醒 dispatcher</text>
+<text x="1464" y="723" class="boxline" >finally 停心跳 → 回线程池</text>
+<path d="M 580 683.5 L 618 683.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 805 683.5 L 843 683.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 1100 683.5 L 1138 683.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 1410 683.5 L 1448 683.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 1625.0 735 L 1625.0 751 L 500.0 751 L 500.0 735" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<text x="1062.5" y="766" class="looplabel" text-anchor="middle">完成后线程回池，等待下一子会话复用；BatchWorker.stop 时池 shutdown</text>
+<text x="450" y="785" class="note" >异常：捕获记录 → finally 停心跳/移除 running/notify → 归还线程池</text>
+<rect x="34" y="819" width="330" height="148" rx="10" fill="#f8fafc" stroke="#ddd6fe" stroke-width="1.4"/>
+<rect x="34" y="819" width="6" height="148" rx="3" fill="#6d28d9"/>
+<text x="52" y="845" class="lanename" fill="#6d28d9">lease-hb-&lt;sid8&gt;</text>
+<rect x="52" y="854" width="87.0" height="20" rx="10" fill="#fef3c7" stroke="#b45309" stroke-width="1.1"/>
+<text x="95.5" y="868" class="kindbadge" fill="#b45309" text-anchor="middle">子会话执行级</text>
+<text x="52" y="892" class="lanemeta" >数量：1/执行中子会话</text>
+<text x="52" y="908" class="lanemeta" >线程名：lease-hb-xxxxxxxx</text>
+<text x="52" y="924" class="lanemeta" >角色：子会话行租约续租</text>
+<rect x="420" y="833" width="195" height="86" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
+<rect x="420" y="833" width="5" height="86" rx="2" fill="#6d28d9"/>
+<text x="434" y="854" class="boxtitle" fill="#6d28d9">_run_one 启动</text>
+<text x="434" y="873" class="boxline" >_start_lease_heartbeat</text>
+<text x="434" y="890" class="boxline" >创建线程并登记 _heartbeats</text>
+<rect x="665" y="833" width="245" height="86" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
+<rect x="665" y="833" width="5" height="86" rx="2" fill="#6d28d9"/>
+<text x="679" y="854" class="boxtitle" fill="#6d28d9">周期续租（循环）</text>
+<text x="679" y="873" class="boxline" >间隔 min(20s, ttl/3) 下限 1s</text>
+<text x="679" y="890" class="boxline" >短 DB UPDATE 刷新</text>
+<text x="679" y="907" class="boxline" >heartbeat_at + lease_until</text>
+<rect x="960" y="833" width="235" height="86" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1.4"/>
+<rect x="960" y="833" width="5" height="86" rx="2" fill="#6d28d9"/>
+<text x="974" y="854" class="boxtitle" fill="#6d28d9">用于长阻塞阶段</text>
+<text x="974" y="873" class="boxline" >覆盖 create_session 120s</text>
+<text x="974" y="890" class="boxline" >门禁核对/收敛等等待</text>
+<text x="974" y="907" class="boxline" >校验 owner+fencing_token</text>
+<rect x="1245" y="833" width="230" height="86" rx="10" fill="#fef2f2" stroke="#fecaca" stroke-width="1.4" stroke-dasharray="5,4"/>
+<rect x="1245" y="833" width="5" height="86" rx="2" fill="#b91c1c"/>
+<text x="1259" y="854" class="boxtitle" fill="#b91c1c">续租失败 → 置位</text>
+<text x="1259" y="873" class="boxline" >lease_lost.set()</text>
+<text x="1259" y="890" class="boxline" >executor 静默放手</text>
+<text x="1259" y="907" class="boxline" >不 abort、不写过期终态</text>
+<rect x="1525" y="833" width="210" height="86" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
+<rect x="1525" y="833" width="5" height="86" rx="2" fill="#334155"/>
+<text x="1539" y="854" class="boxtitle" fill="#334155">finally 停止</text>
+<text x="1539" y="873" class="boxline" >_run_one finally stop</text>
+<text x="1539" y="890" class="boxline" >_safe_run_one 兜底 stop</text>
+<text x="1539" y="907" class="boxline" >线程退出</text>
+<path d="M 615 876.0 L 663 876.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 910 876.0 L 958 876.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 1195 876.0 L 1243 876.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 1475 876.0 L 1523 876.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 753.5 919 L 753.5 935 L 821.5 935 L 821.5 919" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<text x="787.5" y="950" class="looplabel" text-anchor="middle">续租成功：继续下一周期循环</text>
+<rect x="34" y="983" width="1772" height="32" rx="8" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
+<text x="48" y="1005" class="panel" fill="#b45309">B. 浏览器实时查看侧：打开批子会话（SSE 共享并发槽位 48、每工作区 Hub 共享、单流 300s 寿命）</text>
+<rect x="34" y="1025" width="330" height="155" rx="10" fill="#f8fafc" stroke="#fde68a" stroke-width="1.4"/>
+<rect x="34" y="1025" width="6" height="155" rx="3" fill="#b45309"/>
+<text x="52" y="1051" class="lanename" fill="#b45309">waitress-* / handler</text>
+<rect x="52" y="1060" width="133.0" height="20" rx="10" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.1"/>
+<text x="118.5" y="1074" class="kindbadge" fill="#1d4ed8" text-anchor="middle">常驻池 / 连接占用</text>
+<text x="52" y="1098" class="lanemeta" >数量：1/SSE 连接</text>
+<text x="52" y="1114" class="lanemeta" >角色：SSE 请求线程</text>
+<text x="52" y="1130" class="lanemeta" >占用 waitress 64 线程池 1 条</text>
+<rect x="420" y="1039" width="165" height="103" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
+<rect x="420" y="1039" width="5" height="103" rx="2" fill="#b45309"/>
+<text x="434" y="1060" class="boxtitle" fill="#b45309">请求进入</text>
+<text x="434" y="1079" class="boxline" >GET /sessions/&lt;sid&gt;/events</text>
+<text x="434" y="1096" class="boxline" >_load_session_for_user</text>
+<text x="434" y="1113" class="boxline" >鉴权/刷新 token_expires_at</text>
+<rect x="615" y="1039" width="175" height="103" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
+<rect x="615" y="1039" width="5" height="103" rx="2" fill="#b45309"/>
+<text x="629" y="1060" class="boxtitle" fill="#b45309">准入与初始化</text>
+<text x="629" y="1079" class="boxline" >acquire_sse_slot()</text>
+<text x="629" y="1096" class="boxline" >上限 48；满则 503</text>
+<text x="629" y="1113" class="boxline" >注册 bus / yield hello</text>
+<rect x="820" y="1039" width="190" height="103" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
+<rect x="820" y="1039" width="5" height="103" rx="2" fill="#b45309"/>
+<text x="834" y="1060" class="boxtitle" fill="#b45309">流建立</text>
+<text x="834" y="1079" class="boxline" >REST 快照爆发(midturn)</text>
+<text x="834" y="1096" class="boxline" >Hub subscribe(out_queue=q)</text>
+<text x="834" y="1113" class="boxline" >启动 sse-bus 线程</text>
+<rect x="1040" y="1039" width="220" height="103" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
+<rect x="1040" y="1039" width="5" height="103" rx="2" fill="#b45309"/>
+<text x="1054" y="1060" class="boxtitle" fill="#b45309">事件循环（阻塞）</text>
+<text x="1054" y="1079" class="boxline" >q.get(timeout≤15s)</text>
+<text x="1054" y="1096" class="boxline" >事件→apply_event→yield</text>
+<text x="1054" y="1113" class="boxline" >空闲→yield ping_frame</text>
+<text x="1054" y="1130" class="boxline" >暂停时 yield 也可能阻塞</text>
+<rect x="1290" y="1039" width="220" height="103" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
+<rect x="1290" y="1039" width="5" height="103" rx="2" fill="#b45309"/>
+<text x="1304" y="1060" class="boxtitle" fill="#b45309">收口条件</text>
+<text x="1304" y="1079" class="boxline" >300s 寿命到 / 客户端断开</text>
+<text x="1304" y="1096" class="boxline" >上游 None 哨兵</text>
+<text x="1304" y="1113" class="boxline" >→ return/GeneratorExit</text>
+<rect x="1540" y="1039" width="200" height="103" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
+<rect x="1540" y="1039" width="5" height="103" rx="2" fill="#b45309"/>
+<text x="1554" y="1060" class="boxtitle" fill="#b45309">finally + 退出</text>
+<text x="1554" y="1079" class="boxline" >hub_sub.close()</text>
+<text x="1554" y="1096" class="boxline" >slot.release()</text>
+<text x="1554" y="1113" class="boxline" >注销 bus + None 哨兵</text>
+<text x="1554" y="1130" class="boxline" >waitress 线程释放回池</text>
+<path d="M 585 1090.5 L 613 1090.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 790 1090.5 L 818 1090.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 1010 1090.5 L 1038 1090.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 1260 1090.5 L 1288 1090.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 1510 1090.5 L 1538 1090.5" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<text x="450" y="1158" class="note" >整个流生命周期内该线程一直被占用；Hub 上游线程与 sse-bus 线程是额外后台线程，不占 waitress 线程池</text>
+<rect x="34" y="1192" width="330" height="132" rx="10" fill="#f8fafc" stroke="#fde68a" stroke-width="1.4"/>
+<rect x="34" y="1192" width="6" height="132" rx="3" fill="#b45309"/>
+<text x="52" y="1218" class="lanename" fill="#b45309">sse-bus-&lt;sid8&gt;</text>
+<rect x="52" y="1227" width="56" height="20" rx="10" fill="#fef3c7" stroke="#b45309" stroke-width="1.1"/>
+<text x="80.0" y="1241" class="kindbadge" fill="#b45309" text-anchor="middle">连接级</text>
+<text x="52" y="1265" class="lanemeta" >数量：1/SSE 连接</text>
+<text x="52" y="1281" class="lanemeta" >角色：平台事件总线转发</text>
+<rect x="420" y="1206" width="195" height="70" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
+<rect x="420" y="1206" width="5" height="70" rx="2" fill="#b45309"/>
+<text x="434" y="1227" class="boxtitle" fill="#b45309">随 SSE 启动</text>
+<text x="434" y="1246" class="boxline" >threading.Thread</text>
+<text x="434" y="1263" class="boxline" >name=sse-bus-xxxxxxxx</text>
+<rect x="660" y="1206" width="240" height="70" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
+<rect x="660" y="1206" width="5" height="70" rx="2" fill="#b45309"/>
+<text x="674" y="1227" class="boxtitle" fill="#b45309">阻塞 bus_q.get()</text>
+<text x="674" y="1246" class="boxline" >等待平台事件总线队列</text>
+<text x="674" y="1263" class="boxline" >无事件时不占 CPU</text>
+<rect x="945" y="1206" width="255" height="70" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4"/>
+<rect x="945" y="1206" width="5" height="70" rx="2" fill="#b45309"/>
+<text x="959" y="1227" class="boxtitle" fill="#b45309">收到事件（循环）</text>
+<text x="959" y="1246" class="boxline" >如 session.revert 等广播</text>
+<text x="959" y="1263" class="boxline" >out_q.put(事件) 汇入 SSE</text>
+<rect x="1245" y="1206" width="245" height="70" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
+<rect x="1245" y="1206" width="5" height="70" rx="2" fill="#334155"/>
+<text x="1259" y="1227" class="boxtitle" fill="#334155">收到 None 哨兵</text>
+<text x="1259" y="1246" class="boxline" >SSE finally unregister</text>
+<text x="1259" y="1263" class="boxline" >投递 None → break → 退出</text>
+<path d="M 615 1241.0 L 658 1241.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 900 1241.0 L 943 1241.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 1200 1241.0 L 1243 1241.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 1038.5 1276 L 1038.5 1292 L 1106.5 1292 L 1106.5 1276" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<text x="1072.5" y="1307" class="looplabel" text-anchor="middle">转发事件后继续阻塞等待下一事件（循环）；SSE 收口时必被 None 哨兵唤醒退出</text>
+<rect x="34" y="1336" width="330" height="260" rx="10" fill="#f8fafc" stroke="#99f6e4" stroke-width="1.4"/>
+<rect x="34" y="1336" width="6" height="260" rx="3" fill="#0f766e"/>
+<text x="52" y="1362" class="lanename" fill="#0f766e">oc-event-hub-&lt;目录&gt;</text>
+<rect x="52" y="1371" width="98.5" height="20" rx="10" fill="#ccfbf1" stroke="#0f766e" stroke-width="1.1"/>
+<text x="101.25" y="1385" class="kindbadge" fill="#0f766e" text-anchor="middle">会话/工作区级</text>
+<text x="52" y="1409" class="lanemeta" >数量：1/活跃工作区（共享）</text>
+<text x="52" y="1425" class="lanemeta" >所有页签/listener/kefu 共用</text>
+<text x="52" y="1441" class="lanemeta" >角色：OpenCode /event 上游</text>
+<rect x="420" y="1350" width="190" height="104" rx="10" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1.4"/>
+<rect x="420" y="1350" width="5" height="104" rx="2" fill="#0f766e"/>
+<text x="434" y="1371" class="boxtitle" fill="#0f766e">首个订阅者创建</text>
+<text x="434" y="1390" class="boxline" >_hubs[key] 不存在</text>
+<text x="434" y="1407" class="boxline" >创建 _Hub 并 add</text>
+<text x="434" y="1424" class="boxline" >启动 Hub 线程</text>
+<rect x="660" y="1350" width="245" height="104" rx="10" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1.4"/>
+<rect x="660" y="1350" width="5" height="104" rx="2" fill="#0f766e"/>
+<text x="674" y="1371" class="boxtitle" fill="#0f766e">打开上游（1 条连接）</text>
+<text x="674" y="1390" class="boxline" >GET /event?directory=...</text>
+<text x="674" y="1407" class="boxline" >OpenCodeClient.subscribe_events</text>
+<text x="674" y="1424" class="boxline" >read_timeout/stop_event/on_response</text>
+<rect x="955" y="1350" width="265" height="104" rx="10" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1.4"/>
+<rect x="955" y="1350" width="5" height="104" rx="2" fill="#0f766e"/>
+<text x="969" y="1371" class="boxtitle" fill="#0f766e">读流 + 扇出循环</text>
+<text x="969" y="1390" class="boxline" >iter_lines 解析事件</text>
+<text x="969" y="1407" class="boxline" >put_nowait 到所有订阅队列</text>
+<text x="969" y="1424" class="boxline" >多订阅者共享同一上游</text>
+<rect x="1270" y="1350" width="265" height="88" rx="10" fill="#fef2f2" stroke="#fecaca" stroke-width="1.4" stroke-dasharray="5,4"/>
+<rect x="1270" y="1350" width="5" height="88" rx="2" fill="#b91c1c"/>
+<text x="1284" y="1371" class="boxtitle" fill="#b91c1c">结束路径① 上游结束</text>
+<text x="1284" y="1390" class="boxline" >EOF/异常 → 保存 _error</text>
+<text x="1284" y="1407" class="boxline" >各订阅队列投 None</text>
+<text x="1284" y="1424" class="boxline" >注销 Hub → 线程退出</text>
+<rect x="1270" y="1466" width="265" height="88" rx="10" fill="#fef2f2" stroke="#fecaca" stroke-width="1.4" stroke-dasharray="5,4"/>
+<rect x="1270" y="1466" width="5" height="88" rx="2" fill="#b91c1c"/>
+<text x="1284" y="1487" class="boxtitle" fill="#b91c1c">结束路径② 最后订阅 close</text>
+<text x="1284" y="1506" class="boxline" >stop_event + 注销 Hub</text>
+<text x="1284" y="1523" class="boxline" >强关 socket 唤醒读线程</text>
+<text x="1284" y="1540" class="boxline" >读线程退出 → close resp</text>
+<path d="M 610 1402.0 L 658 1402.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 905 1402.0 L 953 1402.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 1220 1402.0 L 1268 1402.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 1120 1454 L 1120 1510.0 L 1268 1510.0" fill="none" stroke="#b91c1c" stroke-width="1.8" marker-end="url(#arrRed)" stroke-dasharray="5,4"/>
+<text x="450" y="1582" class="looplabel" >所有订阅者退出后 Hub 线程立即退出；下次再有订阅会创建新 Hub（旧上游残留会拖垮 OpenCode/后端，见 §9 修复）</text>
+<rect x="34" y="1608" width="330" height="138" rx="10" fill="#f8fafc" stroke="#99f6e4" stroke-width="1.4"/>
+<rect x="34" y="1608" width="6" height="138" rx="3" fill="#0f766e"/>
+<text x="52" y="1634" class="lanename" fill="#0f766e">oc-event-hub-close</text>
+<rect x="52" y="1643" width="87.0" height="20" rx="10" fill="#ede9fe" stroke="#6d28d9" stroke-width="1.1"/>
+<text x="95.5" y="1657" class="kindbadge" fill="#6d28d9" text-anchor="middle">瞬时（关流）</text>
+<text x="52" y="1681" class="lanemeta" >数量：瞬时 0/1</text>
+<text x="52" y="1697" class="lanemeta" >角色：Hub 关闭兜底</text>
+<text x="52" y="1713" class="lanemeta" >不常驻，不按子会话增长</text>
+<rect x="420" y="1622" width="205" height="86" rx="10" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1.4"/>
+<rect x="420" y="1622" width="5" height="86" rx="2" fill="#0f766e"/>
+<text x="434" y="1643" class="boxtitle" fill="#0f766e">Hub 关闭触发</text>
+<text x="434" y="1662" class="boxline" >_close_response_async</text>
+<text x="434" y="1679" class="boxline" >最后一个订阅者离开或 reset</text>
+<rect x="670" y="1622" width="300" height="86" rx="10" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1.4"/>
+<rect x="670" y="1622" width="5" height="86" rx="2" fill="#0f766e"/>
+<text x="684" y="1643" class="boxtitle" fill="#0f766e">① 先强制打断读</text>
+<text x="684" y="1662" class="boxline" >_abort_stream_response(resp)</text>
+<text x="684" y="1679" class="boxline" >POSIX: shutdown(SHUT_RDWR)</text>
+<text x="684" y="1696" class="boxline" >Windows: socket._real_close()</text>
+<rect x="1015" y="1622" width="230" height="86" rx="10" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1.4"/>
+<rect x="1015" y="1622" width="5" height="86" rx="2" fill="#0f766e"/>
+<text x="1029" y="1643" class="boxtitle" fill="#0f766e">② 再起 daemon 线程</text>
+<text x="1029" y="1662" class="boxline" >resp.close() 兜底</text>
+<text x="1029" y="1679" class="boxline" >释放 requests/urllib3 对象</text>
+<rect x="1290" y="1622" width="180" height="86" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
+<rect x="1290" y="1622" width="5" height="86" rx="2" fill="#334155"/>
+<text x="1304" y="1643" class="boxtitle" fill="#334155">③ 立即退出</text>
+<text x="1304" y="1662" class="boxline" >线程瞬时结束</text>
+<text x="1304" y="1679" class="boxline" >不算常驻占用</text>
+<path d="M 625 1665.0 L 668 1665.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 970 1665.0 L 1013 1665.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 1245 1665.0 L 1288 1665.0" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+<text x="450" y="1724" class="note" >注意：不能只做异步 resp.close()——读线程持有 BufferedReader 锁时会阻塞到上游超时（1800s）</text>
+<text x="34" y="1778" class="note" >注：线程数量按默认配置与常规路径估算；实际并发受 AI_BATCH_CONCURRENCY、BACKEND_THREADS、SSE 槽位和客户端连接数约束。详见同目录运维文档。</text>
 </svg>
