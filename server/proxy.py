@@ -768,6 +768,22 @@ BACKEND_WATCHDOG_MAX_BACKOFF_SEC = max(
     0.0, _env_float('BACKEND_WATCHDOG_MAX_BACKOFF_SEC', 60.0))
 BACKEND_WATCHDOG_STABLE_SEC = max(
     0.0, _env_float('BACKEND_WATCHDOG_STABLE_SEC', 60.0))
+# 后端日志只允许落在 server 目录内（内部常量；测试可改此根做隔离）。
+_BACKEND_LOG_ROOT = os.path.dirname(os.path.abspath(__file__))
+
+
+def _open_backend_log(append_log: bool = False):
+    """在允许根目录内安全打开 BACKEND_LOG（拒绝 .. / 符号链接逃逸）。"""
+    root = Path(_BACKEND_LOG_ROOT).resolve()
+    raw = Path(BACKEND_LOG)
+    if '..' in raw.parts:
+        raise ValueError(f'BACKEND_LOG 不允许包含 ..：{BACKEND_LOG!r}')
+    target = raw if raw.is_absolute() else root / raw
+    resolved = target.resolve()
+    if resolved != root and root not in resolved.parents:
+        raise ValueError(f'BACKEND_LOG 必须位于 {root} 内：{resolved}')
+    return resolved.open('a' if append_log else 'w',
+                         encoding='utf-8', errors='replace')
 
 
 def start_backend(*, append_log: bool = False):
@@ -795,8 +811,7 @@ def start_backend(*, append_log: bool = False):
     # 'waitress', DB down, port in use, import error) must be diagnosable rather
     # than vanishing silently. _report_dead_subprocess() surfaces this on failure.
     # 自动重启用 append 保留首次崩溃栈（'w' 会把上一轮故障现场覆盖掉）。
-    log = open(BACKEND_LOG, 'a' if append_log else 'w',
-               encoding='utf-8', errors='replace')
+    log = _open_backend_log(append_log)
     try:
         if append_log:
             log.write(

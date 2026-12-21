@@ -167,6 +167,7 @@ def test_start_backend_append_log_preserves_crash_tail(tmp_path, monkeypatch):
     log = tmp_path / 'proxy-backend.log'
     log.write_text('old traceback line\nRuntimeError: boom\n', encoding='utf-8')
     monkeypatch.setattr(proxy, 'BACKEND_LOG', str(log))
+    monkeypatch.setattr(proxy, '_BACKEND_LOG_ROOT', str(tmp_path))
     monkeypatch.setattr(proxy, 'BACKEND_URL', 'http://127.0.0.1:3001')
 
     def fake_popen(cmd, **kwargs):
@@ -182,6 +183,17 @@ def test_start_backend_append_log_preserves_crash_tail(tmp_path, monkeypatch):
     # file handle 已在 start_backend 内关闭（可立即删除/重写）
     text = log.read_text(encoding='utf-8')
     assert 'old traceback line' in text and 'backend respawn' in text
+
+
+def test_open_backend_log_rejects_traversal_and_escape(tmp_path, monkeypatch):
+    monkeypatch.setattr(proxy, '_BACKEND_LOG_ROOT', str(tmp_path))
+    monkeypatch.setattr(proxy, 'BACKEND_LOG', str(tmp_path / '..' / 'evil.log'))
+    with pytest.raises(ValueError):
+        proxy._open_backend_log(append_log=True)
+    other = tmp_path.parent / 'outside-watchdog.log'
+    monkeypatch.setattr(proxy, 'BACKEND_LOG', str(other))
+    with pytest.raises(ValueError):
+        proxy._open_backend_log(append_log=True)
 
 
 def test_main_wires_backend_watchdog_and_stops_on_shutdown():

@@ -44,7 +44,8 @@
 ## 5. 验证
 
 - 新增 `server/tests/test_proxy_backend_watchdog.py`：退避序列、退出后自动重启、拉起异常后继续重试、`interval=0` 禁用、存活进程不重启、append 保留日志、main 接线/关停停止。
-- 代理相关测试（`test_proxy*.py` + `test_perf_config_defaults.py` + `test_conn_budget.py` + `test_ai_logs_routes.py`）：**127 passed**。
+- 代理相关测试（`test_proxy*.py` + `test_perf_config_defaults.py` + `test_conn_budget.py` + `test_ai_logs_routes.py`）：**128 passed**。
+- 日志路径安全：`_open_backend_log` 用 `Path.resolve()` 校验目标必须位于 server 目录内，拒绝 `..` 与根外路径（防日志路径穿越）。
 - 真实链路验证（隔离端口 3191，真实 `start_backend()` 拉起 Flask/waitress，杀掉初始 backend pid=11880）：看门狗检测到 `exit=1` → 打印 `proxy-backend.log` 崩溃前尾部 → 自动拉起新 backend pid=22784 → `wait_for_backend` 健康探活成功；日志保留原启动段并追加 `===== backend respawn (...) =====`。
 
 日志中可检索：
