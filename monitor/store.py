@@ -1,0 +1,120 @@
+"""独立 SQLite 历史库（WAL，采样标量 + 告警事件，保留期清理）。"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from pathlib import Path
+
+RANGES = {
+    '15m': (900_000, 15_000),
+    '1h': (3_600_000, 15_000),
+    '6h': (21_600_000, 60_000),
+    '24h': (86_400_000, 300_000),
+    '7d': (604_800_000, 900_000),
+}
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS metric_samples (
+  metric TEXT NOT NULL,
+  ts_ms INTEGER NOT NULL,
+  value REAL NOT NULL,
+  PRIMARY KEY (metric, ts_ms)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS alert_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts_ms INTEGER NOT NULL,
+  alert_key TEXT NOT NULL,
+  severity TEXT NOT NULL,
+  event TEXT NOT NULL,
+  message TEXT NOT NULL,
+  value REAL,
+  meta_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_alert_events_ts ON alert_events(ts_ms DESC);
+"""
+
+
+class MonitorStore:
+    def __init__(self, db_path: str | Path):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as conn:
+            conn.executescript(_SCHEMA)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=5)
+        conn.row_factory = sqlite3.Row
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('PRAGMA busy_timeout=5000')
+        return conn
+
+    def record_samples(self, ts_ms: int, values: dict[str, float]) -> None:
+        if not values:
+            return
+        rows = [(str(metric), int(ts_ms), float(value)) for metric, value in values.items()
+                if isinstance(value, (int, float)) and not isinstance(value, bool)]
+        if not rows:
+            return
+        with self._connect() as conn:
+            conn.executemany(
+                'INSERT OR REPLACE INTO metric_samples(metric, ts_ms, value) VALUES (?, ?, ?)',
+                rows)
+
+    def record_alert_event(self, ts_ms: int, alert_key: str, severity: str, event: str,
+                           message: str, value: float | None = None,
+                           meta: dict | None = None) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                'INSERT INTO alert_events(ts_ms, alert_key, severity, event, message, value, meta_json) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                (int(ts_ms), alert_key, severity, event, message,
+                 value, json.dumps(meta or {}, ensure_ascii=False)))
+
+    def recent_alert_events(self, limit: int = 100) -> list[dict]:
+        limit = max(1, min(int(limit), 1000))
+        with self._connect() as conn:
+            rows = conn.execute(
+                'SELECT ts_ms, alert_key, severity, event, message, value, meta_json '
+                'FROM alert_events ORDER BY ts_ms DESC, id DESC LIMIT ?', (limit,)).fetchall()
+        out = []
+        for row in rows:
+            try:
+                meta = json.loads(row['meta_json'] or '{}')
+            except (TypeError, ValueError):
+                meta = {}
+            out.append({'ts_ms': row['ts_ms'], 'alert_key': row['alert_key'],
+                        'severity': row['severity'], 'event': row['event'],
+                        'message': row['message'], 'value': row['value'], 'meta': meta})
+        return out
+
+    def history(self, metrics: list[str], range_key: str,
+                now_ms: int | None = None) -> dict:
+        if range_key not in RANGES:
+            raise ValueError(f'unsupported range: {range_key}')
+        window_ms, bucket_ms = RANGES[range_key]
+        now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+        since = now_ms - window_ms
+        series: dict[str, list[dict]] = {}
+        with self._connect() as conn:
+            for metric in metrics:
+                rows = conn.execute(
+                    'SELECT (ts_ms / ?) * ? AS bucket, AVG(value) AS avg, '
+                    'MIN(value) AS min, MAX(value) AS max '
+                    'FROM metric_samples WHERE metric = ? AND ts_ms >= ? '
+                    'GROUP BY bucket ORDER BY bucket',
+                    (bucket_ms, bucket_ms, metric, since)).fetchall()
+                series[metric] = [
+                    {'ts': int(r['bucket']), 'avg': float(r['avg']),
+                     'min': float(r['min']), 'max': float(r['max'])}
+                    for r in rows
+                ]
+        return {'range': range_key, 'stepSec': int(bucket_ms // 1000), 'series': series}
+
+    def prune(self, retention_days: float, now_ms: int | None = None) -> tuple[int, int]:
+        now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+        cutoff = now_ms - int(retention_days * 86_400_000)
+        with self._connect() as conn:
+            c1 = conn.execute('DELETE FROM metric_samples WHERE ts_ms < ?', (cutoff,)).rowcount
+            c2 = conn.execute('DELETE FROM alert_events WHERE ts_ms < ?', (cutoff,)).rowcount
+        return c1, c2
