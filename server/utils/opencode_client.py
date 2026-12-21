@@ -513,14 +513,27 @@ class OpenCodeClient:
         if stop_event is not None and stop_event.is_set():
             return
         params = {"directory": directory} if directory else None
+        # 连接超时有界：scalar timeout 会让 OpenCode 重启/拒连时的建连线程一直
+        # 挂到 read_timeout（Hub 默认 1800s），重连叠加会堆积线程。读超时保持
+        # 调用方指定的长窗口（后台 listener 的静默工具调用）。
+        timeout = read_timeout
+        if read_timeout is not None:
+            try:
+                rt = float(read_timeout)
+            except (TypeError, ValueError):
+                pass
+            else:
+                timeout = (min(10.0, rt), rt)
         with requests.get(
             self._url("/event"),
             params=params,
             stream=True,
-            timeout=read_timeout,
+            timeout=timeout,
             headers={"Accept": "text/event-stream"},
         ) as resp:
             resp.raise_for_status()
+            if stop_event is not None and stop_event.is_set():
+                return
             if on_response is not None:
                 on_response(resp)
             data_buf: list[str] = []

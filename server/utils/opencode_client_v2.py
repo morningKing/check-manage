@@ -695,14 +695,26 @@ class OpenCodeClientV2:
         params = {}
         if directory:
             params['location[directory]'] = directory
+        # 与 V1 同口径：建连阶段限时，避免 OpenCode 重启/拒连时建连线程挂满
+        # 上游读超时；流读超时仍按调用方给的窗口。
+        timeout = read_timeout
+        if read_timeout is not None:
+            try:
+                rt = float(read_timeout)
+            except (TypeError, ValueError):
+                pass
+            else:
+                timeout = (min(10.0, rt), rt)
         with requests.get(
             self._url("/api/event"),
             params=params,
             stream=True,
-            timeout=read_timeout,
+            timeout=timeout,
             headers={'Accept': 'text/event-stream', **self._headers()},
         ) as resp:
             resp.raise_for_status()
+            if stop_event is not None and stop_event.is_set():
+                return
             if on_response is not None:
                 on_response(resp)
             data_buf = []
