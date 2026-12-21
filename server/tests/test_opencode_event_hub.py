@@ -7,9 +7,11 @@
 """
 import os
 import queue
+import socket
 import sys
 import threading
 import time
+import types
 from contextlib import ExitStack
 from unittest.mock import patch
 
@@ -119,6 +121,70 @@ def test_hub_last_unsubscribe_cancels_blocked_upstream():
     assert fake.closed.wait(1.0), '最后一个订阅者离开后上游应被取消'
     assert time.monotonic() - start < 1.0
     assert _wait(lambda: hub.active_hub_count() == 0)
+
+
+def test_hub_last_unsubscribe_aborts_real_blocked_http_read():
+    """模拟 requests.Response.iter_lines 阻塞：close() 会被 BufferedReader
+    读锁卡住，必须直接关闭底层 socket 才能让上游线程立即退出。
+
+    修复前（只异步 resp.close()）该用例会超时失败：
+    OpenCode 目录级 /event 在 server.connected 后基本静默，旧上游读超时
+    1800s，SSE 收流后每个 Hub 会残留线程/连接/OC listener 最长 30 分钟。
+    """
+    from utils import opencode_event_hub as hub
+
+    class _BlockingResponse:
+        def __init__(self, sock):
+            self._buf = sock.makefile('rb')
+            # 与 requests.Response.raw(urllib3) -> _fp(http.client) -> fp
+            # (BufferedReader) 的结构一致，供 Hub 找到真实底层 socket。
+            self.raw = types.SimpleNamespace(
+                _fp=types.SimpleNamespace(fp=self._buf))
+            self.close_called = threading.Event()
+
+        def close(self):
+            self.close_called.set()
+            self._buf.close()   # 模拟 requests：阻塞等 BufferedReader 读锁
+
+    class _BlockingUpstream:
+        def __init__(self):
+            self.sock, self.peer = socket.socketpair()
+            self.resp = _BlockingResponse(self.sock)
+            self.connected = threading.Event()
+            self.closed = threading.Event()
+
+        def subscribe_events(self, directory='', read_timeout=None,
+                             stop_event=None, on_response=None):
+            if stop_event is not None and stop_event.is_set():
+                return
+            if on_response is not None:
+                on_response(self.resp)
+            self.connected.set()
+            try:
+                for line in self.resp._buf:   # 真实阻塞在 socket readline
+                    if stop_event is not None and stop_event.is_set():
+                        return
+                    if line.strip():
+                        yield {'event': 'x', 'data': {'type': 'x',
+                                                      'properties': {}}}
+            finally:
+                self.closed.set()
+
+    fake = _BlockingUpstream()
+    sub = hub.subscribe(fake, '/ws/blocked-http')
+    assert fake.connected.wait(1.0)
+    time.sleep(0.05)   # 让 Hub 线程进入阻塞读
+    start = time.monotonic()
+    sub.close()
+    assert fake.closed.wait(1.0), (
+        'Hub 未打断阻塞中的上游 HTTP 读：线程/连接/OpenCode listener 残留')
+    assert time.monotonic() - start < 1.0
+    assert fake.resp.close_called.wait(1.0)   # 兜底 close 线程也能退出
+    assert _wait(lambda: hub.active_hub_count() == 0)
+    try:
+        fake.peer.close()
+    except OSError:
+        pass
 
 
 def test_hub_upstream_end_notifies_all_subscribers():

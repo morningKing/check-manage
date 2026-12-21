@@ -22,6 +22,7 @@ import inspect
 import logging
 import os
 import queue
+import socket
 import threading
 
 logger = logging.getLogger(__name__)
@@ -69,6 +70,81 @@ def _scope_key(client, directory: str) -> tuple:
     except Exception:  # noqa: BLE001
         pass
     return ('object', id(client), _norm_dir(directory))
+
+
+def _response_socket(resp):
+    """从 requests.Response/urllib3 响应链里取底层 socket（找不到返回 None）。"""
+    try:
+        raw = getattr(resp, 'raw', None)
+        candidates = [resp]
+        if raw is not None:
+            candidates.append(raw)
+            fp = getattr(raw, '_fp', None)
+            if fp is not None:
+                candidates.append(fp)
+                buffered = getattr(fp, 'fp', None)
+                if buffered is not None:
+                    candidates.append(buffered)
+            for attr in ('_connection', 'connection'):
+                conn = getattr(raw, attr, None)
+                if conn is not None:
+                    candidates.append(conn)
+        for obj in candidates:
+            if obj is None:
+                continue
+            if isinstance(obj, socket.socket):
+                return obj
+            for attr in ('_sock', 'sock'):
+                try:
+                    cand = getattr(obj, attr, None)
+                except Exception:  # noqa: BLE001
+                    cand = None
+                if isinstance(cand, socket.socket):
+                    return cand
+            raw_attr = getattr(obj, 'raw', None)
+            if isinstance(raw_attr, socket.socket):
+                return raw_attr
+            if raw_attr is not None:
+                cand = getattr(raw_attr, '_sock', None)
+                if isinstance(cand, socket.socket):
+                    return cand
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _abort_stream_response(resp) -> bool:
+    """强制打断另一线程阻塞中的 HTTP 流读。
+
+    requests/urllib3 的 resp.close() 会获取 BufferedReader 读锁；读线程阻塞
+    在静默 SSE socket 时，close() 可能一直等到 read_timeout（默认 1800s）。
+    Windows 上 shutdown() 不会唤醒另一线程的阻塞 recv，必须真正关闭底层
+    socket；POSIX 上 shutdown 即可唤醒。读线程随后立即以异常/EOF 退出并
+    自行执行 close，不会残留线程、连接与 OpenCode /event listener。
+    """
+    sock = _response_socket(resp)
+    if sock is None:
+        return False
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    if os.name == 'nt':
+        # socket.makefile 持有引用时 sock.close() 只减 _io_refs、不关闭底层
+        # 句柄；_real_close() 才是真正 close（CPython 3.12 实测立即唤醒读）。
+        real_close = getattr(sock, '_real_close', None)
+        if callable(real_close):
+            try:
+                real_close()
+                return True
+            except OSError:
+                pass
+        try:
+            sock.close()
+            return True
+        except OSError:
+            return False
+    return True
 
 
 class HubSubscription:
@@ -159,16 +235,15 @@ class _Hub:
 
     # ---- upstream thread ----
     def _close_response_async(self, resp) -> None:
-        """在 daemon 线程关闭阻塞中的 requests Response。
+        """关闭阻塞中的 requests Response，并释放底层 socket。
 
-        某些 Python/OS 组合下，对正在另一线程 read 的 HTTPResponse 调
-        close() 会等待读锁（实测 Windows 上可阻塞数秒）；绝不能在 SSE
-        请求线程/最后订阅者 close() 里同步等它。stop_event 已先置位，
-        心跳行到达时迭代循环会尽快自行退出；异步 close 仅兜底无心跳、
-        永久阻塞在 socket read 的极端场景。
+        不能只调用 resp.close()：读线程持有 BufferedReader 读锁时它会被卡到
+        上游超时。先强制打断底层 socket 读，再在 daemon 线程兜底 close()，
+        确保 SSE/最后一个订阅者退出路径不阻塞请求线程也不残留上游连接。
         """
         if resp is None:
             return
+        _abort_stream_response(resp)
         def _close():
             try:
                 resp.close()
