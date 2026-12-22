@@ -1,2 +1,111 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>系统运行监控</title></head><body></body></html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>系统运行监控</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="login-view" data-test="token-form" hidden>
+    <div class="login-card">
+      <h1>系统运行监控</h1>
+      <p>请输入监控访问令牌（MONITOR_TOKEN）</p>
+      <input data-test="token-input" id="token-input" type="password" autocomplete="off" placeholder="访问令牌">
+      <button data-test="token-submit" id="token-submit" type="button">进入监控</button>
+      <div id="login-error" class="error"></div>
+    </div>
+  </div>
+
+  <div id="app-view" hidden>
+    <header class="topbar">
+      <div class="title-block">
+        <h1>系统运行监控</h1>
+        <span data-test="status-badge" id="status-badge" class="badge badge-ok">正常</span>
+      </div>
+      <nav class="tabs">
+        <button id="tab-overview" class="tab active" data-test="tab-overview">总览</button>
+        <button id="tab-logs" class="tab" data-test="tab-logs">运行日志</button>
+      </nav>
+      <div class="top-actions">
+        <span id="last-update" class="muted"></span>
+        <button id="refresh-btn" type="button">刷新</button>
+        <button id="pause-refresh-btn" type="button">暂停刷新</button>
+        <button id="logout-btn" type="button">更换令牌</button>
+      </div>
+    </header>
+
+    <main data-test="overview" id="overview-view">
+      <section class="kpi-grid">
+        <div class="card kpi"><span class="kpi-label">CPU</span><strong data-test="kpi-cpu" id="kpi-cpu">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">可用内存</span><strong data-test="kpi-mem" id="kpi-mem">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">磁盘剩余</span><strong id="kpi-disk">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">Proxy / 后端</span><strong id="kpi-services">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">DB 延迟</span><strong id="kpi-db">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">批任务</span><strong id="kpi-batch">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">OpenCode</span><strong id="kpi-opencode">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">活动告警</span><strong id="kpi-alerts">—</strong></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>资源趋势</h2>
+          <select data-test="history-range" id="history-range">
+            <option value="15m">15 分钟</option>
+            <option value="1h">1 小时</option>
+            <option value="6h">6 小时</option>
+            <option value="24h">24 小时</option>
+            <option value="7d">7 天</option>
+          </select>
+        </div>
+        <div id="history-chart" class="chart"></div>
+      </section>
+
+      <section class="panel">
+        <h2>服务健康</h2>
+        <div id="service-grid" class="service-grid"></div>
+      </section>
+
+      <section class="panel">
+        <h2>关键进程</h2>
+        <table class="data-table" data-test="process-table" id="process-table">
+          <thead><tr><th>角色</th><th>状态</th><th>PID</th><th>CPU%</th><th>RSS(MB)</th><th>线程</th><th>句柄</th><th>运行时长</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </section>
+
+      <section class="panel two-col">
+        <div>
+          <h2>数据库与批任务</h2>
+          <div id="db-panel" class="kv-grid"></div>
+        </div>
+        <div>
+          <h2>活动告警</h2>
+          <div data-test="alerts-list" id="alerts-list" class="alert-list"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>最近异常日志</h2>
+        <div id="recent-errors" class="terminal-snippet"></div>
+      </section>
+    </main>
+
+    <main id="logs-view" data-test="log-viewer" hidden>
+      <div class="log-viewer">
+        <div class="log-toolbar">
+          <div id="log-files" class="log-files"></div>
+          <input data-test="filter-input" id="log-filter" placeholder="关键字筛选（等价 grep）">
+          <button data-test="pause-btn" id="log-pause-btn" type="button">暂停</button>
+          <label><input type="checkbox" id="log-autoscroll" checked> 自动滚动</label>
+          <button id="log-clear-btn" type="button">清屏</button>
+          <span class="log-viewer__status" id="log-status">实时 · 命中 0 / 共 0 行</span>
+        </div>
+        <div data-test="log-pane" id="log-pane" class="log-pane"></div>
+        <button id="log-to-bottom" type="button" class="to-bottom" hidden>回到底部</button>
+      </div>
+    </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>
