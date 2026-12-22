@@ -433,19 +433,19 @@ def _rebind_module_get_db_to_real():
     Also drop a possibly-mocked `db.pool` so the next call recreates the real
     ThreadedConnectionPool.
     """
-    import importlib
     import db as db_module
     # If pool was previously mocked (MagicMock left from a `patch('db.pool',
     # MagicMock())` call), reset it to None so the next get_db() rebuilds the
     # real ThreadedConnectionPool against the dev DB.
     if hasattr(db_module.pool, '_mock_name'):
         db_module.pool = None
-    for mod_name in ('utils.prompt_template', 'utils.batch_repo',
-                     'utils.batch_engine', 'utils.subtask_repo'):
-        try:
-            mod = importlib.import_module(mod_name)
-            if hasattr(mod, 'get_db'):
+    for mod_name in list(sys.modules):
+        if not mod_name.startswith(('routes.', 'utils.')):
+            continue
+        mod = sys.modules.get(mod_name)
+        if mod is not None and hasattr(mod, 'get_db'):
+            try:
                 mod.get_db = db_module.get_db
-        except ImportError:
-            pass
+            except Exception:
+                pass
     yield
