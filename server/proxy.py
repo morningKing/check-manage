@@ -81,7 +81,8 @@ OPENAPI_LOG = os.path.join(os.path.dirname(__file__), 'proxy-openapi.log')
 MCP_LOG = os.path.join(os.path.dirname(__file__), 'proxy-mcp.log')
 # serve 输出与平台重启端点/watchdog 统一落 server/oc-serve.log（append +
 # 轮转，见 utils.opencode_global.serve_stdio_file）——插件 console 输出只有
-# 这一个落点，/admin/logs 日志查看器也读它。旧的 proxy-opencode.log 停用
+# 这一个落点，独立监控页的运行日志查看器也读它（见 docs/ops/system-monitor.md；
+# 原 /admin/logs 已迁移）。旧的 proxy-opencode.log 停用
 # （'w' 截断模式，且与重启端点分叉，生产查日志要看两个文件）。
 OPENCODE_LOG = os.path.join(os.path.dirname(__file__), 'oc-serve.log')
 

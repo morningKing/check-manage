@@ -1,11 +1,11 @@
 # MCP_INTERNAL_TOKEN 未配置：内部通道 403 的诊断与修复
 
 适用：所有部署实例（尤其生产）｜首次定位：2026-10-15｜相关提交：门禁日志补全
-`191cde9`、插件 stdio 落盘 `b7a76fa`、运行日志查看器（`/admin/logs`）
+`191cde9`、插件 stdio 落盘 `b7a76fa`、运行日志查看器（已从主管理端 `/admin/logs` 迁移到独立监控页，见 `docs/ops/system-monitor.md`）
 
 ## 1. 症状
 
-- `/admin/logs` 的 `ai-chat.log` 页签持续出现：
+- 独立监控页「运行日志」的 `ai-chat.log` 页签持续出现（见 `docs/ops/system-monitor.md`）：
 
   ```
   WARNING [routes.ai_gate_internal] gate pre-check unauthorized:
@@ -115,7 +115,7 @@ def _authorized():
 
 三条拉起 serve 的路径——**proxy 自启动 / 平台重启端点 / watchdog**——统一写
 `server/oc-serve.log`（append、>10MB 轮转、每次启动写入 `===== oc-serve spawn
-(proxy|restart) … =====` 分隔行，来源可辨）。`/admin/logs` 日志查看器读的也是
+(proxy|restart) … =====` 分隔行，来源可辨）。独立监控页日志查看器（`docs/ops/system-monitor.md`）读的也是
 这一个文件。
 
 更早版本里 proxy 自启动写的是 `server/proxy-opencode.log`（'w' 截断模式，与重启
@@ -144,7 +144,7 @@ curl -s -o /dev/null -w "%{http_code}\n" -X POST http://127.0.0.1:<FLASK_PORT>/a
 
 ## 7. 相关入口
 
-- 日志查看：管理后台 → AI 能力组 →「运行日志」（`/admin/logs`，`admin.ai_chat_admin`）
+- 日志查看：独立监控页 `http://<monitor-host>:<MONITOR_PORT>/` →「运行日志」（配置与启动见 `docs/ops/system-monitor.md`；原管理后台 `/admin/logs` 入口已移除）
 - 探针脚本：`e2e/manual/gate_probe_run.py`；手工套件：`e2e/manual/gate-task-subagent-probe.md`
 - 命中可见性：批详情子任务列表「门禁」徽标 + 「门禁」弹窗（命中 N/M、核对结果）
 - 双日志矩阵速查：服务端命中/403 看 `ai-chat.log`；插件侧 DENY/http 失败看 `oc-serve.log`
