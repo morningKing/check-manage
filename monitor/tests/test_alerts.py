@@ -72,3 +72,59 @@ def test_disk_memory_db_batch_path_conditions():
     keys = {e['alert_key'] for e in eng.evaluate(s, 1000.0) if e['event'] == 'fired'}
     assert {'mem.crit', 'disk.free.crit.C', 'db.conn.high', 'db.lock_wait',
             'batch.failed', 'batch.outbox', 'batch.lease', 'log.errors'} <= keys
+
+
+def test_active_alert_last_seen_updates_on_evaluation():
+    eng = AlertEngine(Thresholds(warmup_samples=1, cooldown_sec=60))
+    s = _snap()
+    s['processes']['roles']['backend'] = {'status': 'missing'}
+    eng.evaluate(s, 1000.0)
+    a = next(x for x in eng.active_alerts() if x['key'] == 'proc.backend')
+    assert a['first_ts'] == 1_000_000 and a['last_seen'] == 1_000_000
+    eng.evaluate(s, 1005.0)
+    a = next(x for x in eng.active_alerts() if x['key'] == 'proc.backend')
+    assert a['first_ts'] == 1_000_000 and a['last_seen'] == 1_005_000
+
+
+def test_concurrent_evaluate_and_active_alerts_no_dict_size_error():
+    import threading
+    eng = AlertEngine(Thresholds(warmup_samples=1, cooldown_sec=60))
+    errors = []
+    stop = threading.Event()
+
+    def writer():
+        try:
+            i = 0
+            while not stop.is_set() and i < 800:
+                s = _snap()
+                # 每轮新增/移除不同 disk 键，制造 _states 字典尺寸变化
+                s['host']['disks'] = [
+                    {'device': f'D{i % 25}', 'free_pct': 5.0, 'is_deploy_disk': False},
+                    {'device': f'E{i % 17}', 'free_pct': 50.0, 'is_deploy_disk': False},
+                ]
+                s['processes']['roles']['backend'] = {
+                    'status': 'missing' if i % 2 else 'running'}
+                eng.evaluate(s, 1000.0 + i * 0.5)
+                i += 1
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    def reader():
+        try:
+            while not stop.is_set():
+                eng.active_alerts()
+                eng.overall_status()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    readers = [threading.Thread(target=reader, daemon=True) for _ in range(4)]
+    for t in readers:
+        t.start()
+    w = threading.Thread(target=writer, daemon=True)
+    w.start()
+    w.join(timeout=10)
+    stop.set()
+    for t in readers:
+        t.join(timeout=5)
+    assert not errors, errors
+    assert not w.is_alive()

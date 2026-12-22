@@ -16,7 +16,7 @@ class DatabaseCollector:
             host=self.stack.db_host, port=self.stack.db_port,
             dbname=self.stack.db_name, user=self.stack.db_user,
             password=self.stack.db_password, connect_timeout=int(self.timeout),
-            options='-c statement_timeout=2000',
+            options='-c statement_timeout=2000 -c default_transaction_read_only=on',
             application_name='check_manage_monitor')
 
     def collect(self) -> dict:
@@ -35,6 +35,9 @@ class DatabaseCollector:
         conn = None
         try:
             conn = self._connect()
+            # 双重只读防线：连接 options 启用 default_transaction_read_only，
+            # 并在 session 级再声明只读（只读账号缺省也可防止误写）。
+            conn.set_session(readonly=True)
             db = out['database']
             db['ok'] = True
             db['ping_ms'] = round((time.perf_counter() - t0) * 1000, 1)

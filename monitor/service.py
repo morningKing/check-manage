@@ -1,17 +1,21 @@
 """采样编排：周期采集 → 告警 → 内存快照 + SQLite 持久化。"""
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections import deque
 
 from monitor.alerts import AlertEngine
+from monitor.config import known_history_metrics
 from monitor.collectors.database import DatabaseCollector
 from monitor.collectors.host import HostCollector
 from monitor.collectors.logs import LogCollector
 from monitor.collectors.processes import ProcessCollector
 from monitor.collectors.runtime import fetch_runtime
 from monitor.collectors.services import ServiceCollector
+
+logger = logging.getLogger('monitor.service')
 
 
 def scalar_metrics(snapshot: dict) -> dict[str, float]:
@@ -89,7 +93,7 @@ class MonitorService:
         self.store = store
         st = cfg.stack
         self.host = host or HostCollector(str(cfg.deploy_root))
-        self.processes = processes or ProcessCollector()
+        self.processes = processes or ProcessCollector(getattr(st, 'backend_port', None))
         self.services = services or ServiceCollector(st, cfg.http_timeout)
         self.database = database or DatabaseCollector(st)
         self.logs = logs or LogCollector(st.log_files)
@@ -102,9 +106,10 @@ class MonitorService:
         self._last_db_at = 0.0
         self._last_persist = 0.0
         self._last_prune = 0.0
+        self._loop_error: str | None = None
+        self._last_loop_log = 0.0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._collector_errors: dict[str, str] = {}
 
     def _collect_database(self, now: float) -> dict:
         if self._last_db is not None and now - self._last_db_at < self.cfg.db_interval:
@@ -142,14 +147,13 @@ class MonitorService:
             'runtime': runtime,
             'logs': logs,
         }
-        # 记录采集器 last_error（供 overview.meta.lastErrors）
+        # 记录采集器 last_error（供 overview.meta.lastErrors；脱敏后截断）
         errors = {}
         for name, raw in (('host', host), ('processes', processes),
                           ('services', services), ('database', db), ('logs', logs)):
             err = raw.get('last_error') if isinstance(raw, dict) else None
             if err:
-                errors[name] = err
-        self._collector_errors = errors
+                errors[name] = self._sanitize_error(err)
         alert_snapshot = snapshot
         if isinstance(runtime, dict):
             alert_snapshot = dict(snapshot)
@@ -185,18 +189,43 @@ class MonitorService:
                 pass
             self._last_prune = now
 
+    def _sanitize_error(self, value) -> str:
+        text = str(value)
+        for secret in (self.cfg.token, getattr(self.cfg.stack, 'db_password', '')):
+            if secret and len(secret) >= 4:
+                text = text.replace(secret, '[redacted]')
+        return text[:300]
+
     def latest_overview(self) -> dict:
         with self._lock:
+            meta = {'sampleIntervalSec': self.cfg.sample_interval,
+                    'persistIntervalSec': self.cfg.persist_interval,
+                    'retentionDays': self.cfg.retention_days,
+                    'lastErrors': {}}
+            if self._loop_error:
+                meta['lastErrors']['sampler'] = self._loop_error
             if self._latest is None:
                 return {'ts': int(self.now() * 1000), 'status': 'ok', 'alerts': [],
-                        'meta': {'collectorErrors': {}}}
+                        'meta': meta}
             snap = dict(self._latest)
+            snap_meta = dict(snap.get('meta') or {})
+            errs = dict(snap_meta.get('lastErrors') or {})
+            if self._loop_error:
+                errs['sampler'] = self._loop_error
+            snap_meta['lastErrors'] = errs
+            snap['meta'] = snap_meta
             snap['alerts'] = self.alerts.active_alerts()
             snap['status'] = self.alerts.overall_status()
         snap.pop('events', None)
         return snap
 
     def history(self, metrics: list[str], range_key: str) -> dict:
+        with self._lock:
+            snapshot = self._latest
+        allowed = known_history_metrics(self.cfg, snapshot)
+        for metric in metrics:
+            if not isinstance(metric, str) or len(metric) > 80 or metric not in allowed:
+                raise ValueError(f'非法 metric: {metric}')
         return self.store.history(metrics, range_key, now_ms=int(self.now() * 1000))
 
     def start(self) -> None:
@@ -211,9 +240,21 @@ class MonitorService:
         while not self._stop.is_set():
             try:
                 self.sample_once()
-            except Exception:
-                # 单轮异常不得终止采样线程；下一次继续
-                pass
+            except Exception as exc:  # noqa: BLE001
+                # 单轮异常不得终止采样线程；错误信息脱敏后进入 overview.meta.lastErrors
+                try:
+                    now = float(self.now())
+                except Exception:  # noqa: BLE001
+                    now = time.time()
+                msg = self._sanitize_error(f'{type(exc).__name__}: {exc}')
+                with self._lock:
+                    self._loop_error = msg
+                    should_log = (self._last_loop_log == 0.0 or
+                                  now - self._last_loop_log >= 60)
+                    if should_log:
+                        self._last_loop_log = now
+                if should_log:
+                    logger.exception('monitor sampler loop failed: %s', msg)
             self._stop.wait(self.cfg.sample_interval)
 
     def stop(self) -> None:

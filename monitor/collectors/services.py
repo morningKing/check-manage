@@ -28,7 +28,7 @@ class ServiceCollector:
         if not port_open:
             return {'label': label, 'status': 'down', 'latency_ms': None,
                     'http_status': None, 'detail': f'端口 {port} 未监听',
-                    'port_open': False}
+                    'port': port, 'port_open': False}
         try:
             resp = self.http_get(url, timeout=self.timeout, allow_redirects=False,
                                   headers={'Accept': 'application/json'})
@@ -39,16 +39,17 @@ class ServiceCollector:
                 if opener:
                     detail = opener(resp)
                 return {'label': label, 'status': 'ok', 'latency_ms': latency,
-                        'http_status': status, 'detail': detail, 'port_open': True}
+                        'http_status': status, 'detail': detail,
+                        'port': port, 'port_open': True}
             body = (getattr(resp, 'text', '') or '')[:200].replace('\n', ' ')
             return {'label': label, 'status': 'down', 'latency_ms': latency,
                     'http_status': status,
-                    'detail': f'HTTP {status}: {body}', 'port_open': True}
+                    'detail': f'HTTP {status}: {body}', 'port': port, 'port_open': True}
         except Exception as exc:  # noqa: BLE001
             latency = round((time.perf_counter() - t0) * 1000, 1)
             return {'label': label, 'status': 'down', 'latency_ms': latency,
                     'http_status': None, 'detail': f'{type(exc).__name__}: {exc}'[:200],
-                    'port_open': True}
+                    'port': port, 'port_open': True}
 
     @staticmethod
     def _opencode_version(resp) -> str:
@@ -75,7 +76,8 @@ class ServiceCollector:
             else:
                 items['openapi'] = {'label': 'OpenAPI 后端', 'status': 'disabled',
                                     'latency_ms': None, 'http_status': None,
-                                    'detail': 'OPENAPI_SPLIT=0', 'port_open': False}
+                                    'detail': 'OPENAPI_SPLIT=0', 'port': st.openapi_port,
+                                    'port_open': False}
             mcp_url = st.mcp_health_url
             from urllib.parse import urlsplit
             parts = urlsplit(mcp_url if '//' in mcp_url else f'http://{mcp_url}')

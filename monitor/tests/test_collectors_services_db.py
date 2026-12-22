@@ -100,10 +100,11 @@ class _FakeCursor:
 class _FakeConn:
     def __init__(self):
         self._cur = _FakeCursor()
+        self.session_calls = []
     def cursor(self):
         return self._cur
     def set_session(self, **kwargs):
-        pass
+        self.session_calls.append(kwargs)
     def close(self):
         pass
 
@@ -112,8 +113,11 @@ def test_database_collector_shapes(monkeypatch):
     import monitor.collectors.database as dm
     conn_box = {'conn': None}
 
+    connect_kwargs = {}
+
     def fake_connect(**kwargs):
         conn_box['conn'] = _FakeConn()
+        connect_kwargs.update(kwargs)
         return conn_box['conn']
 
     monkeypatch.setattr(dm.psycopg2, 'connect', fake_connect)
@@ -129,3 +133,8 @@ def test_database_collector_shapes(monkeypatch):
     assert out['batch']['failed_1h'] == 4 and out['batch']['outbox_pending'] == 3
     assert out['batch']['lease_age_sec'] == 5
     assert out['tables'][0]['name'] == 'dynamic_data'
+    # 会话级只读 + options 默认只读 & statement_timeout 双重防线
+    opts = connect_kwargs.get('options', '')
+    assert 'statement_timeout=2000' in opts
+    assert 'default_transaction_read_only=on' in opts
+    assert conn_box['conn'].session_calls == [{'readonly': True}]

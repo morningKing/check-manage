@@ -85,3 +85,54 @@ def test_scalar_metrics_and_sample_once(tmp_path, monkeypatch):
     svc.flush_samples(force=True)
     h = svc.history(['host.cpu_pct'], '15m')
     assert h['series']['host.cpu_pct'][0]['avg'] == 20.0
+
+
+def test_history_rejects_unknown_metric(tmp_path, monkeypatch):
+    import pytest
+    cfg = _cfg(tmp_path)
+    store = MonitorStore(cfg.db_path)
+    svc = MonitorService(cfg, store, host=_Host(), processes=_Procs(),
+                         services=_Svcs(), database=_Db(), logs=_Logs(),
+                         now_fn=lambda: 1000.0)
+    monkeypatch.setattr('monitor.collectors.runtime.requests.get',
+                        lambda *a, **k: (_ for _ in ()).throw(OSError('down')))
+    svc.sample_once()
+    with pytest.raises(ValueError, match='非法 metric'):
+        svc.history(['host.bogus'], '15m')
+
+
+
+def test_sampler_loop_error_surfaces_in_meta_redacted(tmp_path):
+    import dataclasses
+    import time
+
+    class BoomHost:
+        def __init__(self, token):
+            self.token = token
+
+        def collect(self, **kw):
+            raise RuntimeError(f'boom {self.token}')
+
+    cfg = dataclasses.replace(_cfg(tmp_path), sample_interval=0.05)
+    store = MonitorStore(cfg.db_path)
+    svc = MonitorService(cfg, store, host=BoomHost(cfg.token), processes=_Procs(),
+                         services=_Svcs(), database=_Db(), logs=_Logs(),
+                         now_fn=time.time)
+    early = svc.latest_overview()
+    assert early['meta']['lastErrors'] == {}
+    assert 'collectorErrors' not in early['meta']
+    svc.start()
+    try:
+        deadline = time.time() + 5
+        err = None
+        while time.time() < deadline:
+            err = svc.latest_overview()['meta']['lastErrors'].get('sampler')
+            if err:
+                break
+            time.sleep(0.02)
+        assert err and 'RuntimeError: boom' in err
+        assert cfg.token not in err and '[redacted]' in err
+        ov = svc.latest_overview()
+        assert ov['status'] == 'ok' and ov['alerts'] == []
+    finally:
+        svc.stop()

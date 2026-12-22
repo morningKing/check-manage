@@ -1,6 +1,7 @@
 """阈值告警引擎：持续去抖、临界立即触发、冷却、自动恢复。"""
 from __future__ import annotations
 
+import threading
 import time
 
 from monitor.config import Thresholds
@@ -12,9 +13,13 @@ class AlertEngine:
         self.store = store
         self.enabled = enabled
         self._states: dict[str, dict] = {}
+        # 采样线程 evaluate 与 HTTP 线程 active_alerts/overall_status 并发访问；
+        # RLock 覆盖所有 _states 读写，evaluate 内部读取快照后再调用本类方法也可重入。
+        self._lock = threading.RLock()
 
     def reset(self) -> None:
-        self._states.clear()
+        with self._lock:
+            self._states.clear()
 
     def _emit(self, now_ms: int, key: str, severity: str, event: str,
               message: str, value) -> dict | None:
@@ -25,6 +30,10 @@ class AlertEngine:
         return evt
 
     def evaluate(self, snapshot: dict, now: float) -> list[dict]:
+        with self._lock:
+            return self._evaluate_locked(snapshot, now)
+
+    def _evaluate_locked(self, snapshot: dict, now: float) -> list[dict]:
         if not self.enabled:
             return []
         now_ms = int(now * 1000)
@@ -35,12 +44,14 @@ class AlertEngine:
             seen_keys.add(key)
             st = self._states.setdefault(key, {
                 'active': False, 'true_streak': 0, 'false_streak': 0,
-                'since': None, 'first_ts': None, 'last_fired': None,
+                'since': None, 'first_ts': None, 'last_seen': None, 'last_fired': None,
                 'severity': severity, 'message': message, 'value': value,
             })
             st['severity'] = severity
             st['message'] = message
             st['value'] = value
+            if st['active']:
+                st['last_seen'] = now_ms
             if active:
                 st['true_streak'] += 1
                 st['false_streak'] = 0
@@ -52,6 +63,8 @@ class AlertEngine:
                 if not st['active'] and enough:
                     st['active'] = True
                     st['first_ts'] = now_ms
+                    st['last_seen'] = now_ms
+                    st['false_streak'] = 0
                     in_cooldown = (st['last_fired'] is not None and
                                    now - st['last_fired'] < self.t.cooldown_sec)
                     if not in_cooldown:
@@ -68,6 +81,7 @@ class AlertEngine:
                         st['active'] = False
                         st['false_streak'] = 0
                         st['first_ts'] = None
+                        st['last_seen'] = None
                         ev = self._emit(now_ms, key, 'info', 'resolved',
                                         f'{st["message"]}（已恢复）', value)
                         if ev:
@@ -81,6 +95,7 @@ class AlertEngine:
                 st['true_streak'] = 0
                 st['false_streak'] = 0
                 st['first_ts'] = None
+                st['last_seen'] = None
                 ev = self._emit(now_ms, key, 'info', 'resolved',
                                 f'{st["message"]}（已恢复）', st.get('value'))
                 if ev:
@@ -175,13 +190,16 @@ class AlertEngine:
         return [c for c in out if c is not None]
 
     def active_alerts(self) -> list[dict]:
-        out = []
-        for key, st in self._states.items():
-            if not st['active']:
-                continue
-            out.append({'key': key, 'severity': st['severity'],
-                        'message': st['message'], 'value': st.get('value'),
-                        'first_ts': st.get('first_ts'), 'last_seen': st.get('first_ts')})
+        with self._lock:
+            items = list(self._states.items())
+            out = []
+            for key, st in items:
+                if not st['active']:
+                    continue
+                out.append({'key': key, 'severity': st['severity'],
+                            'message': st['message'], 'value': st.get('value'),
+                            'first_ts': st.get('first_ts'),
+                            'last_seen': st.get('last_seen') or st.get('first_ts')})
         return sorted(out, key=lambda x: (x['severity'] != 'critical', x['key']))
 
     def overall_status(self) -> str:
