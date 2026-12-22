@@ -95,3 +95,7 @@ coverage.json
 
 # ZCode 会话工作目录（脚本/计划等临时产物）
 .zcode/
+
+# 独立监控运行时数据（monitor/）
+monitor/data/
+monitor/*.log

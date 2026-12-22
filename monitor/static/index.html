@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>系统运行监控</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="login-view" data-test="token-form" hidden>
+    <div class="login-card">
+      <h1>系统运行监控</h1>
+      <p>请输入监控访问令牌（MONITOR_TOKEN）</p>
+      <input data-test="token-input" id="token-input" type="password" autocomplete="off" placeholder="访问令牌">
+      <button data-test="token-submit" id="token-submit" type="button">进入监控</button>
+      <div id="login-error" class="error"></div>
+    </div>
+  </div>
+
+  <div id="app-view" hidden>
+    <header class="topbar">
+      <div class="title-block">
+        <h1>系统运行监控</h1>
+        <span data-test="status-badge" id="status-badge" class="badge badge-ok">正常</span>
+      </div>
+      <nav class="tabs">
+        <button id="tab-overview" class="tab active" data-test="tab-overview">总览</button>
+        <button id="tab-logs" class="tab" data-test="tab-logs">运行日志</button>
+        <button id="tab-deploy" class="tab" data-test="tab-deploy">项目部署</button>
+        <button id="tab-config" class="tab" data-test="tab-config">环境配置</button>
+      </nav>
+      <div class="top-actions">
+        <span id="meta-info" data-test="overview-meta" class="muted"></span>
+        <span id="last-update" class="muted"></span>
+        <button id="refresh-btn" type="button">刷新</button>
+        <button id="pause-refresh-btn" type="button">暂停刷新</button>
+        <button id="logout-btn" type="button">更换令牌</button>
+      </div>
+    </header>
+
+    <main data-test="overview" id="overview-view">
+      <div id="collector-errors" data-test="collector-errors" class="collector-errors" hidden></div>
+
+      <section class="kpi-grid">
+        <div class="card kpi"><span class="kpi-label">CPU</span><strong data-test="kpi-cpu" id="kpi-cpu">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">可用内存</span><strong data-test="kpi-mem" id="kpi-mem">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">磁盘剩余</span><strong data-test="kpi-disk" id="kpi-disk">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">Proxy / 后端</span><strong data-test="kpi-services" id="kpi-services">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">DB 延迟</span><strong data-test="kpi-db" id="kpi-db">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">批任务</span><strong data-test="kpi-batch" id="kpi-batch">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">OpenCode</span><strong data-test="kpi-opencode" id="kpi-opencode">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">活动告警</span><strong data-test="kpi-alerts" id="kpi-alerts">—</strong></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>资源趋势</h2>
+          <div class="chart-controls">
+            <select data-test="history-metric" id="history-metric" aria-label="趋势指标">
+              <option value="host.cpu_pct">CPU %</option>
+              <option value="host.mem_available_pct">内存可用 %</option>
+              <option value="host.net_sent_bps">网络发送 B/s</option>
+              <option value="host.net_recv_bps">网络接收 B/s</option>
+              <option value="svc.proxy.latency_ms">Proxy 延迟 ms</option>
+              <option value="svc.backend.latency_ms">主后端延迟 ms</option>
+              <option value="batch.running">批任务运行中</option>
+              <option value="runtime.threads_total">后端线程</option>
+              <option value="runtime.sse_active">SSE 活跃</option>
+              <option value="runtime.hub_count">Hub 数量</option>
+              <option value="db.ping_ms">DB 延迟 ms</option>
+            </select>
+            <select data-test="history-range" id="history-range" aria-label="时间范围">
+              <option value="15m">15 分钟</option>
+              <option value="1h">1 小时</option>
+              <option value="6h">6 小时</option>
+              <option value="24h">24 小时</option>
+              <option value="7d">7 天</option>
+            </select>
+          </div>
+        </div>
+        <div id="history-stats" data-test="history-stats" class="chart-stats"></div>
+        <div id="history-chart" data-test="history-chart" class="chart"></div>
+      </section>
+
+      <section class="panel">
+        <h2>服务健康</h2>
+        <div id="service-grid" data-test="service-grid" class="service-grid"></div>
+      </section>
+
+      <section class="panel">
+        <h2>关键进程</h2>
+        <table class="data-table" data-test="process-table" id="process-table">
+          <thead><tr><th>角色</th><th>状态</th><th>PID</th><th>CPU%</th><th>RSS(MB)</th><th>线程</th><th>句柄</th><th>运行时长</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </section>
+
+      <section class="panel two-col">
+        <div>
+          <h2>数据库与批任务</h2>
+          <div id="db-panel" data-test="db-panel" class="kv-grid"></div>
+          <table class="data-table table-bloat" data-test="table-bloat" id="table-bloat">
+            <thead><tr><th>用户表 Top5</th><th>大小</th><th>活行</th><th>死行</th><th>上次 autovacuum</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div>
+          <h2>活动告警</h2>
+          <div data-test="alerts-list" id="alerts-list" class="alert-list"></div>
+          <h2 class="subhead">最近告警事件</h2>
+          <div data-test="alert-events" id="alert-events" class="alert-events"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>最近异常日志</h2>
+        <div data-test="recent-errors" id="recent-errors" class="terminal-snippet"></div>
+      </section>
+    </main>
+
+    <main id="logs-view" data-test="log-viewer" hidden>
+      <div class="log-viewer">
+        <div class="log-toolbar">
+          <div id="log-files" class="log-files"></div>
+          <input data-test="filter-input" id="log-filter" placeholder="关键字筛选（等价 grep）">
+          <button data-test="pause-btn" id="log-pause-btn" type="button">暂停</button>
+          <label><input type="checkbox" id="log-autoscroll" checked> 自动滚动</label>
+          <button id="log-clear-btn" type="button">清屏</button>
+          <span class="log-viewer__status" id="log-status">实时 · 命中 0 / 共 0 行</span>
+        </div>
+        <div data-test="log-pane" id="log-pane" class="log-pane"></div>
+        <button id="log-to-bottom" type="button" class="to-bottom" hidden>回到底部</button>
+      </div>
+    </main>
+
+    <main id="deploy-view" data-test="deploy-view" hidden>
+      <div id="deploy-disabled" class="collector-errors" data-test="deploy-disabled" hidden></div>
+      <section class="panel">
+        <div class="panel-head">
+          <h2>部署状态</h2>
+          <button id="deploy-refresh-btn" type="button" data-test="deploy-refresh">刷新</button>
+        </div>
+        <div id="deploy-status" data-test="deploy-status" class="kv-grid"></div>
+      </section>
+      <section class="panel two-col">
+        <div>
+          <h2>Git 拉取</h2>
+          <p class="muted">在固定部署根目录执行 <code>git pull --ff-only</code>；存在未提交的已跟踪改动时拒绝执行。</p>
+          <button id="deploy-git-pull-btn" data-test="deploy-git-pull" type="button">执行 git pull</button>
+          <div id="deploy-git-output" data-test="deploy-git-output" class="terminal-snippet deploy-output" hidden></div>
+        </div>
+        <div>
+          <h2>上传 dist 包</h2>
+          <p class="muted">上传 zip（根目录或顶层 <code>dist/</code> 需含 index.html 与 assets/），自动备份旧 dist 后原子替换。</p>
+          <div class="upload-row">
+            <input id="deploy-dist-file" data-test="deploy-dist-file" type="file" accept=".zip,application/zip">
+            <button id="deploy-dist-upload-btn" data-test="deploy-dist-upload" type="button">上传并解压</button>
+          </div>
+          <div id="deploy-dist-output" data-test="deploy-dist-output" class="muted deploy-output"></div>
+        </div>
+      </section>
+      <section class="panel">
+        <div class="panel-head">
+          <h2>一键启动</h2>
+          <button id="deploy-start-btn" data-test="deploy-start" type="button">一键启动</button>
+        </div>
+        <p class="muted">在部署根目录后台执行 <code>bash start.sh --skip-build</code>，监控进程保持独立不随之重启。</p>
+        <div id="deploy-start-status" data-test="deploy-start-status" class="deploy-start-status"></div>
+        <div id="deploy-operation-error" data-test="deploy-operation-error" class="error"></div>
+        <pre id="deploy-start-log" data-test="deploy-log" class="terminal-snippet deploy-log">暂无启动日志</pre>
+      </section>
+    </main>
+
+    <main id="config-view" data-test="config-view" hidden>
+      <div id="config-disabled" class="collector-errors" data-test="config-disabled" hidden></div>
+      <section class="panel">
+        <div class="panel-head">
+          <h2>环境配置修改器</h2>
+          <span id="config-dirty" class="config-dirty" data-test="config-dirty"></span>
+        </div>
+        <div class="config-toolbar">
+          <div id="config-file-tabs" class="log-files" data-test="config-file-tabs"></div>
+          <button id="config-reload-btn" type="button" data-test="config-reload">重新加载</button>
+          <button id="config-save-btn" type="button" data-test="config-save">保存修改</button>
+        </div>
+        <div id="config-restart-notice" class="config-notice" data-test="config-restart-notice" hidden></div>
+        <div id="config-error" class="error" data-test="config-error"></div>
+        <div id="config-status" class="muted" data-test="config-status"></div>
+        <table class="data-table config-table" data-test="config-table">
+          <thead><tr><th>键</th><th>值</th><th>操作</th></tr></thead>
+          <tbody id="config-tbody"></tbody>
+        </table>
+        <div class="config-add">
+          <input id="config-new-key" data-test="config-new-key" placeholder="新配置键（如 AI_BATCH_CONCURRENCY）" autocomplete="off">
+          <input id="config-new-value" data-test="config-new-value" placeholder="新配置值" autocomplete="off">
+          <button id="config-add-btn" type="button" data-test="config-add">添加配置项</button>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

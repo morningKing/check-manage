@@ -116,8 +116,6 @@ export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
   { id: 'sys-ops', label: '系统运维', icon: 'Monitor', items: [
     { id: 'operation-log', label: '操作日志', perm: 'admin.operation_logs', icon: 'List',
       component: () => import('@/views/admin/OperationLog.vue') },
-    { id: 'logs', label: '运行日志', perm: 'admin.ai_chat_admin', icon: 'Document',
-      component: () => import('@/views/admin/LogViewer.vue') },
     { id: 'backup', label: '系统备份', perm: 'admin.backup', icon: 'FolderOpened',
       component: () => import('@/views/admin/BackupManager.vue') },
     { id: 'factory-reset', label: '恢复出厂设置', perm: 'admin.backup', danger: true, icon: 'WarningFilled',
