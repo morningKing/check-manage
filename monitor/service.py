@@ -114,13 +114,23 @@ class MonitorService:
         return db
 
     def sample_once(self) -> dict:
+        from concurrent.futures import ThreadPoolExecutor
+
         now = float(self.now())
-        host = self.host.collect()
-        processes = self.processes.collect()
-        services = self.services.collect()
-        db = self._collect_database(now)
-        logs = self.logs.collect(now=now)
-        runtime = fetch_runtime(self.cfg.stack.backend_url, self.cfg.http_timeout)
+        # 各采集器互不依赖：并发执行，避免本地探测/进程扫描串行累加拖慢首屏与采样周期
+        with ThreadPoolExecutor(max_workers=6, thread_name_prefix='monitor-collect') as pool:
+            f_host = pool.submit(self.host.collect)
+            f_processes = pool.submit(self.processes.collect)
+            f_services = pool.submit(self.services.collect)
+            f_db = pool.submit(self._collect_database, now)
+            f_logs = pool.submit(self.logs.collect, now=now)
+            f_runtime = pool.submit(fetch_runtime, self.cfg.stack.backend_url, self.cfg.http_timeout)
+            host = f_host.result()
+            processes = f_processes.result()
+            services = f_services.result()
+            db = f_db.result()
+            logs = f_logs.result()
+            runtime = f_runtime.result()
         snapshot = {
             'ts': int(now * 1000),
             'host': host,

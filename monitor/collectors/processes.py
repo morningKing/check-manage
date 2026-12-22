@@ -45,16 +45,21 @@ class ProcessCollector:
         now = time.time() if now is None else now
         out = {'roles': {}, 'last_error': None}
         buckets: dict[str, dict] = {}
-        attrs = ['pid', 'name', 'cmdline', 'create_time', 'num_threads',
-                 'memory_info', 'cpu_times']
+        extra_attrs = ['create_time', 'num_threads', 'memory_info', 'cpu_times']
         if getattr(psutil, 'WINDOWS', False):
-            attrs.append('num_handles')
+            extra_attrs.append('num_handles')
         try:
-            for proc in psutil.process_iter(attrs):
+            # 先只取轻量字段筛角色，避免为全部系统进程读取内存/CPU 等昂贵属性
+            for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
                 info = getattr(proc, 'info', {}) or {}
                 role = classify_role(info.get('name') or '', info.get('cmdline') or [])
                 if not role:
                     continue
+                if not all(key in info for key in extra_attrs):
+                    try:
+                        info = {**info, **proc.as_dict(attrs=extra_attrs)}
+                    except Exception:  # noqa: BLE001
+                        pass
                 pid = int(info.get('pid') or 0)
                 ct = info.get('cpu_times')
                 cpu_pct = 0.0
