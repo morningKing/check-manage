@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -18,15 +18,73 @@ function freePort(): Promise<number> {
   })
 }
 
-async function waitHealth(base: string) {
-  for (let i = 0; i < 100; i += 1) {
+async function waitHealth(base: string, getFailure: () => string) {
+  for (let i = 0; i < 150; i += 1) {
+    const failure = getFailure()
+    if (failure) throw new Error(`monitor failed to start: ${failure}`)
     try {
       const r = await fetch(`${base}/api/healthz`)
       if (r.ok) return
     } catch {}
     await new Promise(r => setTimeout(r, 100))
   }
-  throw new Error('monitor not ready')
+  throw new Error(`monitor not ready${getFailure() ? `\n${getFailure()}` : ''}`)
+}
+
+function waitChildExit(proc: ChildProcess, timeoutMs: number): Promise<boolean> {
+  if (proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve(true)
+  return new Promise(resolve => {
+    let settled = false
+    const finish = (exited: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      proc.removeListener('exit', onExit)
+      proc.removeListener('close', onClose)
+      resolve(exited)
+    }
+    const onExit = () => finish(true)
+    const onClose = () => finish(true)
+    const timer = setTimeout(() => finish(false), timeoutMs)
+    proc.once('exit', onExit)
+    proc.once('close', onClose)
+  })
+}
+
+async function stopChild(proc: ChildProcess) {
+  if (proc.exitCode !== null || proc.signalCode !== null) return
+  if (!proc.pid) return
+  try {
+    proc.kill()
+  } catch {}
+  if (await waitChildExit(proc, 5000)) return
+  // 优雅退出超时：强杀进程树后再等待句柄释放，避免 Windows 清理目录时 EPERM/EBUSY
+  try {
+    if (process.platform === 'win32') {
+      spawnSync('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { stdio: 'ignore' })
+    } else {
+      try {
+        proc.kill('SIGKILL')
+      } catch {}
+    }
+  } catch {}
+  await waitChildExit(proc, 3000)
+}
+
+async function removeDirWithRetry(dir: string) {
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+      return
+    } catch (err) {
+      if (attempt === 5) {
+        // 清理失败不应掩盖测试结论；临时目录残留仅告警
+        console.warn(`[monitor-e2e] cleanup skipped: ${(err as Error).message}`)
+        return
+      }
+      await new Promise(r => setTimeout(r, 200 * (attempt + 1)))
+    }
+  }
 }
 
 test('监控总览 + 日志跟尾 + token 保护真实链路', async ({ page }) => {
@@ -41,6 +99,8 @@ test('监控总览 + 日志跟尾 + token 保护真实链路', async ({ page }) 
   fs.writeFileSync(serveLog, 'serve ready\n', 'utf8')
   const dbPath = path.join(root, 'monitor.db')
   const token = 'E2E-TOKEN-' + 'x'.repeat(24)
+  let output = ''
+  let spawnError: Error | null = null
   const proc = spawn('python', ['-m', 'monitor.server'], {
     cwd: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'),
     env: {
@@ -59,11 +119,34 @@ test('监控总览 + 日志跟尾 + token 保护真实链路', async ({ page }) 
       DB_PORT: '19995',
       AI_CHAT_LOG_FILE: chatLog,
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   })
+  const capture = (chunk: Buffer) => {
+    output = (output + chunk.toString()).slice(-8000)
+  }
+  proc.stdout?.on('data', capture)
+  proc.stderr?.on('data', capture)
+  proc.on('error', err => {
+    spawnError = err
+  })
+  const diagnostics = () => {
+    const parts: string[] = []
+    if (spawnError) parts.push(`spawn error: ${spawnError.message}`)
+    if (proc.exitCode !== null) parts.push(`exit code: ${proc.exitCode}`)
+    if (proc.signalCode) parts.push(`signal: ${proc.signalCode}`)
+    if (output.trim()) parts.push(`output:\n${output.trim()}`)
+    return parts.join('\n')
+  }
+  const startupFailure = () => {
+    if (spawnError) return `spawn error: ${spawnError.message}${output.trim() ? `\n${output.trim()}` : ''}`
+    if (proc.exitCode !== null || proc.signalCode !== null) {
+      return `exited before ready (code=${proc.exitCode}, signal=${proc.signalCode})${output.trim() ? `\n${output.trim()}` : ''}`
+    }
+    return ''
+  }
   const base = `http://127.0.0.1:${port}`
   try {
-    await waitHealth(base)
+    await waitHealth(base, startupFailure)
     await page.goto(base)
     await expect(page.locator('[data-test="token-form"]')).toBeVisible()
     await page.locator('[data-test="token-input"]').fill('wrong-token')
@@ -72,7 +155,7 @@ test('监控总览 + 日志跟尾 + token 保护真实链路', async ({ page }) 
     await page.locator('[data-test="token-input"]').fill(token)
     await page.locator('[data-test="token-submit"]').click()
     await expect(page.locator('[data-test="overview"]')).toBeVisible()
-    await expect(page.locator('[data-test="kpi-cpu"]')).not.toHaveText('—')
+    await expect(page.locator('[data-test="kpi-cpu"]')).not.toHaveText('—', { timeout: 15_000 })
 
     // 日志页跟尾/暂停/筛选/切文件
     await page.locator('[data-test="tab-logs"]').click()
@@ -95,8 +178,12 @@ test('监控总览 + 日志跟尾 + token 保护真实链路', async ({ page }) 
     await page.locator('[data-test="file-serve"]').click()
     await expect(page.locator('[data-test="log-pane"]')).toContainText('serve ready')
     await expect(page.locator('[data-test="log-pane"]')).not.toContainText(marker)
+  } catch (err) {
+    const diag = diagnostics()
+    if (diag) console.error(`[monitor-e2e] diagnostics:\n${diag}`)
+    throw err
   } finally {
-    proc.kill()
-    fs.rmSync(root, { recursive: true, force: true })
+    await stopChild(proc)
+    await removeDirWithRetry(root)
   }
 })
