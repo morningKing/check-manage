@@ -1,5 +1,7 @@
 """Prometheus 文本格式监控端点（P1-B3）。全部指标从既有表聚合，零新依赖。"""
-from flask import Blueprint, Response
+import threading
+import time
+from flask import Blueprint, Response, jsonify
 from db import get_db
 
 metrics_bp = Blueprint('metrics', __name__, url_prefix='/metrics')
@@ -35,3 +37,39 @@ def metrics():
         for row in cur.fetchall():
             lines.append(f'ai_worker_lease_heartbeat_seconds{{kind="{row[0]}"}} {row[1]}')
     return Response('\n'.join(lines) + '\n', mimetype='text/plain')
+
+
+def _thread_prefix(name: str) -> str:
+    name = (name or '')
+    if name.startswith('ThreadPoolExecutor'):
+        return 'ThreadPoolExecutor'
+    if name.startswith('waitress'):
+        return 'waitress'
+    if name.startswith('oc-event-hub'):
+        return 'oc-event-hub'
+    if name.startswith('sse-bus'):
+        return 'sse-bus'
+    if name.startswith('lease-hb'):
+        return 'lease-hb'
+    if name.startswith('batch-worker'):
+        return 'batch-worker'
+    return name.split('-', 1)[0] or 'other'
+
+
+@metrics_bp.route('/runtime', methods=['GET'])
+def runtime_metrics():
+    """只读运行计数（供独立监控 dashboard 可选读取；无业务数据/无凭据）。"""
+    from utils import sse_guard, opencode_event_hub, chat_persist
+    threads = list(threading.enumerate())
+    by_prefix: dict[str, int] = {}
+    for t in threads:
+        prefix = _thread_prefix(t.name)
+        by_prefix[prefix] = by_prefix.get(prefix, 0) + 1
+    return jsonify({
+        'ts': int(time.time()),
+        'threads': {'total': len(threads), 'byPrefix': by_prefix},
+        'sse': {'active': int(sse_guard.active_sse_count()),
+                'max': int(sse_guard.max_concurrent_sse())},
+        'opencodeHubs': int(opencode_event_hub.active_hub_count()),
+        'listeners': len(chat_persist.live_listener_sids()),
+    })
