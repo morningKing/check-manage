@@ -883,6 +883,19 @@ try:
 except Exception as _e:
     logging.warning('mcp_server_credential migration on boot failed: %s', _e)
 
+# 批任务调度优先级列（2026-12-22）：ai_chat_batches.priority。同样必须在此
+# 显式注册——生产升级走「拉代码 + 重启」，不经过 init_db 自动扫描。
+try:
+    import importlib.util as _ilu_bp
+    _mp_bp = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          'migrations', '2026_12_22_batch_priority.py')
+    _spec_bp = _ilu_bp.spec_from_file_location('_batch_priority_boot', _mp_bp)
+    _m_bp = _ilu_bp.module_from_spec(_spec_bp)
+    _spec_bp.loader.exec_module(_m_bp)
+    _m_bp.run()
+except Exception as _e:
+    logging.warning('batch priority migration on boot failed: %s', _e)
+
 # 内置技能种子(仓库 skills/ → 全局技能,只插缺不覆盖):部署拉代码重启即自带
 try:
     from utils.global_skills import ensure_builtin_skills

@@ -96,6 +96,12 @@
       </div>
 
       <div class="row">
+        <label>优先级 <span style="color:var(--el-text-color-placeholder);font-size:11px">（可选 · 0-100，数字越大越优先；同优先级按创建时间先后排队；默认 0）</span></label>
+        <ElInputNumber v-model="priority" :min="0" :max="100" :step="1"
+                       data-test="priority" style="width: 180px" />
+      </div>
+
+      <div class="row">
         <label>并发上限 <span style="color:var(--el-text-color-placeholder);font-size:11px">（可选 · 本批同时执行的子任务数，留空=跟随全局并发；保存后可在编辑对话框调整，立即生效）</span></label>
         <ElInputNumber v-model="maxConcurrency" :min="1" :max="100" :step="1"
                        :value-on-clear="null" placeholder="留空=跟随全局并发"
@@ -224,6 +230,8 @@ const extracting = ref(false)
 const reuseAgents = ref<string[]>([])
 const subagentList = ref<AgentInfo[]>([])
 const subagentOptions = computed(() => subagentList.value)
+// 批任务优先级（2026-12-22）：0-100，越大越优先，同优先级按创建时间 FIFO
+const priority = ref<number>(0)
 // 批并发上限（2026-10-27）：本批同时执行的子任务数，落 ai_execution_budgets；
 // null=不限（跟随全局并发 AI_BATCH_CONCURRENCY）
 const maxConcurrency = ref<number | null>(null)
@@ -422,6 +430,7 @@ async function submit() {
       gate_retry: gateEnabled.value ? gateRetry.value : false,
       action_checks,
       subagent_reuse: reuseAgents.value.length ? reuseAgents.value : null,
+      priority: priority.value ?? 0,
       max_concurrency: maxConcurrency.value ?? null,
       callback_url: cbUrl || null,
       callback_secret: cbSecret || null,
@@ -461,6 +470,7 @@ function reset() {
   gatePolicyId.value = ''
   gateChecks.value = []
   reuseAgents.value = []
+  priority.value = 0
   maxConcurrency.value = null
   callbackUrl.value = ''
   callbackSecret.value = ''

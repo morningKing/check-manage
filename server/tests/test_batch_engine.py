@@ -114,6 +114,47 @@ def test_claim_pending_respects_limit(user_id, db_conn):
         assert cur.fetchone()[0] == 2
 
 
+def test_claim_orders_by_batch_priority_then_created_at(user_id, db_conn):
+    """批任务优先级：priority 大的先认领；同优先级按子会话 created_at、batch_seq FIFO。"""
+    from datetime import datetime, timezone, timedelta
+    from utils.batch_engine import BatchWorker
+
+    def seed(priority, offset_min):
+        bid = str(uuid.uuid4())
+        sid = str(uuid.uuid4())
+        ts = datetime.now(timezone.utc) - timedelta(minutes=offset_min)
+        with db_conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO ai_chat_batches "
+                "  (id, user_id, name, prompt, total, priority, created_at) "
+                "VALUES (%s, %s, 'engine-test', 'p', 1, %s, %s)",
+                (bid, user_id, priority, ts),
+            )
+            cur.execute(
+                "INSERT INTO ai_chat_sessions "
+                "  (id, user_id, status, batch_id, batch_seq, batch_input_file, created_at) "
+                "VALUES (%s, %s, 'pending', %s, 0, 'x', %s)",
+                (sid, user_id, bid, ts),
+            )
+        db_conn.commit()
+        return bid, sid
+
+    # 清掉其它 engine 测试遗留 pending，防止抢占 limit=4 的名额
+    with db_conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM ai_chat_sessions s USING ai_chat_batches b "
+            "WHERE s.batch_id = b.id AND s.status='pending' "
+            "  AND (b.name LIKE 'AITEST-%%' OR b.name IN ('p0-test', "
+            "       'p1-test', 'engine-test', 'pause-test', 'gap-test'))")
+    db_conn.commit()
+    a = seed(53, 20)   # 最高优先级，较晚创建仍优先
+    b = seed(37, 30)   # 同优先级较早创建
+    c = seed(37, 10)   # 同优先级较晚创建
+    d = seed(21, 40)   # 低优先级虽最早创建也排最后
+    claimed = BatchWorker()._claim_pending_sessions(limit=4)
+    assert [r['id'] for r in claimed] == [a[1], b[1], c[1], d[1]]
+
+
 # ---------------------------------------------------------------------------
 # Standalone /v1/ai-sessions children (open_api_ai_sessions.py): a session
 # with batch_id=NULL, api_key_id set, prompt stashed in continue_prompt.

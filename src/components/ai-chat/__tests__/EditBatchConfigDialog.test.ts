@@ -76,6 +76,27 @@ async function mountAndSave(batch: Record<string, unknown> = baseBatch) {
   return updateBatchConfigMock.mock.calls[0][1] as { action_checks: any[] }
 }
 
+describe('EditBatchConfigDialog 批任务优先级', () => {
+  it('预填 priority,保存时显式传给后端', async () => {
+    const w = mount(EditBatchConfigDialog, {
+      props: { modelValue: true, batch: { ...baseBatch, priority: 37 } },
+      global: { stubs },
+    })
+    await flushPromises()
+    expect((w.vm as any).priority).toBe(37)
+    const save = w.findAll('button').find(b => b.text().includes('保存'))!
+    await save.trigger('click')
+    await flushPromises()
+    const body = updateBatchConfigMock.mock.calls[0][1] as { priority: number }
+    expect(body.priority).toBe(37)
+  })
+
+  it('旧批无 priority 时回显 0 并显式传 0', async () => {
+    const body = await mountAndSave({ ...baseBatch }) as unknown as { priority: number }
+    expect(body.priority).toBe(0)
+  })
+})
+
 describe('EditBatchConfigDialog 批并发上限', () => {
   it('预填批上的 max_concurrency,保存时显式传给后端', async () => {
     const w = mount(EditBatchConfigDialog, {

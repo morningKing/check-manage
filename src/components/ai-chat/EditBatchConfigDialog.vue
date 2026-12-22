@@ -32,6 +32,12 @@
     </div>
 
     <div class="row">
+      <label>优先级 <span class="hint">（0-100，数字越大越优先；同优先级按创建时间先后排队；保存后仅影响仍在排队的子任务，下一个调度周期生效）</span></label>
+      <ElInputNumber v-model="priority" :min="0" :max="100" :step="1"
+                     data-test="edit-priority" style="width: 180px" />
+    </div>
+
+    <div class="row">
       <label>并发上限 <span class="hint">（可选 · 本批同时执行的子任务数，留空=跟随全局并发；保存立即生效，运行中的批次下一个调度周期按新值认领）</span></label>
       <ElInputNumber v-model="maxConcurrency" :min="1" :max="100" :step="1"
                      :value-on-clear="null" placeholder="留空=跟随全局并发"
@@ -125,6 +131,8 @@ const subagentList = ref<AgentInfo[]>([])
 // 批并发上限（2026-10-27）：null=不限（跟随全局并发）；保存始终显式传，
 // 后端幂等 upsert
 const maxConcurrency = ref<number | null>(null)
+// 批任务优先级（2026-12-22）：0-100，越大越优先；同优先级按创建时间 FIFO
+const priority = ref<number>(0)
 // 完成 Webhook：URL 回显；密钥不回显（留空=保持已有密钥，填新值覆盖）
 const callbackUrl = ref<string>('')
 const callbackSecret = ref<string>('')
@@ -158,6 +166,7 @@ function prefill() {
   reuseAgents.value = Array.isArray((props.batch as any).subagent_reuse)
     ? ((props.batch as any).subagent_reuse as string[]) : []
   maxConcurrency.value = (props.batch as any).max_concurrency ?? null
+  priority.value = Number((props.batch as any).priority ?? 0)
   callbackUrl.value = (props.batch as any).callback_url || ''
   callbackSecret.value = ''   // 密钥只写不读：每次打开都留空，留空保存=保持不变
   // 引用门禁策略(spec §8.2):批详情里有 gate_policy_id 就选中;初值留作
@@ -252,6 +261,7 @@ async function save() {
       subagent_reuse: reuseAgents.value,
       // 并发上限始终显式传（后端幂等窄 upsert）：null=清除上限
       max_concurrency: maxConcurrency.value ?? null,
+      priority: priority.value ?? 0,
       // URL 始终显式传（null=关闭回调并清密钥）；密钥留空不传=保持已有密钥
       callback_url: cbUrl || null,
       ...(cbUrl && cbSecret ? { callback_secret: cbSecret } : {}),

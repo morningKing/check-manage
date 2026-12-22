@@ -250,6 +250,23 @@ def validate_subagent_reuse(value) -> list:
 
 
 MAX_BATCH_CONCURRENCY = 100
+MIN_BATCH_PRIORITY = 0
+MAX_BATCH_PRIORITY = 100
+
+
+def validate_priority(value) -> int:
+    """校验批任务优先级：0（默认）~100（最高），数值越大越优先。
+
+    同优先级按创建时间（created_at）+ batch_seq FIFO。None/未传视为 0，
+    方便 PATCH 显式清回默认值；bool 是 int 子类，先排除。
+    """
+    if value is None:
+        return 0
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f'priority 必须是 {MIN_BATCH_PRIORITY}-{MAX_BATCH_PRIORITY} 的整数')
+    if not MIN_BATCH_PRIORITY <= value <= MAX_BATCH_PRIORITY:
+        raise ValueError(f'priority 必须是 {MIN_BATCH_PRIORITY}-{MAX_BATCH_PRIORITY} 的整数')
+    return value
 
 
 def validate_max_concurrency(value) -> int | None:
@@ -325,7 +342,8 @@ def create_batch(user_id: str, *, name: str, prompt: str,
                  callback_url: str | None = None,
                  callback_secret: str | None = None,
                  subagent_reuse: list | None = None,
-                 models: list | None = None) -> dict:
+                 models: list | None = None,
+                 priority: int = 0) -> dict:
     """Atomically insert a batch + N child sessions.
 
     `files` is a list of {name, path} dicts where `path` is workspace-relative
@@ -344,8 +362,11 @@ def create_batch(user_id: str, *, name: str, prompt: str,
     HMAC-signed completion notification to `callback_url` once the batch reaches
     a terminal status, instead of requiring the caller to poll. Configured by
     both internal UI and the Open API.
+    `priority`: 批任务调度优先级 0-100（默认 0，越大越优先；同优先级按
+    created_at、batch_seq 先进先出）。
     Returns {batch, sessions}.
     """
+    priority = validate_priority(priority)
     # 门禁策略引用（spec §8.2）：存在且 enabled 才放行；路由层有同款预检，
     # 这里兜底（开放 API/定时扫描等直达 create_batch 的路径同样拦住）。
     # OC2 双栈（阶段四）：整批子会话钉同一栈（灰度开关，默认 'v1' 行为不变）
@@ -378,8 +399,8 @@ def create_batch(user_id: str, *, name: str, prompt: str,
                 "INSERT INTO ai_chat_batches "
                 "  (id, user_id, name, prompt, template_id, total, status, agent, model, "
                 "   provision_repo, provision_ref, api_key_id, callback_url, callback_secret, "
-                "   scan_task_id, action_checks, gate_policy_id, gate_retry, subagent_reuse, models) "
-                "VALUES (%s, %s, %s, %s, %s, %s, 'pending', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *",
+                "   scan_task_id, action_checks, gate_policy_id, gate_retry, subagent_reuse, models, priority) "
+                "VALUES (%s, %s, %s, %s, %s, %s, 'pending', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *",
                 (batch_id, user_id, name, prompt, template_id, len(files), agent, model,
                  provision_repo, provision_ref, api_key_id, callback_url, callback_secret,
                  scan_task_id,
@@ -387,7 +408,8 @@ def create_batch(user_id: str, *, name: str, prompt: str,
                  gate_policy_id,
                  gate_retry,
                  Json(subagent_reuse) if subagent_reuse else None,
-                 Json(models) if models else None),
+                 Json(models) if models else None,
+                 priority),
             )
             batch = dict(cur.fetchone())
             # callback_secret 永不回显（HMAC 密钥只写不读；与 Open API 出参同口径）
@@ -1107,6 +1129,7 @@ def update_batch_config(user_id: str, batch_id: str, *,
                         name= _UNSET,
                         prompt= _UNSET,
                         models= _UNSET,
+                        priority= _UNSET,
                         api_key_id: str | None = None,
                         callback_url= _UNSET,
                         callback_secret= _UNSET) -> dict | None:
@@ -1129,6 +1152,9 @@ def update_batch_config(user_id: str, batch_id: str, *,
 
     `gate_policy_id`（门禁策略引用，spec §8.2）同哨兵语义：显式传入才更新，
     `None` 合法 = 解绑；引用不存在/已停用抛 ValueError。
+
+    `priority`（批任务调度优先级）同哨兵语义：显式传入才更新，None = 归 0；
+    调整后对仍未认领的 pending 子会话下一个调度 tick 即生效。
     """
     # 归属预检：action_checks/gate_retry 的子更新与主更新同口径——api_key_id
     # 非 None 时必须命中该密钥名下的批次，否则什么也不写（防跨密钥越权改门禁）。
@@ -1142,6 +1168,8 @@ def update_batch_config(user_id: str, batch_id: str, *,
             cur.execute(scope_sql, tuple(scope_params))
             if not cur.fetchone():
                 return None
+    if priority is not _UNSET:
+        priority = validate_priority(priority)
     if action_checks is not _UNSET:
         # 动作门禁期望(编辑入口,设计 §5.2 入口 A):显式传入才更新,
         # 未传保持原值——既有调用方(旧 UI/开放 API)不受影响。
@@ -1220,17 +1248,18 @@ def update_batch_config(user_id: str, batch_id: str, *,
                 conn.commit()
 
     # 回调字段哨兵语义：未传保留既有值；显式清空 URL 同时清空密钥。
-    # 单独读取当前回调列（不改动上面的归属预检查询）；预检已确认归属。
+    # 单独读取当前回调/优先级列（不改动上面的归属预检查询）；预检已确认归属。
     with get_db() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT callback_url, callback_secret FROM ai_chat_batches "
+                "SELECT callback_url, callback_secret, priority FROM ai_chat_batches "
                 "WHERE id = %s AND user_id = %s",
                 (batch_id, user_id),
             )
             cb_row = cur.fetchone()
     cur_callback_url = cb_row[0] if cb_row else None
     cur_callback_secret = cb_row[1] if cb_row else None
+    cur_priority = cb_row[2] if cb_row and len(cb_row) > 2 else 0
     if callback_url is _UNSET:
         effective_callback_url = cur_callback_url
     else:
@@ -1241,13 +1270,15 @@ def update_batch_config(user_id: str, batch_id: str, *,
         effective_callback_secret = cur_callback_secret
     else:
         effective_callback_secret = callback_secret
+    effective_priority = cur_priority if priority is _UNSET else priority
 
     sql = ("UPDATE ai_chat_batches SET agent = %s, model = %s, "
            "  provision_repo = %s, provision_ref = %s, "
-           "  callback_url = %s, callback_secret = %s "
+           "  callback_url = %s, callback_secret = %s, priority = %s "
            "WHERE id = %s AND user_id = %s")
     params = [agent, model, provision_repo, provision_ref,
-             effective_callback_url, effective_callback_secret, batch_id, user_id]
+             effective_callback_url, effective_callback_secret,
+             effective_priority, batch_id, user_id]
     if api_key_id is not None:
         sql += " AND api_key_id = %s"
         params.append(api_key_id)
