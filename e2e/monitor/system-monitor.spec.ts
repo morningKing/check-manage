@@ -111,6 +111,9 @@ test('监控总览 + 日志跟尾 + token 保护真实链路', async ({ page }) 
       MONITOR_DB_PATH: dbPath,
       MONITOR_DEPLOY_ROOT: root,
       MONITOR_STACK_ENV_FILE: path.join(serverDir, '.env'),
+      MONITOR_SAMPLE_INTERVAL_SEC: '1',
+      MONITOR_PERSIST_INTERVAL_SEC: '1',
+      MONITOR_DB_SAMPLE_INTERVAL_SEC: '1',
       PROXY_PORT: '19999',
       BACKEND_URL: 'http://127.0.0.1:19998',
       MCP_HEALTH_URL: 'http://127.0.0.1:19997/health',
@@ -157,6 +160,44 @@ test('监控总览 + 日志跟尾 + token 保护真实链路', async ({ page }) 
     await expect(page.locator('[data-test="overview"]')).toBeVisible()
     await expect(page.locator('[data-test="kpi-cpu"]')).not.toHaveText('—', { timeout: 15_000 })
 
+    // 降级总览：不可达端口 → 严重状态、服务矩阵 down、告警/事件、采集错误
+    await expect(page.locator('[data-test="status-badge"]')).toContainText('严重', { timeout: 15_000 })
+    await expect(page.locator('[data-test="service-proxy"]')).toContainText('down', { timeout: 15_000 })
+    await expect(page.locator('[data-test="service-backend"]')).toContainText('down')
+    await expect(page.locator('[data-test="service-proxy"]')).toContainText('19999')
+    await expect(page.locator('[data-test="alerts-list"]')).toContainText('不可用', { timeout: 15_000 })
+    await expect(page.locator('[data-test="alert-events"] [data-test="alert-event-item"]').first())
+      .toContainText('触发', { timeout: 15_000 })
+    await expect(page.locator('[data-test="collector-errors"]')).toContainText('database', { timeout: 15_000 })
+    await expect(page.locator('[data-test="overview-meta"]')).toContainText('采样 1s')
+    await expect(page.locator('[data-test="process-table"] tr.missing').first()).toBeVisible({ timeout: 15_000 })
+
+    // 趋势图：范围切换触发 /api/history 并渲染曲线，指标切换请求对应 metric
+    await page.waitForTimeout(1200)
+    const rangeRequest = page.waitForRequest(r => r.url().includes('/api/history') && r.url().includes('range=1h'))
+    await page.locator('[data-test="history-range"]').selectOption('1h')
+    await rangeRequest
+    await expect(page.locator('[data-test="history-chart"] svg')).toBeVisible({ timeout: 10_000 })
+    await expect(page.locator('[data-test="history-stats"]')).toContainText('最新点')
+    await expect(page.locator('[data-test="history-stats"]')).toContainText('当前')
+    const metricRequest = page.waitForRequest(r => r.url().includes('/api/history')
+      && r.url().includes(encodeURIComponent('host.mem_available_pct')))
+    await page.locator('[data-test="history-metric"]').selectOption('host.mem_available_pct')
+    await metricRequest
+    await expect(page.locator('[data-test="history-stats"]')).toContainText('host.mem_available_pct')
+
+    // 最近异常日志可点击跳到日志页并预填筛选
+    const errorMarker = `ERROR E2E-CLICK-${Date.now()}`
+    fs.appendFileSync(chatLog, `${errorMarker}
+`, 'utf8')
+    const errItem = page.locator('[data-test="recent-error-item"]').filter({ hasText: errorMarker })
+    await expect(errItem).toBeVisible({ timeout: 15_000 })
+    await errItem.click()
+    await expect(page.locator('[data-test="log-viewer"]')).toBeVisible()
+    await expect(page.locator('[data-test="filter-input"]')).toHaveValue(errorMarker)
+    await expect(page.locator('[data-test="log-pane"]')).toContainText(errorMarker, { timeout: 10_000 })
+    await page.locator('[data-test="filter-input"]').fill('')
+
     // 日志页跟尾/暂停/筛选/切文件
     await page.locator('[data-test="tab-logs"]').click()
     await expect(page.locator('[data-test="log-pane"]')).toBeVisible()
@@ -178,6 +219,10 @@ test('监控总览 + 日志跟尾 + token 保护真实链路', async ({ page }) 
     await page.locator('[data-test="file-serve"]').click()
     await expect(page.locator('[data-test="log-pane"]')).toContainText('serve ready')
     await expect(page.locator('[data-test="log-pane"]')).not.toContainText(marker)
+
+    // 当前日志文件被删除后显示“等待文件”状态
+    fs.rmSync(serveLog, { force: true })
+    await expect(page.locator('#log-status')).toContainText('等待文件', { timeout: 10_000 })
   } catch (err) {
     const diag = diagnostics()
     if (diag) console.error(`[monitor-e2e] diagnostics:\n${diag}`)

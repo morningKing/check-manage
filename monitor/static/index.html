@@ -28,6 +28,7 @@
         <button id="tab-logs" class="tab" data-test="tab-logs">运行日志</button>
       </nav>
       <div class="top-actions">
+        <span id="meta-info" data-test="overview-meta" class="muted"></span>
         <span id="last-update" class="muted"></span>
         <button id="refresh-btn" type="button">刷新</button>
         <button id="pause-refresh-btn" type="button">暂停刷新</button>
@@ -36,34 +37,52 @@
     </header>
 
     <main data-test="overview" id="overview-view">
+      <div id="collector-errors" data-test="collector-errors" class="collector-errors" hidden></div>
+
       <section class="kpi-grid">
         <div class="card kpi"><span class="kpi-label">CPU</span><strong data-test="kpi-cpu" id="kpi-cpu">—</strong></div>
         <div class="card kpi"><span class="kpi-label">可用内存</span><strong data-test="kpi-mem" id="kpi-mem">—</strong></div>
-        <div class="card kpi"><span class="kpi-label">磁盘剩余</span><strong id="kpi-disk">—</strong></div>
-        <div class="card kpi"><span class="kpi-label">Proxy / 后端</span><strong id="kpi-services">—</strong></div>
-        <div class="card kpi"><span class="kpi-label">DB 延迟</span><strong id="kpi-db">—</strong></div>
-        <div class="card kpi"><span class="kpi-label">批任务</span><strong id="kpi-batch">—</strong></div>
-        <div class="card kpi"><span class="kpi-label">OpenCode</span><strong id="kpi-opencode">—</strong></div>
-        <div class="card kpi"><span class="kpi-label">活动告警</span><strong id="kpi-alerts">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">磁盘剩余</span><strong data-test="kpi-disk" id="kpi-disk">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">Proxy / 后端</span><strong data-test="kpi-services" id="kpi-services">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">DB 延迟</span><strong data-test="kpi-db" id="kpi-db">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">批任务</span><strong data-test="kpi-batch" id="kpi-batch">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">OpenCode</span><strong data-test="kpi-opencode" id="kpi-opencode">—</strong></div>
+        <div class="card kpi"><span class="kpi-label">活动告警</span><strong data-test="kpi-alerts" id="kpi-alerts">—</strong></div>
       </section>
 
       <section class="panel">
         <div class="panel-head">
           <h2>资源趋势</h2>
-          <select data-test="history-range" id="history-range">
-            <option value="15m">15 分钟</option>
-            <option value="1h">1 小时</option>
-            <option value="6h">6 小时</option>
-            <option value="24h">24 小时</option>
-            <option value="7d">7 天</option>
-          </select>
+          <div class="chart-controls">
+            <select data-test="history-metric" id="history-metric" aria-label="趋势指标">
+              <option value="host.cpu_pct">CPU %</option>
+              <option value="host.mem_available_pct">内存可用 %</option>
+              <option value="host.net_sent_bps">网络发送 B/s</option>
+              <option value="host.net_recv_bps">网络接收 B/s</option>
+              <option value="svc.proxy.latency_ms">Proxy 延迟 ms</option>
+              <option value="svc.backend.latency_ms">主后端延迟 ms</option>
+              <option value="batch.running">批任务运行中</option>
+              <option value="runtime.threads_total">后端线程</option>
+              <option value="runtime.sse_active">SSE 活跃</option>
+              <option value="runtime.hub_count">Hub 数量</option>
+              <option value="db.ping_ms">DB 延迟 ms</option>
+            </select>
+            <select data-test="history-range" id="history-range" aria-label="时间范围">
+              <option value="15m">15 分钟</option>
+              <option value="1h">1 小时</option>
+              <option value="6h">6 小时</option>
+              <option value="24h">24 小时</option>
+              <option value="7d">7 天</option>
+            </select>
+          </div>
         </div>
-        <div id="history-chart" class="chart"></div>
+        <div id="history-stats" data-test="history-stats" class="chart-stats"></div>
+        <div id="history-chart" data-test="history-chart" class="chart"></div>
       </section>
 
       <section class="panel">
         <h2>服务健康</h2>
-        <div id="service-grid" class="service-grid"></div>
+        <div id="service-grid" data-test="service-grid" class="service-grid"></div>
       </section>
 
       <section class="panel">
@@ -77,17 +96,23 @@
       <section class="panel two-col">
         <div>
           <h2>数据库与批任务</h2>
-          <div id="db-panel" class="kv-grid"></div>
+          <div id="db-panel" data-test="db-panel" class="kv-grid"></div>
+          <table class="data-table table-bloat" data-test="table-bloat" id="table-bloat">
+            <thead><tr><th>用户表 Top5</th><th>大小</th><th>活行</th><th>死行</th><th>上次 autovacuum</th></tr></thead>
+            <tbody></tbody>
+          </table>
         </div>
         <div>
           <h2>活动告警</h2>
           <div data-test="alerts-list" id="alerts-list" class="alert-list"></div>
+          <h2 class="subhead">最近告警事件</h2>
+          <div data-test="alert-events" id="alert-events" class="alert-events"></div>
         </div>
       </section>
 
       <section class="panel">
         <h2>最近异常日志</h2>
-        <div id="recent-errors" class="terminal-snippet"></div>
+        <div data-test="recent-errors" id="recent-errors" class="terminal-snippet"></div>
       </section>
     </main>
 
