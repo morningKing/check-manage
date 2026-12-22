@@ -67,6 +67,22 @@ def test_outbox_alert_threshold_defaults_and_overrides(tmp_path):
     assert cfg.thresholds.backend_threads_warn == 128.0
 
 
+def test_openapi_threads_alert_threshold_default_and_override(tmp_path):
+    root = tmp_path / 'repo'
+    mon = root / 'monitor'
+    server = root / 'server'
+    _write(server / '.env', 'OPENAPI_SPLIT=1\nOPENAPI_THREADS=20\n')
+    cfg = load_config(env={'MONITOR_TOKEN': 'O' * 32, 'MONITOR_DEPLOY_ROOT': str(root)},
+                      monitor_dir=mon)
+    assert cfg.stack.openapi_split is True
+    assert cfg.thresholds.openapi_threads_warn == 84.0
+    assert cfg.thresholds.backend_threads_warn == 128.0
+    _write(mon / '.env', 'ALERT_OPENAPI_THREADS_WARN=50\n')
+    cfg2 = load_config(env={'MONITOR_TOKEN': 'O' * 32, 'MONITOR_DEPLOY_ROOT': str(root)},
+                       monitor_dir=mon)
+    assert cfg2.thresholds.openapi_threads_warn == 50.0
+
+
 def test_token_rejects_padding_and_whitespace_only(tmp_path):
     import pytest
     root = tmp_path / 'repo'

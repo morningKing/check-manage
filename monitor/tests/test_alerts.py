@@ -74,6 +74,30 @@ def test_disk_memory_db_batch_path_conditions():
             'batch.failed', 'batch.outbox', 'batch.lease', 'log.errors'} <= keys
 
 
+def test_openapi_alerts_only_when_split_enabled():
+    t = Thresholds(warmup_samples=1, openapi_threads_warn=20)
+    s_ok = _snap()
+    s_ok['processes']['roles']['openapi'] = {'status': 'running', 'threads': 12}
+    s_ok['services']['items']['openapi'] = {'status': 'ok'}
+    off = AlertEngine(t, openapi_split=False)
+    assert not any(k.startswith(('proc.openapi', 'svc.openapi', 'runtime.openapi'))
+                   for k in (e['alert_key'] for e in off.evaluate(s_ok, 1000.0)))
+
+    on = AlertEngine(t, openapi_split=True)
+    s_down = _snap()
+    s_down['processes']['roles']['openapi'] = {'status': 'missing', 'threads': 0}
+    s_down['services']['items']['openapi'] = {'status': 'down', 'detail': '连接失败',
+                                              'http_status': 503}
+    down_keys = {e['alert_key'] for e in on.evaluate(s_down, 1000.0) if e['event'] == 'fired'}
+    assert {'proc.openapi', 'svc.openapi'} <= down_keys
+
+    hot = _snap()
+    hot['processes']['roles']['openapi'] = {'status': 'running', 'threads': 30}
+    hot['services']['items']['openapi'] = {'status': 'ok'}
+    hot_keys = {e['alert_key'] for e in on.evaluate(hot, 1001.0) if e['event'] == 'fired'}
+    assert 'runtime.openapi_threads' in hot_keys
+
+
 def test_active_alert_last_seen_updates_on_evaluation():
     eng = AlertEngine(Thresholds(warmup_samples=1, cooldown_sec=60))
     s = _snap()

@@ -102,6 +102,74 @@ def test_history_rejects_unknown_metric(tmp_path, monkeypatch):
 
 
 
+def test_openapi_threads_merged_into_runtime_and_scalar_metrics(tmp_path, monkeypatch):
+    import dataclasses
+
+    base = _cfg(tmp_path)
+    cfg = dataclasses.replace(
+        base, stack=dataclasses.replace(base.stack, openapi_split=True))
+
+    class Procs:
+        def collect(self, **kw):
+            return {'roles': {
+                'proxy': {'status': 'running'}, 'backend': {'status': 'running'},
+                'opencode': {'status': 'running'},
+                'openapi': {'status': 'running', 'threads': 13}},
+                'last_error': None}
+
+    class Svcs:
+        def collect(self):
+            return {'services': {'items': {
+                'proxy': {'status': 'ok', 'latency_ms': 5.0},
+                'backend': {'status': 'ok', 'latency_ms': 4.0},
+                'opencode': {'status': 'ok', 'latency_ms': 3.0},
+                'openapi': {'status': 'ok', 'latency_ms': 8.0}}},
+                'last_error': None}
+
+    runtime = {'threads': {'total': 40, 'byPrefix': {'waitress': 32}},
+               'sse': {'active': 1, 'max': 48}, 'opencodeHubs': 1, 'listeners': 1}
+    monkeypatch.setattr('monitor.service.fetch_runtime', lambda *a, **k: dict(runtime))
+    svc = MonitorService(cfg, MonitorStore(cfg.db_path), host=_Host(),
+                         processes=Procs(), services=Svcs(), database=_Db(),
+                         logs=_Logs(), now_fn=lambda: 1000.0)
+    snap = svc.sample_once()
+    rt = snap['runtime']
+    assert rt['threads']['mainBackendTotal'] == 40
+    assert rt['threads']['openapiProcessThreads'] == 13
+    assert rt['threads']['total'] == 53
+    assert rt['threads_total'] == 53 and rt['openapiThreads'] == 13
+    metrics = scalar_metrics(snap)
+    assert metrics['runtime.threads_total'] == 53.0
+    assert metrics['runtime.openapi_threads'] == 13.0
+    assert 'runtime.openapi_threads' in svc.history(['runtime.openapi_threads'], '15m')['series']
+
+    # 拆分关闭时即使进程仍在也不并入总数
+    off_cfg = dataclasses.replace(cfg, stack=dataclasses.replace(cfg.stack, openapi_split=False))
+    svc_off = MonitorService(off_cfg, MonitorStore(off_cfg.db_path), host=_Host(),
+                             processes=Procs(), services=Svcs(), database=_Db(),
+                             logs=_Logs(), now_fn=lambda: 1000.0)
+    snap_off = svc_off.sample_once()
+    assert snap_off['runtime']['threads']['total'] == 40
+    assert snap_off['runtime']['openapiThreads'] == 0
+
+
+def test_reload_stack_config_updates_stack_and_alerts(tmp_path):
+    import dataclasses
+
+    cfg = _cfg(tmp_path)
+    svc = MonitorService(cfg, MonitorStore(cfg.db_path), host=_Host(),
+                         processes=_Procs(), services=_Svcs(), database=_Db(),
+                         logs=_Logs(), now_fn=lambda: 1000.0)
+    assert svc.alerts.openapi_split is False
+    new_stack = dataclasses.replace(cfg.stack, openapi_split=True, openapi_port=13044)
+    new_cfg = dataclasses.replace(cfg, stack=new_stack)
+    assert svc.reload_stack_config(new_cfg) is True
+    assert svc.cfg.stack.openapi_split is True
+    assert svc.cfg.stack.openapi_port == 13044
+    assert svc.alerts.openapi_split is True
+    assert svc.reload_stack_config(new_cfg) is True
+
+
 def test_sampler_loop_error_surfaces_in_meta_redacted(tmp_path):
     import dataclasses
     import time

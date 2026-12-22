@@ -8,10 +8,12 @@ from monitor.config import Thresholds
 
 
 class AlertEngine:
-    def __init__(self, thresholds: Thresholds, store=None, enabled: bool = True):
+    def __init__(self, thresholds: Thresholds, store=None, enabled: bool = True,
+                 openapi_split: bool = False):
         self.t = thresholds
         self.store = store
         self.enabled = enabled
+        self.openapi_split = openapi_split
         self._states: dict[str, dict] = {}
         # 采样线程 evaluate 与 HTTP 线程 active_alerts/overall_status 并发访问；
         # RLock 覆盖所有 _states 读写，evaluate 内部读取快照后再调用本类方法也可重入。
@@ -125,6 +127,19 @@ class AlertEngine:
                         bool(enabled and item.get('status') not in ('ok',)),
                         f'{label}异常: {item.get("detail") or "不可达"}',
                         item.get('http_status'), False))
+        if self.openapi_split:
+            st = (procs.get('openapi') or {}).get('status')
+            out.append(('proc.openapi', 'critical', st != 'running',
+                        'OpenAPI 后端进程不可用', st, False))
+            item = svcs.get('openapi') or {}
+            out.append(('svc.openapi', 'critical', item.get('status') != 'ok',
+                        f'OpenAPI 后端健康探针异常: {item.get("detail") or "不可达"}',
+                        item.get('http_status'), False))
+            ot = (procs.get('openapi') or {}).get('threads')
+            if isinstance(ot, (int, float)):
+                out.append(('runtime.openapi_threads', 'warning',
+                            ot > t.openapi_threads_warn,
+                            f'OpenAPI 后端线程数 {ot} 偏高', ot, False))
         out.append(('db.connection', 'critical', not bool(db.get('ok')),
                     f'PostgreSQL 不可用: {db.get("error") or "连接失败"}',
                     db.get('ping_ms'), False))

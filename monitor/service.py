@@ -1,6 +1,7 @@
 """采样编排：周期采集 → 告警 → 内存快照 + SQLite 持久化。"""
 from __future__ import annotations
 
+import dataclasses
 import logging
 import threading
 import time
@@ -62,6 +63,8 @@ def scalar_metrics(snapshot: dict) -> dict[str, float]:
             out['runtime.sse_active'] = float(sval)
         if isinstance(rt.get('opencodeHubs'), (int, float)):
             out['runtime.hub_count'] = float(rt['opencodeHubs'])
+        if isinstance(rt.get('openapiThreads'), (int, float)):
+            out['runtime.openapi_threads'] = float(rt['openapiThreads'])
     for role, item in ((snapshot.get('processes') or {}).get('roles') or {}).items():
         for src, dst in (('threads', 'threads'), ('rss_mb', 'rss_mb'), ('cpu_pct', 'cpu_pct')):
             v = (item or {}).get(src)
@@ -86,19 +89,54 @@ def _runtime_for_alerts(runtime) -> dict | None:
     return rt
 
 
+def _attach_openapi_threads(runtime, processes, openapi_split: bool) -> dict | None:
+    """把 OpenAPI 独立进程线程数并入 runtime 线程总数（不修改入参）。"""
+    if not isinstance(runtime, dict):
+        return runtime
+    out = dict(runtime)
+    threads = dict(out.get('threads') or {})
+    main_total = threads.get('total')
+    if not isinstance(main_total, (int, float)):
+        main_total = out.get('threads_total')
+    openapi_threads = 0
+    if openapi_split:
+        role = (((processes or {}).get('roles') or {}).get('openapi') or {})
+        if role.get('status') == 'running':
+            try:
+                openapi_threads = max(0, int(role.get('threads') or 0))
+            except (TypeError, ValueError):
+                openapi_threads = 0
+    out['openapiThreads'] = openapi_threads
+    if isinstance(main_total, (int, float)):
+        threads['mainBackendTotal'] = main_total
+        threads['openapiProcessThreads'] = openapi_threads
+        threads['total'] = int(main_total) + openapi_threads
+        out['threads'] = threads
+        out['threads_total'] = threads['total']
+    return out
+
+
 class MonitorService:
     def __init__(self, cfg, store, *, host=None, processes=None, services=None,
                  database=None, logs=None, now_fn=time.time):
         self.cfg = cfg
         self.store = store
         st = cfg.stack
+        self._injected = {
+            'host': host is not None,
+            'processes': processes is not None,
+            'services': services is not None,
+            'database': database is not None,
+            'logs': logs is not None,
+        }
         self.host = host or HostCollector(str(cfg.deploy_root))
         self.processes = processes or ProcessCollector(getattr(st, 'backend_port', None))
         self.services = services or ServiceCollector(st, cfg.http_timeout)
         self.database = database or DatabaseCollector(st)
         self.logs = logs or LogCollector(st.log_files)
         self.now = now_fn
-        self.alerts = AlertEngine(cfg.thresholds, store=store, enabled=cfg.alert_enabled)
+        self.alerts = AlertEngine(cfg.thresholds, store=store, enabled=cfg.alert_enabled,
+                                  openapi_split=cfg.stack.openapi_split)
         self._lock = threading.Lock()
         self._latest: dict | None = None
         self._ring: deque = deque(maxlen=200)
@@ -110,6 +148,41 @@ class MonitorService:
         self._last_loop_log = 0.0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+
+    def reload_stack_config(self, new_cfg=None) -> bool:
+        """重新读取 server/.env 派生的栈配置并刷新采集器/探针与告警开关。
+
+        Dashboard 环境配置保存 server/.env 后调用，避免 OPENAPI_SPLIT/端口/
+        后端地址等改动必须重启监控进程才能被探测；monitor/.env 的端口/token/
+        采样参数仍按文档要求重启监控生效。
+        """
+        try:
+            if new_cfg is None:
+                from monitor.config import load_config as _load_config
+                new_cfg = _load_config()
+            new_stack = new_cfg.stack
+            self.cfg = dataclasses.replace(
+                self.cfg, stack=new_stack, thresholds=new_cfg.thresholds)
+            self.alerts.t = new_cfg.thresholds
+            self.alerts.openapi_split = bool(new_stack.openapi_split)
+            if not self._injected['host']:
+                self.host = HostCollector(str(self.cfg.deploy_root))
+            if not self._injected['processes']:
+                self.processes = ProcessCollector(getattr(new_stack, 'backend_port', None))
+            if not self._injected['services']:
+                self.services = ServiceCollector(new_stack, self.cfg.http_timeout)
+            if not self._injected['database']:
+                self.database = DatabaseCollector(new_stack)
+            if not self._injected['logs']:
+                self.logs = LogCollector(new_stack.log_files)
+            self._last_db = None
+            self._last_db_at = 0.0
+            logger.info('monitor stack config reloaded: openapi_split=%s',
+                        new_stack.openapi_split)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning('monitor stack config reload failed: %s', exc)
+            return False
 
     def _collect_database(self, now: float) -> dict:
         if self._last_db is not None and now - self._last_db_at < self.cfg.db_interval:
@@ -136,6 +209,8 @@ class MonitorService:
             db = f_db.result()
             logs = f_logs.result()
             runtime = f_runtime.result()
+        runtime = _attach_openapi_threads(
+            runtime, processes, self.cfg.stack.openapi_split)
         snapshot = {
             'ts': int(now * 1000),
             'host': host,
