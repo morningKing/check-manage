@@ -422,30 +422,41 @@ def pytest_sessionfinish(session, exitstatus):
 
 @pytest.fixture(autouse=True)
 def _rebind_module_get_db_to_real():
-    """Heal `from db import get_db` bindings polluted by earlier tests.
+    """Heal `from db import get_db` (and alias) bindings polluted by earlier tests.
 
     Some route-test fixtures do `patch('utils.prompt_template.get_db', fake_db)`
     AFTER the importer module already bound its own local `get_db = db.get_db`.
     `patch.stop()` only restores the attribute on `utils.prompt_template` to
     whatever it was when the patch started — which might already be the mock if
-    the patches stack across tests. Force-rebind every module that does
-    `from db import get_db` back to the real `db.get_db` before each test.
+    the patches stack across tests. Force-rebind every loaded route/util/auth/app
+    module that imported `get_db` (including `_default` / `_default_get_db`
+    aliases) back to the real `db.get_db` before and after each test.
     Also drop a possibly-mocked `db.pool` so the next call recreates the real
     ThreadedConnectionPool.
     """
     import db as db_module
-    # If pool was previously mocked (MagicMock left from a `patch('db.pool',
-    # MagicMock())` call), reset it to None so the next get_db() rebuilds the
-    # real ThreadedConnectionPool against the dev DB.
-    if hasattr(db_module.pool, '_mock_name'):
-        db_module.pool = None
-    for mod_name in list(sys.modules):
-        if not mod_name.startswith(('routes.', 'utils.')):
-            continue
-        mod = sys.modules.get(mod_name)
-        if mod is not None and hasattr(mod, 'get_db'):
-            try:
-                mod.get_db = db_module.get_db
-            except Exception:
-                pass
+
+    def _heal():
+        real = db_module.get_db
+        # If pool was previously mocked (MagicMock left from a `patch('db.pool',
+        # MagicMock())` call), reset it to None so the next get_db() rebuilds the
+        # real ThreadedConnectionPool against the dev DB.
+        if hasattr(db_module.pool, '_mock_name'):
+            db_module.pool = None
+        for mod_name, mod in list(sys.modules.items()):
+            if mod is None:
+                continue
+            if not (mod_name.startswith(('routes.', 'utils.'))
+                    or mod_name in ('auth', 'app')):
+                continue
+            for attr in ('get_db', '_default', '_default_get_db'):
+                cur = getattr(mod, attr, None)
+                if cur is not None and cur is not real and callable(cur):
+                    try:
+                        setattr(mod, attr, real)
+                    except (AttributeError, TypeError):
+                        pass
+
+    _heal()
     yield
+    _heal()
