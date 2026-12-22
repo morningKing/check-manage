@@ -269,6 +269,11 @@
       const value = rt.threads && typeof rt.threads.total === 'number' ? rt.threads.total : rt.threads_total;
       return typeof value === 'number' ? value : null;
     }
+    if (metric === 'runtime.openapi_threads') {
+      const rt = data.runtime || {};
+      const value = typeof rt.openapiThreads === 'number' ? rt.openapiThreads : rt.openapi_threads;
+      return typeof value === 'number' ? value : null;
+    }
     if (metric === 'runtime.sse_active') {
       const rt = data.runtime || {};
       const value = rt.sse && typeof rt.sse.active === 'number' ? rt.sse.active : rt.sse_active;

@@ -15,10 +15,10 @@ python -m monitor.server
 
 ## 功能
 
-- 主机资源 / 关键进程 / 端口与 HTTP 健康 / PostgreSQL 与批任务 / OpenCode 状态
+- 主机资源 / 关键进程 / 端口与 HTTP 健康 / PostgreSQL 与批任务 / OpenCode 状态；OpenAPI 独立进程（`OPENAPI_SPLIT=1`）纳入进程/服务/线程监控与告警，`runtime.threads_total` 并入其线程数
 - 运行日志查看（原主管理端运行日志页迁移）：chat/serve/proxy-backend/proxy-mcp/proxy-se/proxy-openapi 白名单，1.5s 增量跟尾
 - 项目部署：固定部署根执行 `git pull --ff-only`（有未提交已跟踪改动时拒绝）、上传 dist zip 自动安全解压并原子替换 `dist/`（旧目录备份/失败回滚）、一键后台启动 `bash start.sh --skip-build` 并展示启动日志与状态
-- 环境配置修改器：Web 查看/修改 `server/.env` 与 `monitor/.env`，保留注释/顺序，敏感键（PASSWORD/SECRET/TOKEN/KEY/CREDENTIAL/AUTH）脱敏不回显、留空保持不变，显式删除，乐观锁防覆盖，原子写入
+- 环境配置修改器：Web 查看/修改 `server/.env` 与 `monitor/.env`，保留注释/顺序，敏感键（PASSWORD/SECRET/TOKEN/KEY/CREDENTIAL/AUTH）脱敏不回显、留空保持不变，显式删除，乐观锁防覆盖，原子写入；保存 `server/.env` 后自动热刷新监控栈配置（`OPENAPI_SPLIT`/端口/探针/日志/DB），主项目仍需重启
 - 总览趋势图：指标选择器（CPU/内存/磁盘剩余/网络/探针延迟/批任务/线程/SSE/Hub/进程）与 15m/1h/6h/24h/7d 范围，显示当前/最小/最大/最新点
 - 告警区：活动告警（首次/最近时间）与 `/api/alerts` 最近告警事件；服务矩阵显示端口与详情；缺失进程红色高亮
 - 数据库与批任务面板：连接使用率、activity 计数、批任务/租约/outbox、表膨胀 Top5；最近异常日志可点击跳转日志页并预填筛选

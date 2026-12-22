@@ -1,6 +1,7 @@
 """独立监控 HTTP 服务：token 鉴权 API + 静态页 + 日志跟尾。"""
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import secrets
@@ -286,14 +287,34 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
                         raise EnvEditorError('ENV_WEAK_TOKEN', str(exc), 400)
             view = env_editor.update_env_file(
                 path, file_id, updates, unset, expected, label=label)
+        reloaded = None
+        if file_id == 'server':
+            reload_fn = getattr(self._service(), 'reload_stack_config', None)
+            if callable(reload_fn):
+                try:
+                    reloaded = bool(reload_fn())
+                except Exception:  # noqa: BLE001
+                    logger.exception('stack config reload failed after env save')
+                    reloaded = False
+                if reloaded:
+                    svc_cfg = getattr(self._service(), 'cfg', None)
+                    if svc_cfg is not None:
+                        # 刷新日志跟尾/页面探针读取的 stack（token/部署开关等
+                        # 监控进程自身配置仍由重启生效，不从 server 段覆盖）。
+                        self.server.monitor_cfg = dataclasses.replace(
+                            cfg, stack=svc_cfg.stack, thresholds=svc_cfg.thresholds)
         if isinstance(updates, dict):
-            logger.info('config env updated file=%s keys=%s unset=%s', file_id,
+            logger.info('config env updated file=%s keys=%s unset=%s reloaded=%s',
+                        file_id,
                         sorted(str(k) for k in updates.keys()),
-                        sorted(str(k) for k in unset) if isinstance(unset, list) else [])
+                        sorted(str(k) for k in unset) if isinstance(unset, list) else [],
+                        reloaded)
         view.pop('label', None)
         view['ok'] = True
         view['file'] = file_id
         view['restartRequired'] = 'project' if file_id == 'server' else 'monitor'
+        if reloaded is not None:
+            view['stackReloaded'] = reloaded
         return self._json(200, view)
 
     def _tail(self, query: dict):

@@ -16,8 +16,14 @@ DB_SECRET = secrets.token_hex(12)
 
 
 class _FakeService:
+    reload_calls = 0
+
     def __init__(self, cfg):
         self.store = MonitorStore(cfg.db_path)
+
+    def reload_stack_config(self):
+        type(self).reload_calls += 1
+        return True
 
 
 def _cfg(tmp_path, *, enabled=True, upload_mb=200):
@@ -163,6 +169,7 @@ def test_config_get_masks_secrets_and_requires_auth(tmp_path):
 
 def test_config_put_updates_preserves_secrets_and_rejects_bad_requests(tmp_path):
     cfg = _cfg(tmp_path)
+    _FakeService.reload_calls = 0
     with _running(cfg) as (port, _):
         status, _, body = _get(port, '/api/config/env')
         data = json.loads(body)
@@ -175,6 +182,8 @@ def test_config_put_updates_preserves_secrets_and_rejects_bad_requests(tmp_path)
         })
         assert status == 200 and res['ok'] is True
         assert res['file'] == 'server' and res['restartRequired'] == 'project'
+        assert res.get('stackReloaded') is True
+        assert _FakeService.reload_calls == 1
         assert DB_SECRET not in json.dumps(res)
         text = cfg.stack_env_file.read_text(encoding='utf-8')
         assert text.startswith('# server settings\n') and 'AI_BATCH_CONCURRENCY=6\n' in text
@@ -193,6 +202,8 @@ def test_config_put_updates_preserves_secrets_and_rejects_bad_requests(tmp_path)
             'unset': ['MCP_INTERNAL_TOKEN'],
         })
         assert status == 200 and new_secret not in json.dumps(res2)
+        assert _FakeService.reload_calls == 2
+        assert res2.get('stackReloaded') is True
         text = cfg.stack_env_file.read_text(encoding='utf-8')
         assert 'MCP_INTERNAL_TOKEN' not in text
         assert 'NEW_SETTING="x y"\n' in text
@@ -217,6 +228,8 @@ def test_config_put_updates_preserves_secrets_and_rejects_bad_requests(tmp_path)
             'updates': {'MONITOR_TOKEN': new_token, 'ALERT_ENABLED': '0'}, 'unset': [],
         })
         assert status == 200 and mon_res['restartRequired'] == 'monitor'
+        assert _FakeService.reload_calls == 2
+        assert 'stackReloaded' not in mon_res
         assert new_token not in json.dumps(mon_res)
         assert f'MONITOR_TOKEN={new_token}\n' in cfg.monitor_env_file.read_text(encoding='utf-8')
 

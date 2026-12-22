@@ -35,6 +35,7 @@ FIXED_HISTORY_METRICS = frozenset({
     'batch.attempts_running', 'batch.outbox_pending', 'batch.outbox_failed',
     'batch.lease_age_sec',
     'runtime.sse_active', 'runtime.hub_count', 'runtime.threads_total',
+    'runtime.openapi_threads',
 })
 SERVICE_METRIC_KEYS = ('proxy', 'backend', 'openapi', 'mcp', 'opencode')
 PROC_METRIC_ROLES = ('proxy', 'backend', 'openapi', 'mcp', 'opencode',
@@ -82,6 +83,7 @@ class Thresholds:
     warmup_samples: int = 3
     cooldown_sec: float = 60.0
     backend_threads_warn: float = 128.0
+    openapi_threads_warn: float = 76.0
 
 
 @dataclass(frozen=True)
@@ -286,6 +288,9 @@ def load_config(env: dict | None = None, monitor_dir: Path | None = None) -> Mon
     se_ws_port = _int('SE_WS_PORT', monitor_env, os_env, stack_env, 3580)
     backend_threads = _int('BACKEND_THREADS', monitor_env, os_env, stack_env, 64)
     backend_threads_warn = _num('ALERT_BACKEND_THREADS_WARN', monitor_env, os_env, {}, backend_threads + 64)
+    openapi_threads = _int('OPENAPI_THREADS', monitor_env, os_env, stack_env, 12)
+    openapi_threads_warn = _num('ALERT_OPENAPI_THREADS_WARN', monitor_env, os_env, {},
+                                openapi_threads + 64)
 
     thresholds = Thresholds(
         cpu_pct=_num('ALERT_CPU_PCT', monitor_env, os_env, {}, 85),
@@ -302,6 +307,7 @@ def load_config(env: dict | None = None, monitor_dir: Path | None = None) -> Mon
         warmup_samples=max(1, _int('ALERT_WARMUP_SAMPLES', monitor_env, os_env, {}, 3)),
         cooldown_sec=_num('ALERT_COOLDOWN_SEC', monitor_env, os_env, {}, 60),
         backend_threads_warn=backend_threads_warn,
+        openapi_threads_warn=openapi_threads_warn,
     )
     alert_enabled = _get('ALERT_ENABLED', monitor_env, os_env, {}, '1').strip().lower() not in (
         '0', 'false', 'no', 'off')

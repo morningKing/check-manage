@@ -79,12 +79,14 @@ def test_process_collector_groups_fake_processes(monkeypatch):
 
     procs = [FakeProc(1, 'python.exe', ['python', 'server/proxy.py'], 3, 100),
              FakeProc(2, 'python.exe', ['python', '-c', 'import app; from waitress import serve'], 5, 200),
-             FakeProc(3, 'opencode.exe', ['opencode.exe', 'serve'], 7, 300)]
+             FakeProc(3, 'opencode.exe', ['opencode.exe', 'serve'], 7, 300),
+             FakeProc(4, 'python.exe', ['python', '-c', 'import openapi_app; serve'], 13, 400)]
     monkeypatch.setattr(pm.psutil, 'process_iter', lambda attrs=None: iter(procs))
     out = ProcessCollector().collect(now=110.0)
     roles = out['roles']
     assert roles['proxy']['status'] == 'running' and roles['proxy']['pids'] == [1]
     assert roles['backend']['status'] == 'running' and roles['backend']['threads'] == 5
+    assert roles['openapi']['status'] == 'running' and roles['openapi']['threads'] == 13
     assert roles['opencode']['status'] == 'running'
     assert roles['mcp']['status'] == 'missing'
     assert roles['postgres']['status'] == 'missing'
