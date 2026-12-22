@@ -25,6 +25,11 @@ npm run dev:all
 # Run individually
 npm run server  # Backend only (port 3002)
 npm run dev     # Frontend only (port 5173, proxies /api to :3002)
+
+# Standalone system monitor (independent of proxy.py; see docs/ops/system-monitor.md)
+pip install -r monitor/requirements.txt
+cp monitor/.env.example monitor/.env  # set MONITOR_TOKEN (>=16 random bytes)
+python monitor/server.py  # http://127.0.0.1:8090, or `python -m monitor.server`
 ```
 
 ### Testing
