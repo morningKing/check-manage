@@ -121,6 +121,38 @@ describe('CreateBatchDialog', () => {
     }))
   })
 
+  it('优先级默认 0,设置后随 payload 下发', async () => {
+    vi.mocked(batchApi.createBatch).mockResolvedValue({
+      batch: { id: 'b', user_id: 'u', name: 'B1', prompt: 'do',
+               template_id: null, agent: null, model: null, status: 'pending', total: 1,
+               done: 0, failed: 0, created_at: '', completed_at: null },
+      sessions: [],
+    })
+    const w = mount(CreateBatchDialog, {
+      props: { modelValue: true },
+      global: { stubs },
+    })
+    await w.find('input[data-test="name"]').setValue('B1')
+    await w.find('input[data-test="prompt"]').setValue('do')
+    ;(w.vm as any).stagedFiles = [{ name: 'a.txt', path: 'p/a.txt' }]
+    await flushPromises()
+    await w.find('button[data-test="create-btn"]').trigger('click')
+    await flushPromises()
+    expect(batchApi.createBatch).toHaveBeenLastCalledWith(expect.objectContaining({
+      priority: 0,
+    }))
+    ;(w.vm as any).priority = 37
+    await w.find('input[data-test="name"]').setValue('B2')
+    await w.find('input[data-test="prompt"]').setValue('do')
+    ;(w.vm as any).stagedFiles = [{ name: 'a.txt', path: 'p/a.txt' }]
+    await flushPromises()
+    await w.find('button[data-test="create-btn"]').trigger('click')
+    await flushPromises()
+    expect(batchApi.createBatch).toHaveBeenLastCalledWith(expect.objectContaining({
+      priority: 37,
+    }))
+  })
+
   it('多模型随 payload 下发(models 数组,model 带首模型),未选为 null', async () => {
     vi.mocked(batchApi.createBatch).mockResolvedValue({
       batch: { id: 'b', user_id: 'u', name: 'B1', prompt: 'do',

@@ -692,6 +692,83 @@ def test_gate_dry_run_verifier_not_supported(setup_app, db_conn, tmp_path, monke
 
 
 # ---------------------------------------------------------------------------
+# 批任务优先级（2026-12-22）：创建/编辑可人工设置 priority（0-100，越大越优先）
+# ---------------------------------------------------------------------------
+
+def test_create_batch_with_priority_and_list_detail_echo(
+        setup_app, db_conn, tmp_path, monkeypatch):
+    client, admin_headers = setup_app
+    monkeypatch.setenv('AI_CHAT_WORKSPACE_ROOT', str(tmp_path))
+    f = _stage_one(client, admin_headers, name='pri.txt', upload_session_id='u-pri')
+    r = client.post('/ai/chat/batches', json={
+        'name': 'pri-batch', 'prompt': 'p', 'files': [f], 'priority': 42,
+    }, headers=admin_headers)
+    assert r.status_code == 201, r.get_data(as_text=True)
+    bid = r.get_json()['batch']['id']
+    try:
+        assert r.get_json()['batch']['priority'] == 42
+        detail = client.get(f'/ai/chat/batches/{bid}', headers=admin_headers).get_json()
+        assert detail['batch']['priority'] == 42
+        listing = client.get('/ai/chat/batches?page=1&pageSize=50',
+                             headers=admin_headers).get_json()
+        mine = next(b for b in listing['items'] if b['id'] == bid)
+        assert mine['priority'] == 42
+        with db_conn.cursor() as cur:
+            cur.execute("SELECT priority FROM ai_chat_batches WHERE id=%s", (bid,))
+            assert cur.fetchone()[0] == 42
+    finally:
+        client.delete(f'/ai/chat/batches/{bid}?stop=1', headers=admin_headers)
+
+
+@pytest.mark.parametrize('bad', [-1, 101, '5', 1.5, True])
+def test_create_batch_rejects_invalid_priority(
+        setup_app, tmp_path, monkeypatch, bad):
+    client, admin_headers = setup_app
+    monkeypatch.setenv('AI_CHAT_WORKSPACE_ROOT', str(tmp_path))
+    f = _stage_one(client, admin_headers, name='prib.txt', upload_session_id='u-prib')
+    r = client.post('/ai/chat/batches', json={
+        'name': 'pri-bad', 'prompt': 'p', 'files': [f], 'priority': bad,
+    }, headers=admin_headers)
+    assert r.status_code == 400
+    assert 'priority' in r.get_json()['error']
+
+
+def test_update_config_priority_set_change_clear(
+        setup_app, db_conn, tmp_path, monkeypatch):
+    client, admin_headers = setup_app
+    monkeypatch.setenv('AI_CHAT_WORKSPACE_ROOT', str(tmp_path))
+    f = _stage_one(client, admin_headers, name='priu.txt', upload_session_id='u-priu')
+    bid = client.post('/ai/chat/batches', json={
+        'name': 'pri-update', 'prompt': 'p', 'files': [f],
+    }, headers=admin_headers).get_json()['batch']['id']
+    try:
+        # 默认 0；未传 priority 时保持不变
+        r = client.patch(f'/ai/chat/batches/{bid}', headers=admin_headers,
+                         json={'priority': 77})
+        assert r.status_code == 200
+        assert r.get_json()['batch']['priority'] == 77
+        r = client.patch(f'/ai/chat/batches/{bid}', headers=admin_headers,
+                         json={'agent': 'a1'})
+        assert r.status_code == 200
+        assert r.get_json()['batch']['priority'] == 77
+        # 显式 null 归 0
+        r = client.patch(f'/ai/chat/batches/{bid}', headers=admin_headers,
+                         json={'priority': None})
+        assert r.status_code == 200
+        assert r.get_json()['batch']['priority'] == 0
+        # 非法值 400 且不落库
+        r = client.patch(f'/ai/chat/batches/{bid}', headers=admin_headers,
+                         json={'priority': 999})
+        assert r.status_code == 400
+        assert 'priority' in r.get_json()['error']
+        with db_conn.cursor() as cur:
+            cur.execute("SELECT priority FROM ai_chat_batches WHERE id=%s", (bid,))
+            assert cur.fetchone()[0] == 0
+    finally:
+        client.delete(f'/ai/chat/batches/{bid}?stop=1', headers=admin_headers)
+
+
+# ---------------------------------------------------------------------------
 # 批并发上限（2026-10-27，新建/编辑对话框入口）：落 ai_execution_budgets
 # (scope_type='batch').max_concurrency，调度 claim 前现读即生效
 # ---------------------------------------------------------------------------

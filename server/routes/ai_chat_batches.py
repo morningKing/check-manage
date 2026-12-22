@@ -26,6 +26,7 @@ from utils.batch_repo import (
     validate_subagent_reuse,
     validate_max_concurrency,
     validate_models,
+    validate_priority,
     _UNSET,
     delete_batch,
     get_batch_detail,
@@ -155,6 +156,11 @@ def create():
         subagent_reuse = validate_subagent_reuse(body.get('subagent_reuse'))
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
+    # 批任务优先级（2026-12-22）：0-100，越大越优先；同优先级按创建时间 FIFO
+    try:
+        priority = validate_priority(body.get('priority'))
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
     # 批并发上限（2026-10-27）：None/缺省=不限；落 ai_execution_budgets，
     # 引擎 claim 前现读（concurrency_blocked_batches）
     try:
@@ -212,7 +218,8 @@ def create():
                           models=models,
                           api_key_id=api_key_id,
                           callback_url=callback_url,
-                          callback_secret=callback_secret)
+                          callback_secret=callback_secret,
+                          priority=priority)
     # 并发上限在 notify 之前落库：worker 被唤醒后的首个 claim tick 就会读
     # 预算表，晚落会让首批子任务超上限被认领。create_batch 的 RETURNING 行
     # 不含预算子查询——落完重拉 detail，保证创建响应回显真实生效值
@@ -437,6 +444,13 @@ def update_config(batch_id):
         try:
             patch_kwargs['subagent_reuse'] = validate_subagent_reuse(
                 body.get('subagent_reuse'))
+        except ValueError as e:
+            return jsonify({'error': str(e)}), 400
+    # 批任务优先级（2026-12-22）：显式键哨兵语义，未传保持原值；null=归 0；
+    # 仅影响仍在排队的子任务，下一个调度 tick 即按新优先级认领。
+    if 'priority' in body:
+        try:
+            patch_kwargs['priority'] = validate_priority(body.get('priority'))
         except ValueError as e:
             return jsonify({'error': str(e)}), 400
     # 批并发上限（2026-10-27）：显式键哨兵语义，null=清除上限；先校验再

@@ -16,11 +16,14 @@ CREATE TABLE IF NOT EXISTS ai_chat_batches (
   total       INT  NOT NULL DEFAULT 0,
   done        INT  NOT NULL DEFAULT 0,
   failed      INT  NOT NULL DEFAULT 0,
+  priority    INT  NOT NULL DEFAULT 0,
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   completed_at  TIMESTAMPTZ NULL
 );
 CREATE INDEX IF NOT EXISTS idx_ai_chat_batches_user_created
   ON ai_chat_batches(user_id, created_at DESC);
+-- 批任务优先级：数值越大越优先，同优先级按 created_at/batch_seq FIFO。
+ALTER TABLE ai_chat_batches ADD COLUMN IF NOT EXISTS priority INT NOT NULL DEFAULT 0;
 -- Idempotent upgrade: add `agent`/`model` to DBs created before they joined CREATE above.
 ALTER TABLE ai_chat_batches ADD COLUMN IF NOT EXISTS agent TEXT;
 ALTER TABLE ai_chat_batches ADD COLUMN IF NOT EXISTS model TEXT;
