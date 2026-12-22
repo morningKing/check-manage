@@ -85,3 +85,21 @@ main { padding:16px 20px 40px; max-width:1600px; margin:0 auto; }
   display:flex; flex-direction:column; gap:10px; }
 .login-card h1 { font-size:18px; margin:0; }
 .error { color:var(--crit); font-size:12px; min-height:16px; }
+.deploy-output { margin-top:8px; }
+.upload-row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.deploy-start-status { font-size:12px; margin:8px 0; }
+.deploy-log { max-height:280px; min-height:70px; margin-top:6px; }
+.config-toolbar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
+.config-toolbar .log-files button.active { background:#1d4ed8; color:#fff; border-color:#1d4ed8; }
+.config-dirty { color:var(--warn); font-size:12px; }
+.config-notice { margin:8px 0; padding:8px 10px; border:1px solid #fcd34d; border-radius:8px;
+  background:#fffbeb; color:#92400e; font-size:12px; }
+.config-table td { vertical-align:middle; }
+.config-table input { width:100%; min-width:160px; }
+.config-secret-status { font-size:12px; color:var(--muted); margin-left:6px; }
+.config-row-unset td { opacity:.65; }
+.config-add { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+.config-add input { min-width:180px; }
+.secret-badge { display:inline-block; font-size:11px; padding:1px 6px; border-radius:99px;
+  background:#e0e7ff; color:#3730a3; margin-left:6px; }
+.secret-badge.unset { background:#fee2e2; color:#991b1b; }

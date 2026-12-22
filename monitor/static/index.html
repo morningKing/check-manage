@@ -26,6 +26,8 @@
       <nav class="tabs">
         <button id="tab-overview" class="tab active" data-test="tab-overview">总览</button>
         <button id="tab-logs" class="tab" data-test="tab-logs">运行日志</button>
+        <button id="tab-deploy" class="tab" data-test="tab-deploy">项目部署</button>
+        <button id="tab-config" class="tab" data-test="tab-config">环境配置</button>
       </nav>
       <div class="top-actions">
         <span id="meta-info" data-test="overview-meta" class="muted"></span>
@@ -129,6 +131,71 @@
         <div data-test="log-pane" id="log-pane" class="log-pane"></div>
         <button id="log-to-bottom" type="button" class="to-bottom" hidden>回到底部</button>
       </div>
+    </main>
+
+    <main id="deploy-view" data-test="deploy-view" hidden>
+      <div id="deploy-disabled" class="collector-errors" data-test="deploy-disabled" hidden></div>
+      <section class="panel">
+        <div class="panel-head">
+          <h2>部署状态</h2>
+          <button id="deploy-refresh-btn" type="button" data-test="deploy-refresh">刷新</button>
+        </div>
+        <div id="deploy-status" data-test="deploy-status" class="kv-grid"></div>
+      </section>
+      <section class="panel two-col">
+        <div>
+          <h2>Git 拉取</h2>
+          <p class="muted">在固定部署根目录执行 <code>git pull --ff-only</code>；存在未提交的已跟踪改动时拒绝执行。</p>
+          <button id="deploy-git-pull-btn" data-test="deploy-git-pull" type="button">执行 git pull</button>
+          <div id="deploy-git-output" data-test="deploy-git-output" class="terminal-snippet deploy-output" hidden></div>
+        </div>
+        <div>
+          <h2>上传 dist 包</h2>
+          <p class="muted">上传 zip（根目录或顶层 <code>dist/</code> 需含 index.html 与 assets/），自动备份旧 dist 后原子替换。</p>
+          <div class="upload-row">
+            <input id="deploy-dist-file" data-test="deploy-dist-file" type="file" accept=".zip,application/zip">
+            <button id="deploy-dist-upload-btn" data-test="deploy-dist-upload" type="button">上传并解压</button>
+          </div>
+          <div id="deploy-dist-output" data-test="deploy-dist-output" class="muted deploy-output"></div>
+        </div>
+      </section>
+      <section class="panel">
+        <div class="panel-head">
+          <h2>一键启动</h2>
+          <button id="deploy-start-btn" data-test="deploy-start" type="button">一键启动</button>
+        </div>
+        <p class="muted">在部署根目录后台执行 <code>bash start.sh --skip-build</code>，监控进程保持独立不随之重启。</p>
+        <div id="deploy-start-status" data-test="deploy-start-status" class="deploy-start-status"></div>
+        <div id="deploy-operation-error" data-test="deploy-operation-error" class="error"></div>
+        <pre id="deploy-start-log" data-test="deploy-log" class="terminal-snippet deploy-log">暂无启动日志</pre>
+      </section>
+    </main>
+
+    <main id="config-view" data-test="config-view" hidden>
+      <div id="config-disabled" class="collector-errors" data-test="config-disabled" hidden></div>
+      <section class="panel">
+        <div class="panel-head">
+          <h2>环境配置修改器</h2>
+          <span id="config-dirty" class="config-dirty" data-test="config-dirty"></span>
+        </div>
+        <div class="config-toolbar">
+          <div id="config-file-tabs" class="log-files" data-test="config-file-tabs"></div>
+          <button id="config-reload-btn" type="button" data-test="config-reload">重新加载</button>
+          <button id="config-save-btn" type="button" data-test="config-save">保存修改</button>
+        </div>
+        <div id="config-restart-notice" class="config-notice" data-test="config-restart-notice" hidden></div>
+        <div id="config-error" class="error" data-test="config-error"></div>
+        <div id="config-status" class="muted" data-test="config-status"></div>
+        <table class="data-table config-table" data-test="config-table">
+          <thead><tr><th>键</th><th>值</th><th>操作</th></tr></thead>
+          <tbody id="config-tbody"></tbody>
+        </table>
+        <div class="config-add">
+          <input id="config-new-key" data-test="config-new-key" placeholder="新配置键（如 AI_BATCH_CONCURRENCY）" autocomplete="off">
+          <input id="config-new-value" data-test="config-new-value" placeholder="新配置值" autocomplete="off">
+          <button id="config-add-btn" type="button" data-test="config-add">添加配置项</button>
+        </div>
+      </section>
     </main>
   </div>
   <script src="/app.js"></script>

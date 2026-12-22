@@ -19,6 +19,14 @@ LOG_FILE_NAMES = {
 }
 _PLACEHOLDER_TOKENS = {'change-me', 'changeme', 'your-token-here', 'monitor-token'}
 
+
+def validate_monitor_token(token: str) -> None:
+    """MONITOR_TOKEN 强度校验（配置加载与 Web 配置修改器共用）。"""
+    normalized_token = str(token).strip().lower()
+    if (token != token.strip() or len(token.encode('utf-8')) < 16
+            or any(p in normalized_token for p in _PLACEHOLDER_TOKENS)):
+        raise ValueError('MONITOR_TOKEN 必须配置为长度 >=16、无首尾空白的非占位随机令牌（只从环境/密钥注入）')
+
 FIXED_HISTORY_METRICS = frozenset({
     'host.cpu_pct', 'host.mem_available_pct', 'host.swap_pct',
     'host.net_sent_bps', 'host.net_recv_bps',
@@ -116,6 +124,20 @@ class MonitorConfig:
     alert_enabled: bool
     thresholds: Thresholds
     stack: StackConfig
+    monitor_env_file: Path | None = None
+    deploy_enabled: bool = True
+    deploy_upload_max_mb: int = 200
+    deploy_dist_max_uncompressed_mb: int = 500
+    deploy_dist_max_files: int = 5000
+    deploy_git_timeout_sec: int = 120
+
+
+def monitor_env_path(cfg) -> Path:
+    """配置修改器管理的 monitor/.env 实际路径（测试可用 MONITOR_ENV_FILE 隔离）。"""
+    raw = getattr(cfg, 'monitor_env_file', None)
+    if raw:
+        return Path(raw)
+    return (Path(cfg.deploy_root) / 'monitor' / '.env')
 
 
 def _read_dotenv(path: Path) -> dict[str, str]:
@@ -153,6 +175,20 @@ def _int(key: str, monitor_env: dict[str, str], os_env: dict[str, str],
         return int(default)
 
 
+def _bool(key: str, monitor_env: dict[str, str], os_env: dict[str, str],
+          default: bool) -> bool:
+    raw = _get(key, monitor_env, os_env, {}, '')
+    if raw == '':
+        return default
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def _positive_int(key: str, monitor_env: dict[str, str], os_env: dict[str, str],
+                  default: int, lo: int, hi: int) -> int:
+    value = _int(key, monitor_env, os_env, {}, default)
+    return max(lo, min(hi, value))
+
+
 def _parse_url_port(url: str, default_port: int) -> tuple[str, int]:
     parts = urlsplit(url if '//' in url else f'http://{url}')
     return (parts.hostname or '127.0.0.1'), (parts.port or default_port)
@@ -161,7 +197,18 @@ def _parse_url_port(url: str, default_port: int) -> tuple[str, int]:
 def load_config(env: dict | None = None, monitor_dir: Path | None = None) -> MonitorConfig:
     monitor_dir = (Path(monitor_dir) if monitor_dir else Path(__file__).resolve().parent).expanduser().resolve()
     os_env = dict(os.environ if env is None else env)
-    monitor_env = _read_dotenv(monitor_dir / '.env')
+    default_monitor_env_file = monitor_dir / '.env'
+    bootstrap_env = _read_dotenv(default_monitor_env_file)
+    raw_monitor_env_file = os_env.get('MONITOR_ENV_FILE') or bootstrap_env.get('MONITOR_ENV_FILE') or ''
+    if raw_monitor_env_file:
+        candidate = Path(str(raw_monitor_env_file)).expanduser()
+        if not candidate.is_absolute():
+            candidate = (monitor_dir / candidate).resolve()
+        monitor_env_file = candidate
+        monitor_env = bootstrap_env if candidate == default_monitor_env_file else _read_dotenv(candidate)
+    else:
+        monitor_env_file = default_monitor_env_file
+        monitor_env = bootstrap_env
     # 测试/进程环境变量优先级：os_environ > monitor/.env > stack/.env > 默认
     deploy_root_raw = _get('MONITOR_DEPLOY_ROOT', monitor_env, os_env, {}, str(monitor_dir.parent))
     deploy_root = Path(deploy_root_raw).expanduser().resolve()
@@ -176,10 +223,7 @@ def load_config(env: dict | None = None, monitor_dir: Path | None = None) -> Mon
     stack_env = _read_dotenv(stack_env_file)
 
     token = _get('MONITOR_TOKEN', monitor_env, os_env, {}, '')
-    normalized_token = token.strip().lower()
-    if (token != token.strip() or len(token.encode('utf-8')) < 16
-            or any(p in normalized_token for p in _PLACEHOLDER_TOKENS)):
-        raise ValueError('MONITOR_TOKEN 必须配置为长度 >=16、无首尾空白的非占位随机令牌（只从环境/密钥注入）')
+    validate_monitor_token(token)
 
     host = _get('MONITOR_HOST', monitor_env, os_env, {}, '127.0.0.1')
     port = _int('MONITOR_PORT', monitor_env, os_env, {}, 8090)
@@ -250,6 +294,12 @@ def load_config(env: dict | None = None, monitor_dir: Path | None = None) -> Mon
     return MonitorConfig(
         host=host, port=port, token=token, db_path=db_path, deploy_root=deploy_root,
         stack_env_file=stack_env_file,
+        monitor_env_file=monitor_env_file,
+        deploy_enabled=_bool('DEPLOY_ENABLED', monitor_env, os_env, True),
+        deploy_upload_max_mb=_positive_int('DEPLOY_UPLOAD_MAX_MB', monitor_env, os_env, 200, 1, 4096),
+        deploy_dist_max_uncompressed_mb=_positive_int('DEPLOY_DIST_MAX_UNCOMPRESSED_MB', monitor_env, os_env, 500, 1, 8192),
+        deploy_dist_max_files=_positive_int('DEPLOY_DIST_MAX_FILES', monitor_env, os_env, 5000, 1, 100000),
+        deploy_git_timeout_sec=_positive_int('DEPLOY_GIT_TIMEOUT_SEC', monitor_env, os_env, 120, 5, 3600),
         sample_interval=_num('MONITOR_SAMPLE_INTERVAL_SEC', monitor_env, os_env, {}, 3),
         persist_interval=_num('MONITOR_PERSIST_INTERVAL_SEC', monitor_env, os_env, {}, 15),
         db_interval=_num('MONITOR_DB_SAMPLE_INTERVAL_SEC', monitor_env, os_env, {}, 10),

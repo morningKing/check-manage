@@ -28,16 +28,36 @@
   let logEpoch = 0;
   let logAvailable = [{ value: 'chat', label: 'ai-chat.log' }];
   let logFiles = [];
+  let deployTimer = null;
+  let deployDisabled = false;
+  let deployActionBusy = false;
+  const DEPLOY_STATUS_LABELS = {
+    never: '未启动', running: '运行中', exited: '已退出', failed: '启动失败',
+  };
+  let configFiles = [];
+  let configActive = 'server';
+  let configDrafts = {};
+  let configNewRows = [];
+  let configNotice = '';
+  let configErrorText = '';
 
-  async function api(path) {
-    const res = await fetch(path, { headers: { Authorization: `Bearer ${token}` } });
+  async function api(path, options = {}) {
+    const headers = { ...(options.headers || {}), Authorization: `Bearer ${token}` };
+    const res = await fetch(path, { ...options, headers });
     if (res.status === 401) {
       token = '';
       localStorage.removeItem(TOKEN_KEY);
       showLogin('令牌无效或已失效');
       throw new Error('unauthorized');
     }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      let data = {};
+      try { data = await res.json(); } catch { /* ignore non-json error body */ }
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.code = data.code || '';
+      throw err;
+    }
     return res.json();
   }
 
@@ -48,18 +68,19 @@
     $('login-error').textContent = msg;
     stopOverview();
     stopLog();
+    stopDeploy();
   }
 
   function showApp() {
     $('login-view').hidden = true;
     $('app-view').hidden = false;
-    if (activeTab === 'logs') {
-      stopOverview();
-      startLog();
-    } else {
-      stopLog();
-      startOverview();
-    }
+    stopOverview();
+    stopLog();
+    stopDeploy();
+    if (activeTab === 'logs') startLog();
+    else if (activeTab === 'deploy') startDeploy();
+    else if (activeTab === 'config') void loadConfigEnv();
+    else startOverview();
   }
 
   $('token-submit').addEventListener('click', async () => {
@@ -586,7 +607,11 @@
   function stopOverview() {
     if (overviewTimer) { clearInterval(overviewTimer); overviewTimer = null; }
   }
-  $('refresh-btn').addEventListener('click', () => { void refreshOverview(); void refreshHistory(); });
+  $('refresh-btn').addEventListener('click', () => {
+    if (activeTab === 'deploy') { void refreshDeployStatus(); void refreshDeployLog(); }
+    else if (activeTab === 'config') { void loadConfigEnv(); }
+    else if (activeTab === 'overview') { void refreshOverview(); void refreshHistory(); }
+  });
   $('pause-refresh-btn').addEventListener('click', () => {
     overviewPaused = !overviewPaused;
     $('pause-refresh-btn').textContent = overviewPaused ? '继续刷新' : '暂停刷新';
@@ -763,21 +788,499 @@
     $('log-to-bottom').hidden = true;
   });
 
+  // ---- deploy ----
+  function setDeployButtonsDisabled(disabled) {
+    for (const id of ['deploy-git-pull-btn', 'deploy-dist-upload-btn', 'deploy-start-btn', 'deploy-refresh-btn']) {
+      const el = $(id);
+      if (el) el.disabled = disabled || deployDisabled;
+    }
+  }
+
+  function renderDeployStatus(data) {
+    const box = $('deploy-status');
+    box.innerHTML = '';
+    const dist = data.dist || {};
+    const start = data.start || {};
+    const distText = dist.exists
+      ? `已存在${dist.index_html ? ' · index.html 就绪' : ' · 缺少 index.html'}` : '不存在';
+    const rows = [
+      ['部署根目录', data.deploy_root || '—'],
+      ['dist', distText],
+      ['dist 更新时间', dist.mtime_ms ? fmtTime(dist.mtime_ms) : '—'],
+      ['启动状态', DEPLOY_STATUS_LABELS[start.status] || start.status || '—'],
+      ['启动 PID', start.pid ?? '—'],
+      ['最近启动', start.started_at ? fmtTime(start.started_at) : '—'],
+      ['结束时间', start.finished_at ? fmtTime(start.finished_at) : '—'],
+      ['退出码', start.exit_code ?? '—'],
+    ];
+    for (const [k, v] of rows) {
+      const div = document.createElement('div');
+      div.textContent = `${k}: ${v}`;
+      box.appendChild(div);
+    }
+    $('deploy-start-status').textContent =
+      `一键启动状态：${DEPLOY_STATUS_LABELS[start.status] || start.status || '—'}${start.pid ? ` · PID ${start.pid}` : ''}`;
+    if (!deployActionBusy) {
+      setDeployButtonsDisabled(false);
+      $('deploy-start-btn').disabled = deployDisabled || start.status === 'running';
+    }
+  }
+
+  async function refreshDeployStatus() {
+    if (document.hidden || !token) return;
+    try {
+      const data = await api('/api/deploy/status');
+      deployDisabled = false;
+      $('deploy-disabled').hidden = true;
+      renderDeployStatus(data);
+    } catch (e) {
+      if (e.message === 'unauthorized') return;
+      if (e.code === 'DEPLOY_DISABLED' || e.status === 403) {
+        deployDisabled = true;
+        $('deploy-disabled').hidden = false;
+        $('deploy-disabled').textContent = e.message;
+        $('deploy-status').textContent = '部署与配置修改功能已禁用（DEPLOY_ENABLED=0）';
+        setDeployButtonsDisabled(true);
+      } else {
+        $('deploy-operation-error').textContent = e.message || '获取部署状态失败';
+      }
+    }
+  }
+
+  async function refreshDeployLog() {
+    if (document.hidden || !token || deployDisabled) return;
+    try {
+      const r = await api('/api/deploy/start-log?offset=-1&limit=200');
+      const pre = $('deploy-start-log');
+      const lines = r.lines || [];
+      pre.textContent = r.missing || !lines.length ? '暂无启动日志' : lines.join('\n');
+      pre.scrollTop = pre.scrollHeight;
+    } catch { /* 保留旧日志 */ }
+  }
+
+  async function runDeployAction(btn, fn) {
+    if (deployActionBusy || deployDisabled) return;
+    deployActionBusy = true;
+    $('deploy-operation-error').textContent = '';
+    setDeployButtonsDisabled(true);
+    try {
+      await fn();
+    } catch (e) {
+      if (e.message !== 'unauthorized') $('deploy-operation-error').textContent = e.message || '操作失败';
+    } finally {
+      deployActionBusy = false;
+      setDeployButtonsDisabled(false);
+      await refreshDeployStatus();
+    }
+  }
+
+  $('deploy-refresh-btn').addEventListener('click', () => {
+    void refreshDeployStatus();
+    void refreshDeployLog();
+  });
+  $('deploy-git-pull-btn').addEventListener('click', () => {
+    void runDeployAction('deploy-git-pull-btn', async () => {
+      const r = await api('/api/deploy/git-pull', { method: 'POST' });
+      const out = $('deploy-git-output');
+      out.hidden = false;
+      out.textContent = `当前提交: ${r.commit || '—'}\n${r.output || '(无输出)'}`;
+    });
+  });
+  $('deploy-dist-upload-btn').addEventListener('click', () => {
+    void runDeployAction('deploy-dist-upload-btn', async () => {
+      const input = $('deploy-dist-file');
+      const file = input.files && input.files[0];
+      if (!file) throw new Error('请选择 zip 文件');
+      const r = await api('/api/deploy/dist', {
+        method: 'POST',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      });
+      $('deploy-dist-output').textContent =
+        `已解压 ${r.files} 个文件（${(Number(r.bytes || 0) / 1024 / 1024).toFixed(2)} MB），`
+        + `布局 ${r.layout}${r.backup ? '，已替换旧 dist' : ''}`;
+      input.value = '';
+    });
+  });
+  $('deploy-start-btn').addEventListener('click', () => {
+    void runDeployAction('deploy-start-btn', async () => {
+      const r = await api('/api/deploy/start', { method: 'POST' });
+      $('deploy-start-status').textContent =
+        `一键启动状态：${DEPLOY_STATUS_LABELS[(r.start || {}).status] || 'running'}`
+        + `${(r.start || {}).pid ? ` · PID ${r.start.pid}` : ''}`;
+      await refreshDeployLog();
+    });
+  });
+
+  function stopDeploy() {
+    if (deployTimer) { clearInterval(deployTimer); deployTimer = null; }
+  }
+
+  function startDeploy() {
+    stopDeploy();
+    $('deploy-operation-error').textContent = '';
+    void refreshDeployStatus();
+    void refreshDeployLog();
+    deployTimer = setInterval(() => {
+      void refreshDeployStatus();
+      void refreshDeployLog();
+    }, 2000);
+  }
+
+  // ---- env config ----
+  const CONFIG_SECRET_RE = /(PASSWORD|SECRET|TOKEN|KEY|CREDENTIAL|AUTH)/i;
+
+  function activeConfigFile() {
+    return configFiles.find(f => f.id === configActive) || configFiles[0] || null;
+  }
+
+  function resetConfigDrafts() {
+    configDrafts = {};
+    const file = activeConfigFile();
+    if (file) configActive = file.id;
+    for (const entry of (file && file.entries) || []) {
+      configDrafts[entry.key] = {
+        key: entry.key,
+        value: entry.value == null ? '' : String(entry.value),
+        original: entry.value == null ? '' : String(entry.value),
+        secret: !!entry.secret,
+        configured: !!entry.configured,
+        pendingSecret: '',
+        unset: false,
+      };
+    }
+    configNewRows = [];
+  }
+
+  function isConfigDirty() {
+    for (const e of Object.values(configDrafts)) {
+      if (e.unset) return true;
+      if (e.secret) {
+        if (e.pendingSecret !== '') return true;
+      } else if (e.value !== e.original) {
+        return true;
+      }
+    }
+    return configNewRows.some(r => r.key.trim() !== '' || r.value !== '');
+  }
+
+  function updateConfigDirty() {
+    const badge = $('config-dirty');
+    if (badge) badge.textContent = isConfigDirty() ? '● 有未保存修改' : '';
+  }
+
+  function renderConfig() {
+    const disabledBox = $('config-disabled');
+    disabledBox.hidden = !deployDisabled;
+    if (deployDisabled) disabledBox.textContent = '部署与配置修改功能已禁用（DEPLOY_ENABLED=0）';
+    const tabs = $('config-file-tabs');
+    tabs.innerHTML = '';
+    for (const file of configFiles) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = file.label || file.id;
+      btn.dataset.test = `config-file-${file.id}`;
+      btn.className = file.id === configActive ? 'active' : '';
+      btn.disabled = deployDisabled;
+      btn.addEventListener('click', () => switchConfigFile(file.id));
+      tabs.appendChild(btn);
+    }
+    const file = activeConfigFile();
+    const status = $('config-status');
+    if (!file || deployDisabled) {
+      status.textContent = deployDisabled ? '环境配置修改功能当前已禁用' : '';
+    } else {
+      status.textContent = `${file.label} · ${file.exists ? `已于 ${fmtTime(file.mtime_ms)} 更新` : '文件不存在（保存时将创建）'}`;
+    }
+    const notice = $('config-restart-notice');
+    notice.hidden = !configNotice;
+    notice.textContent = configNotice;
+    $('config-error').textContent = configErrorText;
+    const saveBtn = $('config-save-btn');
+    const reloadBtn = $('config-reload-btn');
+    const addBtn = $('config-add-btn');
+    saveBtn.disabled = deployDisabled || !file;
+    reloadBtn.disabled = deployDisabled;
+    addBtn.disabled = deployDisabled || !file;
+    const tbody = $('config-tbody');
+    tbody.innerHTML = '';
+    if (!file) {
+      updateConfigDirty();
+      return;
+    }
+    if (!Object.keys(configDrafts).length && !configNewRows.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 3;
+      td.className = 'muted';
+      td.textContent = '暂无配置项';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    }
+    for (const e of Object.values(configDrafts)) {
+      const tr = document.createElement('tr');
+      tr.dataset.test = `config-row-${e.key}`;
+      tr.dataset.key = e.key;
+      if (e.unset) tr.className = 'config-row-unset';
+      const keyTd = document.createElement('td');
+      const keyText = document.createElement('span');
+      keyText.textContent = e.key;
+      keyTd.appendChild(keyText);
+      if (e.secret) {
+        const badge = document.createElement('span');
+        badge.className = `secret-badge${e.unset ? ' unset' : ''}`;
+        badge.textContent = e.unset ? '将删除' : (e.configured ? '已配置' : '未配置');
+        keyTd.appendChild(badge);
+      }
+      const valTd = document.createElement('td');
+      if (e.unset) {
+        const span = document.createElement('span');
+        span.className = 'muted';
+        span.textContent = '将删除该配置项';
+        valTd.appendChild(span);
+      } else if (e.secret) {
+        const input = document.createElement('input');
+        input.type = 'password';
+        input.autocomplete = 'new-password';
+        input.dataset.test = 'config-secret-input';
+        input.dataset.key = e.key;
+        input.placeholder = '留空保持不变（输入新值覆盖）';
+        input.value = e.pendingSecret;
+        input.addEventListener('input', () => {
+          e.pendingSecret = input.value;
+          updateConfigDirty();
+        });
+        valTd.appendChild(input);
+      } else {
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.dataset.test = 'config-input';
+        input.dataset.key = e.key;
+        input.value = e.value;
+        input.addEventListener('input', () => {
+          e.value = input.value;
+          updateConfigDirty();
+        });
+        valTd.appendChild(input);
+      }
+      const actTd = document.createElement('td');
+      const actBtn = document.createElement('button');
+      actBtn.type = 'button';
+      actBtn.dataset.test = e.unset ? `config-undo-${e.key}` : `config-unset-${e.key}`;
+      actBtn.textContent = e.unset ? '撤销' : '删除';
+      actBtn.disabled = deployDisabled;
+      actBtn.addEventListener('click', () => {
+        e.unset = !e.unset;
+        if (e.unset) e.pendingSecret = '';
+        configErrorText = '';
+        renderConfig();
+      });
+      actTd.appendChild(actBtn);
+      tr.append(keyTd, valTd, actTd);
+      tbody.appendChild(tr);
+    }
+    for (let i = 0; i < configNewRows.length; i += 1) {
+      const row = configNewRows[i];
+      const tr = document.createElement('tr');
+      tr.dataset.test = 'config-new-row';
+      const keyTd = document.createElement('td');
+      const keyInput = document.createElement('input');
+      keyInput.type = 'text';
+      keyInput.dataset.test = 'config-new-row-key';
+      keyInput.placeholder = '配置键';
+      keyInput.value = row.key;
+      keyInput.addEventListener('input', () => {
+        row.key = keyInput.value;
+        updateConfigDirty();
+      });
+      keyTd.appendChild(keyInput);
+      const valTd = document.createElement('td');
+      const valInput = document.createElement('input');
+      valInput.type = CONFIG_SECRET_RE.test(row.key) ? 'password' : 'text';
+      valInput.dataset.test = 'config-new-row-value';
+      valInput.placeholder = '配置值';
+      valInput.value = row.value;
+      valInput.addEventListener('input', () => {
+        row.value = valInput.value;
+        updateConfigDirty();
+      });
+      valTd.appendChild(valInput);
+      const actTd = document.createElement('td');
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.dataset.test = 'config-remove-new';
+      rmBtn.textContent = '移除';
+      rmBtn.addEventListener('click', () => {
+        configNewRows.splice(i, 1);
+        renderConfig();
+      });
+      actTd.appendChild(rmBtn);
+      tr.append(keyTd, valTd, actTd);
+      tbody.appendChild(tr);
+    }
+    updateConfigDirty();
+  }
+
+  function switchConfigFile(id) {
+    if (id === configActive) return;
+    if (isConfigDirty() && !window.confirm('当前文件有未保存修改，切换将丢弃，是否继续？')) return;
+    configActive = id;
+    configNotice = '';
+    configErrorText = '';
+    resetConfigDrafts();
+    renderConfig();
+  }
+
+  async function loadConfigEnv() {
+    if (!token) return;
+    configErrorText = '';
+    try {
+      const data = await api('/api/config/env');
+      deployDisabled = false;
+      configFiles = data.files || [];
+      if (!configFiles.some(f => f.id === configActive)) {
+        configActive = configFiles.length ? configFiles[0].id : 'server';
+      }
+      resetConfigDrafts();
+      configNotice = '';
+      renderConfig();
+    } catch (e) {
+      if (e.message === 'unauthorized') return;
+      if (e.code === 'DEPLOY_DISABLED' || e.status === 403) {
+        deployDisabled = true;
+        configFiles = [];
+        resetConfigDrafts();
+        renderConfig();
+      } else {
+        configErrorText = e.message || '加载配置失败';
+        renderConfig();
+      }
+    }
+  }
+
+  $('config-reload-btn').addEventListener('click', () => {
+    if (isConfigDirty() && !window.confirm('有未保存修改，重新加载将丢弃，是否继续？')) return;
+    void loadConfigEnv();
+  });
+  $('config-add-btn').addEventListener('click', () => {
+    if (deployDisabled) return;
+    const keyInput = $('config-new-key');
+    const valueInput = $('config-new-value');
+    const key = keyInput.value.trim();
+    const value = valueInput.value;
+    if (!key) { configErrorText = '请输入新配置键'; renderConfig(); return; }
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      configErrorText = `非法配置键: ${key}`;
+      renderConfig();
+      return;
+    }
+    if (configDrafts[key] || configNewRows.some(r => r.key.trim() === key)) {
+      configErrorText = `配置键重复: ${key}`;
+      renderConfig();
+      return;
+    }
+    configErrorText = '';
+    configNewRows.push({ key, value });
+    keyInput.value = '';
+    valueInput.value = '';
+    renderConfig();
+  });
+  $('config-save-btn').addEventListener('click', async () => {
+    const file = activeConfigFile();
+    if (!file) { configErrorText = '配置未加载'; renderConfig(); return; }
+    if (!isConfigDirty()) { configErrorText = '没有需要保存的修改'; renderConfig(); return; }
+    const updates = {};
+    const unset = [];
+    const existingKeys = new Set();
+    for (const e of Object.values(configDrafts)) {
+      existingKeys.add(e.key);
+      if (e.unset) { unset.push(e.key); continue; }
+      if (e.secret) {
+        if (e.pendingSecret !== '') updates[e.key] = e.pendingSecret;
+      } else if (e.value !== e.original) {
+        updates[e.key] = e.value;
+      }
+    }
+    for (const row of configNewRows) {
+      const key = row.key.trim();
+      if (!key && row.value === '') continue;
+      if (!key) { configErrorText = '新增配置项缺少键名'; renderConfig(); return; }
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+        configErrorText = `非法配置键: ${key}`;
+        renderConfig();
+        return;
+      }
+      if (existingKeys.has(key)) {
+        configErrorText = `配置键重复: ${key}`;
+        renderConfig();
+        return;
+      }
+      existingKeys.add(key);
+      updates[key] = row.value;
+    }
+    if (!Object.keys(updates).length && !unset.length) {
+      configErrorText = '没有需要保存的修改';
+      renderConfig();
+      return;
+    }
+    const action = `更新 ${Object.keys(updates).length} 项${unset.length ? `、删除 ${unset.length} 项` : ''}`;
+    if (!window.confirm(`确认保存 ${file.label}（${action}）？`)) return;
+    configErrorText = '';
+    configNotice = '';
+    try {
+      const r = await api('/api/config/env', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          file: file.id, expected_mtime_ms: file.mtime_ms, updates, unset,
+        }),
+      });
+      const idx = configFiles.findIndex(f => f.id === file.id);
+      const updated = {
+        id: file.id, label: file.label, exists: r.exists,
+        mtime_ms: r.mtime_ms, entries: r.entries || [],
+      };
+      if (idx >= 0) configFiles[idx] = updated;
+      configNotice = r.restartRequired === 'monitor'
+        ? '已保存到 monitor/.env，需重启监控进程生效；若修改了 MONITOR_TOKEN，重启后需用新令牌重新登录。'
+        : '已保存到 server/.env，需重启主项目生效：可前往「项目部署」执行一键启动（或按现有部署流程重启）。';
+      resetConfigDrafts();
+      renderConfig();
+    } catch (e) {
+      if (e.message === 'unauthorized') return;
+      configErrorText = e.message || '保存失败';
+      renderConfig();
+    }
+  });
+
   function switchTab(tab) {
     activeTab = tab;
     $('overview-view').hidden = tab !== 'overview';
     $('logs-view').hidden = tab !== 'logs';
+    $('deploy-view').hidden = tab !== 'deploy';
+    $('config-view').hidden = tab !== 'config';
     $('tab-overview').classList.toggle('active', tab === 'overview');
     $('tab-logs').classList.toggle('active', tab === 'logs');
-    if (tab === 'overview') { startOverview(); stopLog(); }
-    else { stopOverview(); startLog(); }
+    $('tab-deploy').classList.toggle('active', tab === 'deploy');
+    $('tab-config').classList.toggle('active', tab === 'config');
+    stopOverview();
+    stopLog();
+    stopDeploy();
+    if (tab === 'overview') startOverview();
+    else if (tab === 'logs') startLog();
+    else if (tab === 'deploy') startDeploy();
+    else if (tab === 'config') void loadConfigEnv();
   }
   $('tab-overview').addEventListener('click', () => switchTab('overview'));
   $('tab-logs').addEventListener('click', () => switchTab('logs'));
+  $('tab-deploy').addEventListener('click', () => switchTab('deploy'));
+  $('tab-config').addEventListener('click', () => switchTab('config'));
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { stopOverview(); stopLog(); }
+    if (document.hidden) { stopOverview(); stopLog(); stopDeploy(); }
     else if (token) {
-      if (activeTab === 'overview') startOverview(); else startLog();
+      if (activeTab === 'overview') startOverview();
+      else if (activeTab === 'logs') startLog();
+      else if (activeTab === 'deploy') startDeploy();
     }
   });
 

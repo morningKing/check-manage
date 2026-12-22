@@ -115,3 +115,32 @@ def test_relative_stack_env_file_server_path_resolves_against_deploy_root(tmp_pa
                            'MONITOR_STACK_ENV_FILE': 'server/.env'}, monitor_dir=mon)
     assert cfg.stack_env_file == (server / '.env').resolve()
     assert cfg.stack.proxy_port == 18082
+
+
+def test_monitor_env_file_override_and_deploy_flags(tmp_path):
+    root = tmp_path / 'repo'
+    mon = root / 'monitor'
+    alt = mon / 'alt.env'
+    _write(alt, 'MONITOR_PORT=18099\nDEPLOY_ENABLED=0\nDEPLOY_UPLOAD_MAX_MB=50\n'
+                'DEPLOY_DIST_MAX_UNCOMPRESSED_MB=80\nDEPLOY_DIST_MAX_FILES=120\n'
+                'DEPLOY_GIT_TIMEOUT_SEC=45\n')
+    cfg = load_config(env={'MONITOR_TOKEN': 'M' * 32, 'MONITOR_DEPLOY_ROOT': str(root),
+                           'MONITOR_ENV_FILE': str(alt)}, monitor_dir=mon)
+    assert cfg.monitor_env_file == alt.resolve()
+    assert cfg.port == 18099
+    assert cfg.deploy_enabled is False
+    assert cfg.deploy_upload_max_mb == 50
+    assert cfg.deploy_dist_max_uncompressed_mb == 80
+    assert cfg.deploy_dist_max_files == 120
+    assert cfg.deploy_git_timeout_sec == 45
+
+    # 默认值：功能默认开启/上限默认 200/500/5000/120；非法数值回退/钳制
+    cfg2 = load_config(env={'MONITOR_TOKEN': 'N' * 32, 'MONITOR_DEPLOY_ROOT': str(root),
+                            'DEPLOY_UPLOAD_MAX_MB': 'abc', 'DEPLOY_DIST_MAX_FILES': '-5',
+                            'DEPLOY_GIT_TIMEOUT_SEC': '1'}, monitor_dir=mon)
+    assert cfg2.monitor_env_file == (mon / '.env').resolve()
+    assert cfg2.deploy_enabled is True
+    assert cfg2.deploy_upload_max_mb == 200
+    assert cfg2.deploy_dist_max_uncompressed_mb == 500
+    assert cfg2.deploy_dist_max_files == 1
+    assert cfg2.deploy_git_timeout_sec == 5
