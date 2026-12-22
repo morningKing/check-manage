@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -18,6 +18,44 @@ LOG_FILE_NAMES = {
     'proxy-openapi': 'proxy-openapi.log',
 }
 _PLACEHOLDER_TOKENS = {'change-me', 'changeme', 'your-token-here', 'monitor-token'}
+
+FIXED_HISTORY_METRICS = frozenset({
+    'host.cpu_pct', 'host.mem_available_pct', 'host.swap_pct',
+    'host.net_sent_bps', 'host.net_recv_bps',
+    'db.ping_ms', 'db.connections',
+    'batch.pending', 'batch.running', 'batch.failed_1h', 'batch.needs_review',
+    'batch.attempts_running', 'batch.outbox_pending', 'batch.outbox_failed',
+    'batch.lease_age_sec',
+    'runtime.sse_active', 'runtime.hub_count', 'runtime.threads_total',
+})
+SERVICE_METRIC_KEYS = ('proxy', 'backend', 'openapi', 'mcp', 'opencode')
+PROC_METRIC_ROLES = ('proxy', 'backend', 'openapi', 'mcp', 'opencode',
+                     'suggest-editor', 'postgres')
+_PROC_METRIC_SUFFIXES = ('threads', 'rss_mb', 'cpu_pct')
+
+
+def known_history_metrics(cfg, snapshot: dict | None = None) -> set[str]:
+    """已知可查询历史指标白名单（固定标量 + 配置/最新快照生成的动态名称）。"""
+    out: set[str] = set(FIXED_HISTORY_METRICS)
+    for key in SERVICE_METRIC_KEYS:
+        out.add(f'svc.{key}.latency_ms')
+    for role in PROC_METRIC_ROLES:
+        for suffix in _PROC_METRIC_SUFFIXES:
+            out.add(f'proc.{role}.{suffix}')
+    for letter in 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz':
+        out.add(f'disk.{letter}.free_pct')
+    host = (snapshot or {}).get('host') if isinstance(snapshot, dict) else {}
+    for disk in (host or {}).get('disks') or []:
+        dev = str((disk or {}).get('device') or '').strip()
+        if dev:
+            out.add(f'disk.{dev}.free_pct')
+    try:
+        drive = Path(cfg.deploy_root).drive.rstrip(':')
+        if drive:
+            out.add(f'disk.{drive}.free_pct')
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
 
 @dataclass(frozen=True)
@@ -53,7 +91,7 @@ class StackConfig:
     db_port: int
     db_name: str
     db_user: str
-    db_password: str
+    db_password: str = field(repr=False)
     chat_log_path: str
     log_files: dict[str, str]
     log_labels: dict[str, str]
@@ -66,7 +104,7 @@ class StackConfig:
 class MonitorConfig:
     host: str
     port: int
-    token: str
+    token: str = field(repr=False)
     db_path: Path
     deploy_root: Path
     stack_env_file: Path
@@ -121,7 +159,7 @@ def _parse_url_port(url: str, default_port: int) -> tuple[str, int]:
 
 
 def load_config(env: dict | None = None, monitor_dir: Path | None = None) -> MonitorConfig:
-    monitor_dir = Path(monitor_dir) if monitor_dir else Path(__file__).resolve().parent
+    monitor_dir = (Path(monitor_dir) if monitor_dir else Path(__file__).resolve().parent).expanduser().resolve()
     os_env = dict(os.environ if env is None else env)
     monitor_env = _read_dotenv(monitor_dir / '.env')
     # 测试/进程环境变量优先级：os_environ > monitor/.env > stack/.env > 默认
@@ -129,12 +167,19 @@ def load_config(env: dict | None = None, monitor_dir: Path | None = None) -> Mon
     deploy_root = Path(deploy_root_raw).expanduser().resolve()
     stack_env_file = Path(_get('MONITOR_STACK_ENV_FILE', monitor_env, os_env, {},
                                str(deploy_root / 'server' / '.env'))).expanduser()
+    if not stack_env_file.is_absolute():
+        # 相对路径先按 monitor/ 目录解析（.env.example 的 ../server/.env 即相对 monitor/），
+        # 再兼容相对部署根（server/.env）；避免依赖进程 cwd。
+        candidates = [(monitor_dir / stack_env_file).resolve(),
+                      (deploy_root / stack_env_file).resolve()]
+        stack_env_file = next((c for c in candidates if c.is_file()), candidates[0])
     stack_env = _read_dotenv(stack_env_file)
 
     token = _get('MONITOR_TOKEN', monitor_env, os_env, {}, '')
     normalized_token = token.strip().lower()
-    if len(token.encode('utf-8')) < 16 or any(p in normalized_token for p in _PLACEHOLDER_TOKENS):
-        raise ValueError('MONITOR_TOKEN 必须配置为长度 >=16 的非占位随机令牌（只从环境/密钥注入）')
+    if (token != token.strip() or len(token.encode('utf-8')) < 16
+            or any(p in normalized_token for p in _PLACEHOLDER_TOKENS)):
+        raise ValueError('MONITOR_TOKEN 必须配置为长度 >=16、无首尾空白的非占位随机令牌（只从环境/密钥注入）')
 
     host = _get('MONITOR_HOST', monitor_env, os_env, {}, '127.0.0.1')
     port = _int('MONITOR_PORT', monitor_env, os_env, {}, 8090)

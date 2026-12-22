@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import secrets
 import sys
 import time
@@ -14,14 +13,14 @@ from urllib.parse import parse_qs, urlsplit
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from monitor.config import LOG_FILE_NAMES, LOG_FILE_ORDER, load_config
+from monitor.config import (LOG_FILE_NAMES, LOG_FILE_ORDER, known_history_metrics,
+                            load_config)
 from monitor.log_tail import DEFAULT_LIMIT, MAX_LIMIT, read_tail
 from monitor.service import MonitorService
 from monitor.store import MonitorStore
 
 logger = logging.getLogger('monitor')
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
-_METRIC_RE = re.compile(r'^(host|disk|svc|db|batch|runtime|proc)\.[A-Za-z0-9_.-]+$')
 _STATIC_FILES = {'/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css'}
 
 
@@ -31,9 +30,18 @@ def check_token(header: str | None, x_token: str | None, expected: str) -> bool:
     supplied = ''
     if header and header.startswith('Bearer '):
         supplied = header[7:].strip()
-    elif x_token:
+    if not supplied and x_token:
+        # Authorization 非 Bearer（或 Bearer 为空）时仍回退到 X-Monitor-Token
         supplied = x_token.strip()
-    return bool(supplied) and secrets.compare_digest(supplied, expected)
+    if not supplied:
+        return False
+    try:
+        # HTTP 头按 latin-1 解码，可能含非 ASCII 字符；统一按 UTF-8 字节比较，
+        # 避免 secrets.compare_digest(str, str) 对非 ASCII 抛 TypeError。
+        return secrets.compare_digest(supplied.encode('utf-8', 'surrogateescape'),
+                                      expected.encode('utf-8', 'surrogateescape'))
+    except (TypeError, UnicodeError):
+        return False
 
 
 def log_files_payload(cfg) -> dict:
@@ -120,8 +128,13 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
                 metrics = [m.strip() for m in (query.get('metrics') or [''])[0].split(',') if m.strip()]
                 if not metrics or len(metrics) > 8:
                     return self._error(400, 'metrics 1..8 个')
+                try:
+                    snapshot = self._service().latest_overview()
+                except Exception:  # noqa: BLE001
+                    snapshot = None
+                allowed = known_history_metrics(self._cfg(), snapshot)
                 for metric in metrics:
-                    if len(metric) > 80 or not _METRIC_RE.match(metric):
+                    if len(metric) > 80 or metric not in allowed:
                         return self._error(400, f'非法 metric: {metric}')
                 range_key = (query.get('range') or ['15m'])[0]
                 try:

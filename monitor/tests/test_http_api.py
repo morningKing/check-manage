@@ -1,8 +1,10 @@
+import http.client
 import json
 import threading
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 
 from monitor.config import Thresholds, StackConfig, MonitorConfig
 from monitor.server import create_server, check_token, log_files_payload
@@ -80,11 +82,47 @@ def _get(url, token=None):
         return e.code, e.headers, e.read()
 
 
+def _get_raw(base, path, headers):
+    parts = urlsplit(base)
+    conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=3)
+    try:
+        conn.request('GET', path, headers=headers)
+        resp = conn.getresponse()
+        return resp.status, resp.read()
+    finally:
+        conn.close()
+
+
 def test_token_helper():
     assert check_token('Bearer ' + 'A' * 32, None, 'A' * 32)
     assert check_token(None, 'A' * 32, 'A' * 32)
     assert not check_token('Bearer wrong', None, 'A' * 32)
     assert not check_token(None, None, 'A' * 32)
+    # 非 Bearer Authorization 仍允许 X-Monitor-Token 生效
+    assert check_token('Basic abc', 'A' * 32, 'A' * 32)
+    assert check_token('Bearer ', 'A' * 32, 'A' * 32)
+    # 非 ASCII 头不抛 TypeError，按不匹配处理
+    assert not check_token('Bearer ' + 'é' * 32, None, 'A' * 32)
+    assert not check_token(None, 'é' * 32, 'A' * 32)
+    assert not check_token('Bearer x', None, '')
+
+
+def test_non_ascii_authorization_returns_401_json(tmp_path):
+    cfg = _cfg(tmp_path)
+    with _running(cfg) as (base, _):
+        status, body = _get_raw(base, '/api/overview',
+                                {'Authorization': 'Bearer ' + 'é' * 32})
+        assert status == 401
+        assert json.loads(body) == {'error': 'unauthorized'}
+        # Authorization 非 Bearer 时仍接受 X-Monitor-Token
+        status, body = _get_raw(base, '/api/overview', {
+            'Authorization': 'Basic abc',
+            'X-Monitor-Token': 'A' * 32,
+        })
+        assert status == 200
+        assert json.loads(body)['host']['cpu_pct'] == 20.0
+        status, _ = _get_raw(base, '/api/overview', {'X-Monitor-Token': 'wrong'})
+        assert status == 401
 
 
 def test_static_health_auth_and_overview(tmp_path):
@@ -124,3 +162,39 @@ def test_history_and_log_api(tmp_path):
         status, _, _ = _get(base + '/api/logs/tail?file=chat&limit=0', 'A' * 32)
         assert status == 400
         assert log_files_payload(cfg)['files'][0]['name'] == 'chat'
+
+
+def test_history_whitelist_and_api_edges(tmp_path):
+    cfg = _cfg(tmp_path)
+    with _running(cfg) as (base, _):
+        # 未知 metric 不再静默 200 空数组
+        status, _, body = _get(base + '/api/history?metrics=host.bogus&range=1h', 'A' * 32)
+        assert status == 400 and b'host.bogus' in body
+        status, _, _ = _get(base + '/api/history?metrics=unknown.metric&range=1h', 'A' * 32)
+        assert status == 400
+        # 已知固定/动态 metric 通过（含单字母盘符与 proc/svc 生成项）
+        for metric in ('host.cpu_pct', 'disk.C.free_pct', 'svc.proxy.latency_ms',
+                       'proc.backend.rss_mb', 'batch.running', 'runtime.threads_total'):
+            status, _, body = _get(base + f'/api/history?metrics={metric}&range=1h', 'A' * 32)
+            assert status == 200, metric
+            assert metric in json.loads(body)['series']
+        status, _, _ = _get(base + '/api/history?metrics=host.cpu_pct&range=bogus', 'A' * 32)
+        assert status == 400
+        status, _, _ = _get(base + '/api/history?metrics=' + ','.join(['host.cpu_pct'] * 9), 'A' * 32)
+        assert status == 400
+        # X-Monitor-Token 访问
+        status, _ = _get_raw(base, '/api/history?metrics=host.cpu_pct&range=1h',
+                             {'X-Monitor-Token': 'A' * 32})
+        assert status == 200
+        # logs/tail 参数边界
+        status, _, _ = _get(base + '/api/logs/tail?file=chat&offset=-2&limit=10', 'A' * 32)
+        assert status == 400
+        status, _, _ = _get(base + '/api/logs/tail?file=chat&offset=0&limit=501', 'A' * 32)
+        assert status == 400
+        status, _, _ = _get(base + '/api/logs/tail?file=chat&offset=-1&limit=500', 'A' * 32)
+        assert status == 200
+        # 未知 /api/* 鉴权后 404
+        status, _, _ = _get(base + '/api/does-not-exist', 'A' * 32)
+        assert status == 404
+        status, _, _ = _get(base + '/api/does-not-exist')
+        assert status == 401
