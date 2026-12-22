@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import dotenv_values
 
@@ -194,6 +194,28 @@ def _parse_url_port(url: str, default_port: int) -> tuple[str, int]:
     return (parts.hostname or '127.0.0.1'), (parts.port or default_port)
 
 
+def _override_url_port(url: str, raw_port: str) -> str:
+    """Apply a valid OPENCODE_PORT override to the URL's port (keeps host/path)."""
+    text = str(raw_port or '').strip()
+    if not text:
+        return url
+    try:
+        port = int(text)
+    except ValueError:
+        return url
+    if not 1 <= port <= 65535:
+        return url
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    host = parts.hostname or '127.0.0.1'
+    if ':' in host and not host.startswith('['):
+        host = f'[{host}]'
+    return urlunsplit((parts.scheme or 'http', f'{host}:{port}',
+                       parts.path, parts.query, parts.fragment))
+
+
 def load_config(env: dict | None = None, monitor_dir: Path | None = None) -> MonitorConfig:
     monitor_dir = (Path(monitor_dir) if monitor_dir else Path(__file__).resolve().parent).expanduser().resolve()
     os_env = dict(os.environ if env is None else env)
@@ -246,6 +268,8 @@ def load_config(env: dict | None = None, monitor_dir: Path | None = None) -> Mon
                           'http://127.0.0.1:3003/health')
     opencode_base_url = _get('OPENCODE_BASE_URL', monitor_env, os_env, stack_env,
                              'http://127.0.0.1:4096').rstrip('/')
+    opencode_port = _get('OPENCODE_PORT', monitor_env, os_env, stack_env, '')
+    opencode_base_url = _override_url_port(opencode_base_url, opencode_port).rstrip('/')
     db_host = _get('DB_HOST', monitor_env, os_env, stack_env, 'localhost')
     db_port = _int('DB_PORT', monitor_env, os_env, stack_env, 5432)
     db_name = _get('DB_NAME', monitor_env, os_env, stack_env, 'casemanage')

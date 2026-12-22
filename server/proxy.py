@@ -67,7 +67,7 @@ DIST_DIR = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', 'dist'
 #     restores the old probe-and-warn-only behavior). It holds provider API
 #     keys in its own global config (~/.config/opencode), which we never touch.
 MCP_HEALTH_URL = os.environ.get('MCP_HEALTH_URL', 'http://127.0.0.1:3003/health')
-OPENCODE_BASE_URL = os.environ.get('OPENCODE_BASE_URL', 'http://127.0.0.1:4096')
+OPENCODE_BASE_URL = opencode_launch.effective_base_url()
 
 # Managed subprocesses log here (NOT /dev/null) so a failed start leaves a
 # diagnosable trace. .gitignore already excludes *.log.
@@ -1697,7 +1697,7 @@ def main():
         if oc_proc is None:
             print(f'       [WARN] OpenCode not reachable at {OPENCODE_BASE_URL} and '
                   'OPENCODE_AUTOSTART is disabled; AI chat needs it '
-                  '(run: opencode serve)', flush=True)
+                  f'(run: {opencode_launch.serve_cmd_display()})', flush=True)
         elif wait_for_opencode(OPENCODE_BASE_URL):
             procs.append(oc_proc)
             print(f'       OpenCode started ({OPENCODE_BASE_URL}, '

@@ -144,3 +144,25 @@ def test_monitor_env_file_override_and_deploy_flags(tmp_path):
     assert cfg2.deploy_dist_max_uncompressed_mb == 500
     assert cfg2.deploy_dist_max_files == 1
     assert cfg2.deploy_git_timeout_sec == 5
+
+
+def test_opencode_probe_url_follows_opencode_port(tmp_path):
+    root = tmp_path / 'repo'
+    mon = root / 'monitor'
+    server = root / 'server'
+    _write(server / '.env',
+           'OPENCODE_BASE_URL=http://127.0.0.1:4096\nOPENCODE_PORT=4599\n')
+    cfg = load_config(env={'MONITOR_TOKEN': 'P' * 32, 'MONITOR_DEPLOY_ROOT': str(root)},
+                      monitor_dir=mon)
+    assert cfg.stack.opencode_base_url == 'http://127.0.0.1:4599'
+    # 未设 OPENCODE_PORT 时沿用 URL 端口
+    _write(server / '.env', 'OPENCODE_BASE_URL=http://127.0.0.1:4601\n')
+    cfg2 = load_config(env={'MONITOR_TOKEN': 'Q' * 32, 'MONITOR_DEPLOY_ROOT': str(root)},
+                       monitor_dir=mon)
+    assert cfg2.stack.opencode_base_url == 'http://127.0.0.1:4601'
+    # 非法 OPENCODE_PORT 忽略，不回退到错误端口
+    _write(server / '.env',
+           'OPENCODE_BASE_URL=http://127.0.0.1:4602\nOPENCODE_PORT=bad\n')
+    cfg3 = load_config(env={'MONITOR_TOKEN': 'R' * 32, 'MONITOR_DEPLOY_ROOT': str(root)},
+                       monitor_dir=mon)
+    assert cfg3.stack.opencode_base_url == 'http://127.0.0.1:4602'

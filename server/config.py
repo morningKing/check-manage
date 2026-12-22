@@ -3,6 +3,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from utils import opencode_launch
+
 # Load the per-deployment .env that sits next to this file (i.e. `server/.env`).
 # `override=False` keeps real environment variables (set by the shell, CI, or
 # docker-compose) winning over file contents — useful so prod can layer secrets
@@ -84,7 +86,8 @@ AI_WORKSPACE_ROOT     = os.getenv(
     'AI_WORKSPACE_ROOT',
     os.path.join(os.path.expanduser('~'), '.check-manage', 'ai-workspaces'),
 )
-OPENCODE_BASE_URL     = os.getenv('OPENCODE_BASE_URL', 'http://127.0.0.1:4096')
+OPENCODE_PORT         = opencode_launch.serve_port()
+OPENCODE_BASE_URL     = opencode_launch.effective_base_url()
 MCP_SERVER_URL        = os.getenv('MCP_SERVER_URL',    'http://127.0.0.1:3003')
 AI_SESSION_TTL_HOURS  = _to_int(os.getenv('AI_SESSION_TTL_HOURS'), 24)
 # 历史会话自动归档：非置顶会话超过该天数未使用，即归入侧栏「历史会话」系统

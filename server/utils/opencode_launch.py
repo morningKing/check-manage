@@ -17,12 +17,21 @@ Config (server/.env or environment):
   OPENCODE_AUTOSTART  proxy.py: start serve automatically when it's not
                       reachable at startup. Default on; '0' restores the old
                       probe-and-warn-only behavior.
+  OPENCODE_PORT       Managed V1 serve listen port. Wins over the port in
+                      OPENCODE_BASE_URL when set; otherwise OPENCODE_BASE_URL's
+                      port is used (fallback 4096). The effective base URL,
+                      health probes, clients, ownership checks and cleanup
+                      scripts all follow this same effective port.
+  OPENCODE_BASE_URL   Platform-side base URL for V1 serve (default
+                      http://127.0.0.1:4096).
 """
 
 import os
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 DEFAULT_BIN = 'opencode'
+DEFAULT_PORT = 4096
 
 # Mirrors config.OPENCODE_GLOBAL_DIR's fallback (duplicated here because this
 # module is deliberately zero-dependency — proxy.py and the Flask side must
@@ -46,16 +55,74 @@ def serve_cwd() -> str:
         or os.path.expanduser('~')
 
 
+def _parse_valid_port(raw) -> int | None:
+    text = str(raw or '').strip()
+    if not text:
+        return None
+    try:
+        port = int(text)
+    except (TypeError, ValueError):
+        return None
+    return port if 1 <= port <= 65535 else None
+
+
+def serve_port() -> int:
+    """Effective V1 `opencode serve` / client port.
+
+    Precedence: OPENCODE_PORT (explicit override) -> port in
+    OPENCODE_BASE_URL -> DEFAULT_PORT (4096). Invalid OPENCODE_PORT is
+    ignored so a typo falls back to the URL port instead of binding a
+    surprising port.
+    """
+    explicit = _parse_valid_port(os.environ.get('OPENCODE_PORT'))
+    if explicit is not None:
+        return explicit
+    raw_url = (os.environ.get('OPENCODE_BASE_URL') or '').strip()
+    if raw_url:
+        try:
+            port = urlsplit(raw_url).port
+        except ValueError:
+            port = None
+        if port is not None and 1 <= port <= 65535:
+            return port
+    return DEFAULT_PORT
+
+
+def effective_base_url() -> str:
+    """Platform-facing V1 base URL with OPENCODE_PORT override applied.
+
+    When OPENCODE_PORT is unset the configured OPENCODE_BASE_URL is returned
+    verbatim; when set, only its port is replaced (scheme/host/path kept), so
+    clients and the managed serve process can never drift onto different
+    ports. A custom OPENCODE_SERVE_CMD still owns its own launch args.
+    """
+    raw_url = (os.environ.get('OPENCODE_BASE_URL') or '').strip()
+    base = raw_url or f'http://127.0.0.1:{DEFAULT_PORT}'
+    explicit = _parse_valid_port(os.environ.get('OPENCODE_PORT'))
+    if explicit is None:
+        return base
+    try:
+        parts = urlsplit(base)
+    except ValueError:
+        return base
+    host = parts.hostname or '127.0.0.1'
+    if ':' in host and not host.startswith('['):
+        host = f'[{host}]'
+    return urlunsplit((parts.scheme or 'http', f'{host}:{explicit}',
+                       parts.path, parts.query, parts.fragment))
+
+
 def serve_launch() -> tuple[list[str] | str, bool]:
     """Return (target, use_shell) for subprocess.Popen.
 
     argv form by default (safe for paths containing spaces); the raw string +
     shell only when OPENCODE_SERVE_CMD explicitly overrides the whole command.
+    The managed argv always pins `--port` from serve_port().
     """
     override = (os.environ.get('OPENCODE_SERVE_CMD', '') or '').strip()
     if override:
         return override, True
-    return [opencode_bin(), 'serve'], False
+    return [opencode_bin(), 'serve', '--port', str(serve_port())], False
 
 
 def serve_cmd_display() -> str:

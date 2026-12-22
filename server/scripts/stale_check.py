@@ -53,6 +53,7 @@ except Exception:  # noqa: BLE001 —— 缺 dotenv 时按进程环境继续
     pass
 
 from utils import opencode_ownership  # noqa: E402
+from utils import opencode_launch  # noqa: E402
 from utils.opencode_global import serve_listener_pids  # noqa: E402
 
 SERVER_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -76,7 +77,7 @@ def _port(url: str, default: int) -> int:
 
 
 BACKEND_URL = _env('BACKEND_URL', 'http://127.0.0.1:3001')
-OPENCODE_URL = _env('OPENCODE_BASE_URL', 'http://127.0.0.1:4096')
+OPENCODE_URL = opencode_launch.effective_base_url()
 MCP_HEALTH_URL = _env('MCP_HEALTH_URL', 'http://127.0.0.1:3003/health')
 PROXY_PORT = int(_env('PROXY_PORT', '8080') or 8080)
 FLASK_PORT = int(_env('FLASK_PORT', '3002') or 3002)
