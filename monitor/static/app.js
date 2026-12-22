@@ -25,6 +25,8 @@
   async function api(path) {
     const res = await fetch(path, { headers: { Authorization: `Bearer ${token}` } });
     if (res.status === 401) {
+      token = '';
+      localStorage.removeItem(TOKEN_KEY);
       showLogin('令牌无效或已失效');
       throw new Error('unauthorized');
     }
@@ -44,8 +46,13 @@
   function showApp() {
     $('login-view').hidden = true;
     $('app-view').hidden = false;
-    startOverview();
-    if (activeTab === 'logs') startLog();
+    if (activeTab === 'logs') {
+      stopOverview();
+      startLog();
+    } else {
+      stopLog();
+      startOverview();
+    }
   }
 
   $('token-submit').addEventListener('click', async () => {
@@ -253,7 +260,9 @@
   function renderLogPane() {
     const pane = $('log-pane');
     const kw = $('log-filter').value.trim().toLowerCase();
+    const prevScrollTop = pane.scrollTop;
     const nearBottom = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 24;
+    const pinned = $('log-autoscroll').checked && nearBottom;
     pane.innerHTML = '';
     if (logTrimmed) {
       const m = document.createElement('div');
@@ -268,7 +277,8 @@
       div.textContent = e.text;
       pane.appendChild(div);
     }
-    if ($('log-autoscroll').checked && nearBottom) pane.scrollTop = pane.scrollHeight;
+    if (pinned) pane.scrollTop = pane.scrollHeight;
+    else pane.scrollTop = prevScrollTop;
     $('log-status').textContent = logStatusText();
   }
   async function refreshLogFiles() {
@@ -397,8 +407,8 @@
     try {
       await api('/api/overview');
       showApp();
-    } catch {
-      showLogin();
+    } catch (e) {
+      if (e.message !== 'unauthorized') showLogin('无法连接监控服务');
     }
   }
   boot();
