@@ -204,6 +204,7 @@ test('项目部署 + 环境配置修改器真实链路', async ({ page }) => {
       MONITOR_ENV_FILE: monitorEnv,
       MONITOR_STACK_ENV_FILE: serverEnv,
       DEPLOY_ENABLED: '1',
+      AUTOHEAL_ENABLED: '0',
       MONITOR_SAMPLE_INTERVAL_SEC: '2',
       MONITOR_PERSIST_INTERVAL_SEC: '5',
       MONITOR_DB_SAMPLE_INTERVAL_SEC: '5',

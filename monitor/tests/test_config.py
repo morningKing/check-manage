@@ -182,3 +182,64 @@ def test_opencode_probe_url_follows_opencode_port(tmp_path):
     cfg3 = load_config(env={'MONITOR_TOKEN': 'R' * 32, 'MONITOR_DEPLOY_ROOT': str(root)},
                        monitor_dir=mon)
     assert cfg3.stack.opencode_base_url == 'http://127.0.0.1:4602'
+
+
+def test_autoheal_defaults_and_env_overrides(tmp_path):
+    root = tmp_path / 'repo'
+    mon = root / 'monitor'
+    server = root / 'server'
+    _write(server / '.env', 'BACKEND_WATCHDOG_INTERVAL_SEC=3\n')
+    cfg = load_config(env={'MONITOR_TOKEN': 'A' * 32, 'MONITOR_DEPLOY_ROOT': str(root)},
+                      monitor_dir=mon)
+    assert cfg.autoheal_enabled is True
+    assert cfg.autoheal_missing_threshold == 3
+    assert cfg.autoheal_cooldown_sec == 30.0
+    assert cfg.autoheal_max_backoff_sec == 300.0
+    assert cfg.autoheal_stable_sec == 60.0
+    assert cfg.autoheal_action_timeout_sec == 120.0
+    assert cfg.autoheal_roles == ('proxy', 'backend', 'openapi', 'mcp', 'opencode')
+    assert cfg.stack.backend_watchdog_enabled is True
+
+    _write(server / '.env', 'BACKEND_WATCHDOG_INTERVAL_SEC=0\n')
+    cfg_wd_off = load_config(env={'MONITOR_TOKEN': 'A' * 32, 'MONITOR_DEPLOY_ROOT': str(root)},
+                             monitor_dir=mon)
+    assert cfg_wd_off.stack.backend_watchdog_enabled is False
+
+    _write(mon / '.env',
+           'AUTOHEAL_ENABLED=0\n'
+           'AUTOHEAL_MISSING_THRESHOLD=5\n'
+           'AUTOHEAL_COOLDOWN_SEC=12\n'
+           'AUTOHEAL_MAX_BACKOFF_SEC=90\n'
+           'AUTOHEAL_STABLE_SEC=15\n'
+           'AUTOHEAL_ACTION_TIMEOUT_SEC=45\n')
+    cfg2 = load_config(env={'MONITOR_TOKEN': 'A' * 32, 'MONITOR_DEPLOY_ROOT': str(root)},
+                       monitor_dir=mon)
+    assert cfg2.autoheal_enabled is False
+    assert cfg2.autoheal_missing_threshold == 5
+    assert cfg2.autoheal_cooldown_sec == 12.0
+    assert cfg2.autoheal_max_backoff_sec == 90.0
+    assert cfg2.autoheal_stable_sec == 15.0
+    assert cfg2.autoheal_action_timeout_sec == 45.0
+
+    # 非法阈值钳制：threshold 至少 1，max_backoff 不得小于 cooldown，timeout 至少 5
+    _write(mon / '.env',
+           'AUTOHEAL_MISSING_THRESHOLD=0\n'
+           'AUTOHEAL_COOLDOWN_SEC=100\n'
+           'AUTOHEAL_MAX_BACKOFF_SEC=10\n'
+           'AUTOHEAL_ACTION_TIMEOUT_SEC=1\n')
+    cfg3 = load_config(env={'MONITOR_TOKEN': 'A' * 32, 'MONITOR_DEPLOY_ROOT': str(root)},
+                       monitor_dir=mon)
+    assert cfg3.autoheal_missing_threshold == 1
+    assert cfg3.autoheal_cooldown_sec == 100.0
+    assert cfg3.autoheal_max_backoff_sec == 100.0
+    assert cfg3.autoheal_action_timeout_sec == 5.0
+
+    # AUTOHEAL_ROLES：白名单按默认顺序保序，未知项忽略
+    _write(mon / '.env', 'AUTOHEAL_ROLES=mcp,backend,bogus\n')
+    cfg4 = load_config(env={'MONITOR_TOKEN': 'A' * 32, 'MONITOR_DEPLOY_ROOT': str(root)},
+                       monitor_dir=mon)
+    assert cfg4.autoheal_roles == ('backend', 'mcp')
+    _write(mon / '.env', 'AUTOHEAL_ROLES=bogus\n')
+    cfg5 = load_config(env={'MONITOR_TOKEN': 'A' * 32, 'MONITOR_DEPLOY_ROOT': str(root)},
+                       monitor_dir=mon)
+    assert cfg5.autoheal_roles == ()

@@ -303,6 +303,9 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
                         # 监控进程自身配置仍由重启生效，不从 server 段覆盖）。
                         self.server.monitor_cfg = dataclasses.replace(
                             cfg, stack=svc_cfg.stack, thresholds=svc_cfg.thresholds)
+                        deploy_obj = self._deploy()
+                        if hasattr(deploy_obj, 'cfg'):
+                            deploy_obj.cfg = self.server.monitor_cfg
         if isinstance(updates, dict):
             logger.info('config env updated file=%s keys=%s unset=%s reloaded=%s',
                         file_id,
@@ -343,7 +346,9 @@ def create_server(cfg, service, deploy=None) -> ThreadingHTTPServer:
     server.daemon_threads = True
     server.monitor_cfg = cfg
     server.monitor_service = service
-    server.monitor_deploy = deploy if deploy is not None else DeployManager(cfg)
+    if deploy is None:
+        deploy = getattr(service, 'deploy', None) or DeployManager(cfg)
+    server.monitor_deploy = deploy
     return server
 
 
@@ -352,8 +357,9 @@ def main() -> None:
                         format='%(asctime)s %(levelname)s [%(name)s] %(message)s')
     cfg = load_config()
     store = MonitorStore(cfg.db_path)
-    service = MonitorService(cfg, store)
-    httpd = create_server(cfg, service)
+    deploy = DeployManager(cfg)
+    service = MonitorService(cfg, store, deploy=deploy)
+    httpd = create_server(cfg, service, deploy=deploy)
     service.start()
     logger.info('monitor listening on http://%s:%s (sampling %.1fs)',
                 cfg.host, cfg.port, cfg.sample_interval)

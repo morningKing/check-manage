@@ -204,3 +204,38 @@ def test_sampler_loop_error_surfaces_in_meta_redacted(tmp_path):
         assert ov['status'] == 'ok' and ov['alerts'] == []
     finally:
         svc.stop()
+
+
+def test_service_wires_autoheal_into_snapshot_and_overview(tmp_path, monkeypatch):
+    import dataclasses
+
+    class FakeHealer:
+        def __init__(self):
+            self.evals = []
+            self.updated = None
+
+        def evaluate(self, snapshot, now):
+            self.evals.append((snapshot, now))
+            return {'enabled': True, 'roles': {}, 'from': 'eval'}
+
+        def snapshot(self):
+            return {'enabled': True, 'roles': {}, 'from': 'snapshot'}
+
+        def update_config(self, new_cfg):
+            self.updated = new_cfg
+
+    cfg = _cfg(tmp_path)
+    healer = FakeHealer()
+    svc = MonitorService(cfg, MonitorStore(cfg.db_path), host=_Host(), processes=_Procs(),
+                         services=_Svcs(), database=_Db(), logs=_Logs(),
+                         now_fn=lambda: 1000.0, healer=healer)
+    monkeypatch.setattr('monitor.collectors.runtime.requests.get',
+                        lambda *a, **k: (_ for _ in ()).throw(OSError('down')))
+    snap = svc.sample_once()
+    assert snap['autoheal'] == {'enabled': True, 'roles': {}, 'from': 'eval'}
+    assert healer.evals and healer.evals[0][0]['processes']['roles']['proxy']['status'] == 'running'
+    assert svc.latest_overview()['autoheal']['from'] == 'snapshot'
+    new_cfg = dataclasses.replace(
+        cfg, stack=dataclasses.replace(cfg.stack, openapi_split=True))
+    assert svc.reload_stack_config(new_cfg) is True
+    assert healer.updated is svc.cfg

@@ -41,6 +41,7 @@ SERVICE_METRIC_KEYS = ('proxy', 'backend', 'openapi', 'mcp', 'opencode')
 PROC_METRIC_ROLES = ('proxy', 'backend', 'openapi', 'mcp', 'opencode',
                      'suggest-editor', 'postgres')
 _PROC_METRIC_SUFFIXES = ('threads', 'rss_mb', 'cpu_pct')
+AUTOHEAL_DEFAULT_ROLES = ('proxy', 'backend', 'openapi', 'mcp', 'opencode')
 
 
 def known_history_metrics(cfg, snapshot: dict | None = None) -> set[str]:
@@ -108,6 +109,7 @@ class StackConfig:
     workspace_root: str
     se_ws_port: int
     backend_threads: int
+    backend_watchdog_enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -132,6 +134,13 @@ class MonitorConfig:
     deploy_dist_max_uncompressed_mb: int = 500
     deploy_dist_max_files: int = 5000
     deploy_git_timeout_sec: int = 120
+    autoheal_enabled: bool = True
+    autoheal_missing_threshold: int = 3
+    autoheal_cooldown_sec: float = 30.0
+    autoheal_max_backoff_sec: float = 300.0
+    autoheal_stable_sec: float = 60.0
+    autoheal_action_timeout_sec: float = 120.0
+    autoheal_roles: tuple[str, ...] = AUTOHEAL_DEFAULT_ROLES
 
 
 def monitor_env_path(cfg) -> Path:
@@ -288,6 +297,7 @@ def load_config(env: dict | None = None, monitor_dir: Path | None = None) -> Mon
     se_ws_port = _int('SE_WS_PORT', monitor_env, os_env, stack_env, 3580)
     backend_threads = _int('BACKEND_THREADS', monitor_env, os_env, stack_env, 64)
     backend_threads_warn = _num('ALERT_BACKEND_THREADS_WARN', monitor_env, os_env, {}, backend_threads + 64)
+    backend_watchdog_interval = _num('BACKEND_WATCHDOG_INTERVAL_SEC', monitor_env, os_env, stack_env, 3)
     openapi_threads = _int('OPENAPI_THREADS', monitor_env, os_env, stack_env, 12)
     openapi_threads_warn = _num('ALERT_OPENAPI_THREADS_WARN', monitor_env, os_env, {},
                                 openapi_threads + 64)
@@ -320,7 +330,14 @@ def load_config(env: dict | None = None, monitor_dir: Path | None = None) -> Mon
         chat_log_path=chat_log, log_files=log_files, log_labels=log_labels,
         workspace_root=workspace_root, se_ws_port=se_ws_port,
         backend_threads=backend_threads,
+        backend_watchdog_enabled=backend_watchdog_interval > 0,
     )
+    autoheal_cooldown = max(0.0, _num('AUTOHEAL_COOLDOWN_SEC', monitor_env, os_env, {}, 30))
+    raw_autoheal_roles = _get('AUTOHEAL_ROLES', monitor_env, os_env, {}, '')
+    autoheal_roles = AUTOHEAL_DEFAULT_ROLES
+    if raw_autoheal_roles.strip():
+        wanted = {part.strip() for part in raw_autoheal_roles.split(',') if part.strip()}
+        autoheal_roles = tuple(r for r in AUTOHEAL_DEFAULT_ROLES if r in wanted)
     return MonitorConfig(
         host=host, port=port, token=token, db_path=db_path, deploy_root=deploy_root,
         stack_env_file=stack_env_file,
@@ -330,6 +347,17 @@ def load_config(env: dict | None = None, monitor_dir: Path | None = None) -> Mon
         deploy_dist_max_uncompressed_mb=_positive_int('DEPLOY_DIST_MAX_UNCOMPRESSED_MB', monitor_env, os_env, 500, 1, 8192),
         deploy_dist_max_files=_positive_int('DEPLOY_DIST_MAX_FILES', monitor_env, os_env, 5000, 1, 100000),
         deploy_git_timeout_sec=_positive_int('DEPLOY_GIT_TIMEOUT_SEC', monitor_env, os_env, 120, 5, 3600),
+        autoheal_enabled=_bool('AUTOHEAL_ENABLED', monitor_env, os_env, True),
+        autoheal_missing_threshold=max(1, _int('AUTOHEAL_MISSING_THRESHOLD', monitor_env, os_env, {}, 3)),
+        autoheal_cooldown_sec=autoheal_cooldown,
+        autoheal_max_backoff_sec=max(
+            autoheal_cooldown,
+            _num('AUTOHEAL_MAX_BACKOFF_SEC', monitor_env, os_env, {}, 300)),
+        autoheal_stable_sec=max(
+            0.0, _num('AUTOHEAL_STABLE_SEC', monitor_env, os_env, {}, 60)),
+        autoheal_action_timeout_sec=max(
+            5.0, _num('AUTOHEAL_ACTION_TIMEOUT_SEC', monitor_env, os_env, {}, 120)),
+        autoheal_roles=autoheal_roles,
         sample_interval=_num('MONITOR_SAMPLE_INTERVAL_SEC', monitor_env, os_env, {}, 3),
         persist_interval=_num('MONITOR_PERSIST_INTERVAL_SEC', monitor_env, os_env, {}, 15),
         db_interval=_num('MONITOR_DB_SAMPLE_INTERVAL_SEC', monitor_env, os_env, {}, 10),

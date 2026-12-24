@@ -131,6 +131,39 @@
     return `${item.status}${lat}`;
   }
 
+  function autohealSummaryText(ah) {
+    if (!ah) return '';
+    if (!ah.enabled) {
+      return `自动自愈：关闭${ah.disabledReason ? `（${ah.disabledReason}）` : ''}`;
+    }
+    return `自动自愈：开启 · 连续 ${ah.missingThreshold} 次缺失触发 · 冷却 ${ah.cooldownSec}s`;
+  }
+
+  function autohealRoleText(p, info, ah) {
+    if (!info) return '—';
+    if (info.healable === false) return info.note || '—';
+    if (info.inProgress) return '重启中…';
+    if (info.lastResult === 'failed') {
+      if (p && p.status === 'running') return '—';
+      const count = info.consecutiveFailures ? `(${info.consecutiveFailures})` : '';
+      return `重启失败${count}：${info.lastMessage || ''}`;
+    }
+    if (info.lastResult === 'ok' && info.lastSuccessAt != null) {
+      const t = new Date(info.lastSuccessAt).toLocaleTimeString();
+      return `已恢复 ${t}`;
+    }
+    if (p && p.status === 'missing') {
+      if (info.note) return info.note;
+      if (info.missingStreak > 0) {
+        return `缺失 ${info.missingStreak}/${ah ? ah.missingThreshold : '?'}`;
+      }
+    }
+    if (info.lastResult === 'skipped' && info.lastMessage) {
+      return `跳过：${info.lastMessage}`;
+    }
+    return info.note || '—';
+  }
+
   function metricDisplayName(metric) {
     const select = $('history-metric');
     if (select && select.options) {
@@ -481,6 +514,9 @@
     const tbody = $('process-table').querySelector('tbody');
     tbody.innerHTML = '';
     const roles = (data.processes || {}).roles || {};
+    const ah = data.autoheal || null;
+    const ahRoles = (ah && ah.roles) || {};
+    $('autoheal-summary').textContent = autohealSummaryText(ah);
     for (const [role, p] of Object.entries(roles)) {
       const tr = document.createElement('tr');
       tr.className = `proc-row ${p.status || ''}`;
@@ -493,6 +529,15 @@
         td.textContent = String(v);
         tr.appendChild(td);
       }
+      const info = ahRoles[role];
+      const healTd = document.createElement('td');
+      healTd.dataset.test = `proc-heal-${role}`;
+      if (info && info.inProgress) healTd.className = 'heal-progress';
+      else if (info && info.lastResult === 'failed') healTd.className = 'heal-failed';
+      else if (info && info.lastResult === 'ok') healTd.className = 'heal-ok';
+      healTd.textContent = autohealRoleText(p, info, ah);
+      if (info && info.lastMessage) healTd.title = info.lastMessage;
+      tr.appendChild(healTd);
       tbody.appendChild(tr);
     }
     const dbPanel = $('db-panel');

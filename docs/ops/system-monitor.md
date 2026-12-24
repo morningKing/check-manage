@@ -10,6 +10,13 @@
 ## 页面与功能
 
 - 总览：KPI、资源趋势（指标选择器 + 15m/1h/6h/24h/7d 范围，原生 SVG 折线，显示当前/最小/最大/最新点）、服务健康矩阵（状态/端口/延迟/详情，缺失进程红色高亮）；OpenAPI 独立进程（`OPENAPI_SPLIT=1`）纳入进程/服务/线程监控
+- 关键进程自动自愈（`AUTOHEAL_*`，默认开启，同时受 `DEPLOY_ENABLED=1` 约束）：
+  - 触发：仅处理「进程缺失」（psutil 角色扫描不到；不做 HTTP 健康检查/卡死检测）；连续 `AUTOHEAL_MISSING_THRESHOLD`（默认 3）次采样缺失才触发，动作在后台线程执行不阻塞采样；失败按 `AUTOHEAL_COOLDOWN_SEC * 2^(n-1)` 退避封顶 `AUTOHEAL_MAX_BACKOFF_SEC`，稳定运行 `AUTOHEAL_STABLE_SEC` 后重置；`AUTOHEAL_ROLES` 可限制参与角色
+  - 角色动作：`proxy` 缺失时执行与项目部署相同的 `bash start.sh --skip-build`（整栈拉起，期间其余角色等待不单独恢复）；`backend`/`openapi`/`mcp`/`opencode` 调用部署根下固定脚本 `server/scripts/recover_component.py <role>`（cwd=server）——backend/openapi/mcp 按 proxy 同款命令拉起并等待健康，opencode 走 `opencode_global.restart_serve()`（带所有权保护与健康等待），超时 `AUTOHEAL_ACTION_TIMEOUT_SEC`（默认 120s）
+  - 跳过/委派：`backend` 在 proxy 后端看门狗开启（`BACKEND_WATCHDOG_INTERVAL_SEC>0`，默认开）时交给看门狗、不重复拉起；`openapi` 仅 `OPENAPI_SPLIT=1` 时参与；`suggest-editor` 由 proxy reconcile 线程维护、`postgres` 为外部服务，均不接管
+  - 状态与可见性：`/api/overview` 返回 `autoheal`（enabled/disabledReason/missingThreshold/cooldownSec/roles 各角色 missingStreak、inProgress、lastResult、lastMessage、lastAttemptAt、lastSuccessAt、note）；页面进程表新增「自动自愈」列与标题摘要；消息脱敏（token/DB 密码）并截断
+  - 关闭方式：`monitor/.env` 设 `AUTOHEAL_ENABLED=0`（或只读模式 `DEPLOY_ENABLED=0`），重启监控生效；维护停服务前请先关闭，否则监控会按缺失自动拉起
+  - OpenAPI 路由恢复：proxy 侧 `openapi-reconcile` 线程在 `OPENAPI_SPLIT=1` 时每 5s 探活 `/healthz`，独立进程被自愈拉起后自动把路由态切回（此前拒连置 down 后需重启 proxy 才恢复）
 - OpenAPI 监控口径：进程表/历史指标 `proc.openapi.threads` 采集其实际 OS 线程数；`runtime.threads_total` 在 `OPENAPI_SPLIT=1` 时为主后端线程数 + OpenAPI 进程线程数（明细见 `runtime.threads.mainBackendTotal` / `runtime.threads.openapiProcessThreads`），拆分关闭时不并入；`runtime.openapi_threads` 可在趋势图查看；告警 `proc.openapi` / `svc.openapi`（仅拆分启用时）与 `runtime.openapi_threads`（阈值 `ALERT_OPENAPI_THREADS_WARN`，默认 `OPENAPI_THREADS + 64`）
 - 数据库与批任务：连接使用率（connections/max_connections）、active/idle/idle_in_transaction、批任务 needs_review/paused/attempts_running/failed_1h、租约心跳、outbox、表膨胀 Top5
 - 告警与异常日志：活动告警（首次/最近时间）、最近告警事件（`/api/alerts`）；最近异常日志可点击跳到「运行日志」对应来源并预填筛选关键字
@@ -28,6 +35,7 @@
 - 环境配置修改器写文件固定为 `server/.env` 与 `monitor/.env`（无用户路径参数），拒绝符号链接，原子写保留权限；敏感值不进入 GET/PUT 响应与日志
 - 部署根固定为 `MONITOR_DEPLOY_ROOT`（默认 monitor 上一级）；zip 解压禁止路径穿越/符号链接/越界，临时目录与备份均在部署根内清理
 - `DEPLOY_*` 限制项：`DEPLOY_UPLOAD_MAX_MB`(200)、`DEPLOY_DIST_MAX_UNCOMPRESSED_MB`(500)、`DEPLOY_DIST_MAX_FILES`(5000)、`DEPLOY_GIT_TIMEOUT_SEC`(120)
+- 自动自愈限制项：`AUTOHEAL_ENABLED`(1)、`AUTOHEAL_ROLES`(proxy/backend/openapi/mcp/opencode)、`AUTOHEAL_MISSING_THRESHOLD`(3)、`AUTOHEAL_COOLDOWN_SEC`(30)、`AUTOHEAL_MAX_BACKOFF_SEC`(300)、`AUTOHEAL_STABLE_SEC`(60)、`AUTOHEAL_ACTION_TIMEOUT_SEC`(120)；恢复脚本路径固定为 `<MONITOR_DEPLOY_ROOT>/server/scripts/recover_component.py`（无用户可控路径/角色白名单校验），子进程使用参数列表 `shell=False`；恢复脚本输出中的 token/DB 密码由监控脱敏后展示
 - `MONITOR_TOKEN` 长度 >=16 字节、拒绝首尾空白与占位值；比较按 UTF-8 字节执行，非 ASCII 请求头返回 401 JSON
 - 所有 `/api/*`（除 `/api/healthz`）需 `Authorization: Bearer <MONITOR_TOKEN>` 或 `X-Monitor-Token`
 - `/api/history` 仅接受已知指标白名单（固定标量 + 当前磁盘/服务/进程/配置派生名称），未知指标返回 400
@@ -40,8 +48,8 @@
 - 单测：`python -m pytest monitor/tests -q`
 - 真实链路 E2E：`npm run test:e2e:monitor`（`playwright.monitor.config.ts`，临时端口/SQLite/日志与 token env 注入，不依赖主后端）
 - 主 `playwright.config.ts` 已 `testIgnore` `e2e/monitor/**`；`npm run test:e2e` 不会尝试拉起监控
-- 关键页面 `data-test`：`history-metric`、`history-range`、`history-stats`、`history-chart`、`alert-events`、`recent-error-item`、`table-bloat`、`collector-errors`、`overview-meta`、`service-<key>`、`proc-row-<role>`；部署/配置页 `tab-deploy`、`tab-config`、`deploy-git-pull`、`deploy-dist-file`、`deploy-dist-upload`、`deploy-start`、`deploy-log`、`config-file-<id>`、`config-input`、`config-secret-input`、`config-save`、`config-restart-notice`
-- 单测覆盖 env_editor（解析/脱敏/校验/原子写/冲突/符号链接）、deploy（zip-slip/符号链接/限制/布局/回滚、真实 git 快进/脏工作区/non-ff/超时脱敏、一键启动与运行中防重）、HTTP ops API（鉴权/禁用/锁/脱敏/上传/启动）；E2E `system-monitor-ops.spec.ts` 覆盖真实配置保存、git pull、zip 上传替换与一键启动
+- 关键页面 `data-test`：`history-metric`、`history-range`、`history-stats`、`history-chart`、`alert-events`、`recent-error-item`、`table-bloat`、`collector-errors`、`overview-meta`、`service-<key>`、`proc-row-<role>`、`proc-heal-<role>`、`autoheal-summary`；部署/配置页 `tab-deploy`、`tab-config`、`deploy-git-pull`、`deploy-dist-file`、`deploy-dist-upload`、`deploy-start`、`deploy-log`、`config-file-<id>`、`config-input`、`config-secret-input`、`config-save`、`config-restart-notice`
+- 单测覆盖 env_editor（解析/脱敏/校验/原子写/冲突/符号链接）、deploy（zip-slip/符号链接/限制/布局/回滚、真实 git 快进/脏工作区/non-ff/超时脱敏、一键启动与运行中防重）、HTTP ops API（鉴权/禁用/锁/脱敏/上传/启动）、healer（缺失阈值/运行重置/proxy 整栈/角色白名单/看门狗与 split 跳过/失败退避/脱敏/恢复脚本调用）、`server/scripts/recover_component.py`（角色分派与失败路径）；E2E `system-monitor-ops.spec.ts` 覆盖真实配置保存、git pull、zip 上传替换与一键启动，`system-monitor-autoheal.spec.ts` 覆盖真实 monitor 自愈链路（缺失角色→拉起子进程→运行恢复、proxy 缺失→start.sh）
 
 ## 故障排查
 
