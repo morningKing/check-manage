@@ -286,8 +286,31 @@ def _mark_openapi_down() -> None:
     if now - _openapi_state['down_logged_at'] >= 60:
         _openapi_state['down_logged_at'] = now
         print(f'[ERROR] 对外 API 独立进程 {_openapi_url()} 拒连——/api/v1 的 AI 接口'
-              f'改由主后端承载（隔离失效，服务不中断）；重启 proxy 可恢复。'
+              f'改由主后端承载（隔离失效，服务不中断）；独立进程恢复后路由自动切回。'
               f'日志：{OPENAPI_LOG}', flush=True)
+
+
+_OPENAPI_RECONCILE_INTERVAL_S = 5.0
+
+
+def _openapi_reconcile_loop(*, interval=None, stop_event=None, probe=None, state=None):
+    """独立进程恢复后的路由自愈：周期探活，健康即把路由态置回 True。
+
+    只恢复路由态，不负责拉起进程（拉起由独立监控自愈/运维负责）。
+    """
+    interval = _OPENAPI_RECONCILE_INTERVAL_S if interval is None else interval
+    stop = stop_event if stop_event is not None else threading.Event()
+    target_state = _openapi_state if state is None else state
+    probe_fn = probe or (lambda: wait_for_openapi_backend(timeout=1))
+    while not stop.wait(interval):
+        try:
+            if not _openapi_split_enabled():
+                continue
+            if bool(probe_fn()) and not target_state.get('up'):
+                target_state['up'] = True
+                print('[OpenAPI] 独立进程已恢复，/api/v1 AI 接口路由切回独立进程', flush=True)
+        except Exception as exc:  # noqa: BLE001 —— reconcile 自身不能死
+            print(f'[OpenAPI] reconcile 异常（忽略，下一轮重试）：{exc}', flush=True)
 
 
 class ProxyHandler(SimpleHTTPRequestHandler):
@@ -833,12 +856,14 @@ def start_backend(*, append_log: bool = False):
     return proc
 
 
-def start_openapi_backend():
+def start_openapi_backend(*, append_log: bool = False):
     """Start the isolated Open API backend (server/openapi_app.py) as a subprocess.
 
     刻意不复用 start_backend：那边命令行里的 BACKEND_THREADS_DEFAULT 与
     env['BACKEND_THREADS'] 被两个单测按源码字面钉着，而且两个进程的入口模块、
     绑定地址（只绑回环）、线程数、DB 池上限都不同。
+
+    append_log=True 供自愈重启使用：保留上次崩溃日志并追加 respawn 分隔行。
     """
     server_dir = os.path.dirname(__file__)
     env = opencode_launch.child_env()
@@ -851,17 +876,24 @@ def start_openapi_backend():
     env['DB_POOL_MAXCONN'] = str(max(threads, _env_int(
         'OPENAPI_DB_POOL_MAXCONN', OPENAPI_DB_POOL_MAXCONN_DEFAULT)))
     # pathlib 形态写入（项目里 open(变量, 'w') 会被安全钩子拦）
-    log = Path(OPENAPI_LOG).open('w', encoding='utf-8', errors='replace')
-    return subprocess.Popen(
-        [sys.executable, '-c',
-         'import openapi_app; from waitress import serve; '
-         f'serve(openapi_app.app, host="127.0.0.1", port={_openapi_port()}, threads={threads})'],
-        cwd=server_dir,
-        env=env,
-        creationflags=_NO_WINDOW,
-        stdout=log,
-        stderr=subprocess.STDOUT,
-    )
+    log = Path(OPENAPI_LOG).open('a' if append_log else 'w',
+                                 encoding='utf-8', errors='replace')
+    if append_log:
+        log.write(f'\n===== openapi respawn ({time.strftime("%Y-%m-%d %H:%M:%S")}) =====\n')
+        log.flush()
+    try:
+        return subprocess.Popen(
+            [sys.executable, '-c',
+             'import openapi_app; from waitress import serve; '
+             f'serve(openapi_app.app, host="127.0.0.1", port={_openapi_port()}, threads={threads})'],
+            cwd=server_dir,
+            env=env,
+            creationflags=_NO_WINDOW,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+    finally:
+        log.close()
 
 
 def _read_tail(path, n=40):
@@ -948,27 +980,36 @@ def _mcp_python():
     return cand if os.path.isfile(cand) else sys.executable
 
 
-def start_mcp():
+def start_mcp(*, append_log: bool = False):
     """Start the standalone MCP server. Returns the process, or None if it can't
-    be located (the rest of the app still serves; only AI chat is degraded)."""
+    be located (the rest of the app still serves; only AI chat is degraded).
+
+    append_log=True 供自愈重启使用：保留上次崩溃日志并追加 respawn 分隔行。
+    """
     mcp_dir = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', 'mcp-server'))
     if not os.path.isfile(os.path.join(mcp_dir, 'main.py')):
         print(f'       [WARN] mcp-server not found at {mcp_dir}; AI chat disabled', flush=True)
         return None
-    log = open(MCP_LOG, 'w', encoding='utf-8', errors='replace')
+    log = Path(MCP_LOG).open('a' if append_log else 'w', encoding='utf-8', errors='replace')
+    if append_log:
+        log.write(f'\n===== mcp respawn ({time.strftime("%Y-%m-%d %H:%M:%S")}) =====\n')
+        log.flush()
     # 子进程端口必须跟随 MCP_HEALTH_URL（prestart 探针/指纹都认它），否则
     # MCP_HEALTH_URL 指了非默认端口时 spawn 落在 .env 默认 3003、proxy 却
     # 探测另一头——冒烟实锤的 spawn/探测漂移（2026-11-27）。
     env = opencode_launch.child_env()
     env['MCP_PORT'] = str(urlparse(MCP_HEALTH_URL).port or 3003)
-    proc = subprocess.Popen(
-        [_mcp_python(), 'main.py'],
-        cwd=mcp_dir,
-        env=env,
-        stdout=log,
-        stderr=subprocess.STDOUT,
-        creationflags=_NO_WINDOW,
-    )
+    try:
+        proc = subprocess.Popen(
+            [_mcp_python(), 'main.py'],
+            cwd=mcp_dir,
+            env=env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            creationflags=_NO_WINDOW,
+        )
+    finally:
+        log.close()
     return proc
 
 
@@ -1671,6 +1712,9 @@ def main():
         else:
             print(f'       [WARN] OpenAPI backend slow to respond; routed to main backend '
                   f'for now; see {OPENAPI_LOG}', flush=True)
+        # 独立进程退出后被监控自愈拉起：周期探活恢复路由态（不负责拉起进程）。
+        threading.Thread(target=_openapi_reconcile_loop, daemon=True,
+                         name='openapi-reconcile').start()
 
     # Start MCP server (AI chat capability provider)
     print('[2/5] Starting MCP server ...', flush=True)

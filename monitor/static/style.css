@@ -47,6 +47,9 @@ main { padding:16px 20px 40px; max-width:1600px; margin:0 auto; }
 .data-table { width:100%; border-collapse:collapse; font-size:12px; }
 .data-table th, .data-table td { padding:6px 8px; border-bottom:1px solid var(--line); text-align:left; }
 .data-table tr.proc-row.missing td { color:var(--crit); background:#fef2f2; font-weight:600; }
+.data-table td.heal-ok { color:var(--ok); }
+.data-table td.heal-failed { color:var(--warn); }
+.data-table td.heal-progress { color:#2563eb; font-weight:600; }
 .table-bloat { margin-top:10px; }
 .two-col { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
 @media (max-width:900px) { .two-col { grid-template-columns:1fr; } }

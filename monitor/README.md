@@ -21,6 +21,7 @@ python -m monitor.server
 - 环境配置修改器：Web 查看/修改 `server/.env` 与 `monitor/.env`，保留注释/顺序，敏感键（PASSWORD/SECRET/TOKEN/KEY/CREDENTIAL/AUTH）脱敏不回显、留空保持不变，显式删除，乐观锁防覆盖，原子写入；保存 `server/.env` 后自动热刷新监控栈配置（`OPENAPI_SPLIT`/端口/探针/日志/DB），主项目仍需重启
 - 总览趋势图：指标选择器（CPU/内存/磁盘剩余/网络/探针延迟/批任务/线程/SSE/Hub/进程）与 15m/1h/6h/24h/7d 范围，显示当前/最小/最大/最新点
 - 告警区：活动告警（首次/最近时间）与 `/api/alerts` 最近告警事件；服务矩阵显示端口与详情；缺失进程红色高亮
+- 进程自动自愈（`AUTOHEAL_*`）：连续 `AUTOHEAL_MISSING_THRESHOLD` 次采样发现角色缺失后按角色拉起，状态显示在总览进程表「自动自愈」列（`proc-heal-<role>`）与标题摘要（`autoheal-summary`）。`proxy` 缺失走整栈 `start.sh --skip-build`；`backend/openapi/mcp/opencode` 调 `server/scripts/recover_component.py`（等待健康）；`backend` 在 proxy 看门狗开启时交给看门狗，`openapi` 仅 `OPENAPI_SPLIT=1` 时参与；`suggest-editor` 由 proxy reconcile 维护、`postgres` 外部服务不接管。失败指数退避、稳定运行后重置；`AUTOHEAL_ENABLED=0` 或 `DEPLOY_ENABLED=0` 关闭
 - 数据库与批任务面板：连接使用率、activity 计数、批任务/租约/outbox、表膨胀 Top5；最近异常日志可点击跳转日志页并预填筛选
 - 采样周期/采集错误摘要展示在总览顶部（`meta.lastErrors`）
 - SQLite 历史（默认保留 7 天）、页面阈值告警
@@ -32,7 +33,7 @@ python -m monitor.server
 - 单测：`python -m pytest monitor/tests -q`
 - 真实链路 E2E（独立拉起 `monitor/server.py`，不依赖 `dev:all`）：`npm run test:e2e:monitor`（即 `npx playwright test -c playwright.monitor.config.ts`）
 - 主 E2E 配置已通过 `testIgnore` 排除 `e2e/monitor/**`，`npm run test:e2e` 不会尝试启动监控
-- 页面关键 `data-test`：`history-metric`、`history-range`、`history-stats`、`history-chart`、`alert-events`、`recent-error-item`、`table-bloat`、`collector-errors`、`overview-meta`、`service-<key>`、`proc-row-<role>`；部署/配置页：`tab-deploy`、`tab-config`、`deploy-git-pull`、`deploy-dist-file`、`deploy-dist-upload`、`deploy-start`、`deploy-log`、`config-file-<id>`、`config-input`、`config-secret-input`、`config-save`、`config-restart-notice`
+- 页面关键 `data-test`：`history-metric`、`history-range`、`history-stats`、`history-chart`、`alert-events`、`recent-error-item`、`table-bloat`、`collector-errors`、`overview-meta`、`service-<key>`、`proc-row-<role>`、`proc-heal-<role>`、`autoheal-summary`；部署/配置页：`tab-deploy`、`tab-config`、`deploy-git-pull`、`deploy-dist-file`、`deploy-dist-upload`、`deploy-start`、`deploy-log`、`config-file-<id>`、`config-input`、`config-secret-input`、`config-save`、`config-restart-notice`
 
 ## 配置
 

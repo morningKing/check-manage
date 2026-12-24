@@ -354,3 +354,65 @@ def test_step_markers_are_unchanged():
     src = inspect.getsource(proxy.main)
     for n in range(1, 6):
         assert src.count(f'[{n}/5]') == 1, f'[{n}/5] 标记数量变了'
+
+
+def test_openapi_reconcile_restores_routing_when_probe_recovers(monkeypatch, capsys):
+    import threading
+    import time
+
+    proxy._openapi_state.update(up=False, down_logged_at=0.0)
+    monkeypatch.setenv('OPENAPI_SPLIT', '1')
+    stop = threading.Event()
+    probes = []
+
+    def probe():
+        probes.append(1)
+        return len(probes) >= 2  # 第 1 次未恢复，第 2 次恢复
+
+    t = threading.Thread(
+        target=proxy._openapi_reconcile_loop,
+        kwargs=dict(interval=0.01, stop_event=stop, probe=probe),
+        daemon=True)
+    t.start()
+    deadline = time.time() + 2
+    while time.time() < deadline and not proxy._openapi_state['up']:
+        time.sleep(0.01)
+    stop.set()
+    t.join(2.0)
+    assert proxy._openapi_state['up'] is True
+    assert '路由切回独立进程' in capsys.readouterr().out
+
+
+def test_openapi_reconcile_skips_when_split_disabled(monkeypatch):
+    import threading
+    import time
+
+    state = {'up': False, 'down_logged_at': 0.0}
+    monkeypatch.setenv('OPENAPI_SPLIT', '0')
+    stop = threading.Event()
+    calls = []
+
+    def probe():
+        calls.append(1)
+        return True
+
+    t = threading.Thread(
+        target=proxy._openapi_reconcile_loop,
+        kwargs=dict(interval=0.01, stop_event=stop, probe=probe, state=state),
+        daemon=True)
+    t.start()
+    time.sleep(0.05)
+    stop.set()
+    t.join(2.0)
+    assert calls == [] and state['up'] is False
+
+
+def test_start_openapi_backend_append_log_preserves_previous_crash(tmp_path, monkeypatch):
+    log = tmp_path / 'proxy-openapi.log'
+    log.write_text('old crash trace\n', encoding='utf-8')
+    monkeypatch.setattr(proxy, 'OPENAPI_LOG', str(log))
+    monkeypatch.setattr(proxy.opencode_launch, 'child_env', lambda: {})
+    monkeypatch.setattr(proxy.subprocess, 'Popen', lambda *a, **k: object())
+    proxy.start_openapi_backend(append_log=True)
+    text = log.read_text(encoding='utf-8')
+    assert 'old crash trace' in text and 'openapi respawn' in text

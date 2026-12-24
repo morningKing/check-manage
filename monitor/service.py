@@ -15,6 +15,7 @@ from monitor.collectors.logs import LogCollector
 from monitor.collectors.processes import ProcessCollector
 from monitor.collectors.runtime import fetch_runtime
 from monitor.collectors.services import ServiceCollector
+from monitor.healer import AutoHealer
 
 logger = logging.getLogger('monitor.service')
 
@@ -118,9 +119,10 @@ def _attach_openapi_threads(runtime, processes, openapi_split: bool) -> dict | N
 
 class MonitorService:
     def __init__(self, cfg, store, *, host=None, processes=None, services=None,
-                 database=None, logs=None, now_fn=time.time):
+                 database=None, logs=None, now_fn=time.time, deploy=None, healer=None):
         self.cfg = cfg
         self.store = store
+        self.deploy = deploy
         st = cfg.stack
         self._injected = {
             'host': host is not None,
@@ -137,6 +139,8 @@ class MonitorService:
         self.now = now_fn
         self.alerts = AlertEngine(cfg.thresholds, store=store, enabled=cfg.alert_enabled,
                                   openapi_split=cfg.stack.openapi_split)
+        self.healer = healer if healer is not None else AutoHealer(
+            cfg, deploy=deploy, now_fn=now_fn)
         self._lock = threading.Lock()
         self._latest: dict | None = None
         self._ring: deque = deque(maxlen=200)
@@ -165,6 +169,8 @@ class MonitorService:
                 self.cfg, stack=new_stack, thresholds=new_cfg.thresholds)
             self.alerts.t = new_cfg.thresholds
             self.alerts.openapi_split = bool(new_stack.openapi_split)
+            if self.healer is not None:
+                self.healer.update_config(self.cfg)
             if not self._injected['host']:
                 self.host = HostCollector(str(self.cfg.deploy_root))
             if not self._injected['processes']:
@@ -243,6 +249,8 @@ class MonitorService:
             'retentionDays': self.cfg.retention_days,
             'lastErrors': errors,
         }
+        if self.healer is not None:
+            snapshot['autoheal'] = self.healer.evaluate(snapshot, now)
         with self._lock:
             self._latest = snapshot
             self._ring.append(snapshot)
@@ -272,6 +280,7 @@ class MonitorService:
         return text[:300]
 
     def latest_overview(self) -> dict:
+        healer_view = self.healer.snapshot() if self.healer is not None else None
         with self._lock:
             meta = {'sampleIntervalSec': self.cfg.sample_interval,
                     'persistIntervalSec': self.cfg.persist_interval,
@@ -281,7 +290,7 @@ class MonitorService:
                 meta['lastErrors']['sampler'] = self._loop_error
             if self._latest is None:
                 return {'ts': int(self.now() * 1000), 'status': 'ok', 'alerts': [],
-                        'meta': meta}
+                        'meta': meta, 'autoheal': healer_view}
             snap = dict(self._latest)
             snap_meta = dict(snap.get('meta') or {})
             errs = dict(snap_meta.get('lastErrors') or {})
@@ -291,6 +300,8 @@ class MonitorService:
             snap['meta'] = snap_meta
             snap['alerts'] = self.alerts.active_alerts()
             snap['status'] = self.alerts.overall_status()
+            if healer_view is not None:
+                snap['autoheal'] = healer_view
         snap.pop('events', None)
         return snap
 

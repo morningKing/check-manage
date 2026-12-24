@@ -111,6 +111,7 @@ test('监控总览 + 日志跟尾 + token 保护真实链路', async ({ page }) 
       MONITOR_DB_PATH: dbPath,
       MONITOR_DEPLOY_ROOT: root,
       MONITOR_STACK_ENV_FILE: path.join(serverDir, '.env'),
+      AUTOHEAL_ENABLED: '0',
       MONITOR_SAMPLE_INTERVAL_SEC: '1',
       MONITOR_PERSIST_INTERVAL_SEC: '1',
       MONITOR_DB_SAMPLE_INTERVAL_SEC: '1',
