@@ -114,13 +114,15 @@ GET /api/v1/ai-sessions/{sessionId}
   "output": "敏捷开发的核心理念可以概括为三点：……",
   "error": null,
   "files": [],
-  "usage": { "durationMs": 8340, "tokensInput": 1200, "tokensOutput": 210, "cost": 0.0041 }
+  "usage": { "durationMs": 8340, "tokensInput": 1200, "tokensOutput": 210, "cost": 0.0041 },
+  "queueAheadCount": null
 }
 ```
 
 | 字段 | 说明 |
 |------|------|
 | `status` | `pending`（排队中）/ `running`（AI 处理中）/ `completed`（已完成）/ `failed`（失败）/ `cancelled`（已被调用方取消，见 3.3） |
+| `queueAheadCount` | **只在 `status='pending'`（排队中）时为整数**：前面还有多少个当前可被 worker 认领的 pending 任务（与批任务共用同一队列；0 表示下一个就会被认领）。与 worker 认领顺序同口径：批任务优先级高→低、同优先级创建时间 FIFO、批内按子任务序号；只统计排队中的任务，不包含正在运行的任务；非 pending 状态或计算失败时为 `null` |
 | `output` | **只在 `status='completed'` 时非 null**——运行中或失败的会话可能已经落库半截文本，不设这道门会把截断的输出当成结果返回。跟批任务 `results[].output` 同一个安全门。 |
 | `error` | **只在 `status='failed'`/`status='cancelled'` 时非 null**，可读的失败原因（`cancelled` 时是固定的"已被调用方取消"说明） |
 | `files` | 创建时随附的文件列表，`[{"name": "report1.pdf"}]`；没有文件时为 `[]`。只回显文件名，不回显内部暂存路径 |

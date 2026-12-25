@@ -474,7 +474,8 @@ class OpenApiClient:
             page += 1
 
     def get_batch(self, batch_id: str) -> dict:
-        """查询单个批任务的状态与进度。"""
+        """查询单个批任务的状态与进度。`status='pending'` 时 `queueAheadCount`
+        为整数（前面还有多少个可被认领的 pending 任务，0=下一个即认领），其余状态为 null。"""
         return self._request("GET", f"/ai-batches/{batch_id}").json()
 
     def get_batch_results(self, batch_id: str) -> dict:
@@ -722,8 +723,10 @@ class OpenApiClient:
 
     def get_ai_session(self, session_id: str) -> dict:
         """查询单会话状态。`status` 为 pending/running/completed/failed；
-        `output` 只在 completed 时非 null，`error` 只在 failed 时非 null。
-        没有 SSE——轮询是唯一的完成信号获取方式。"""
+        `output` 只在 completed 时非 null，`error` 只在 failed 时非 null；
+        `queueAheadCount` 只在 pending（排队中）时为整数（前面还有多少个可被
+        认领的 pending 任务），其余状态为 null。没有 SSE——轮询是唯一的完成
+        信号获取方式。"""
         return self._request("GET", f"/ai-sessions/{session_id}").json()
 
     # ---------------------------------------------------------------

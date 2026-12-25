@@ -30,6 +30,7 @@ from utils.batch_repo import (append_to_batch, batch_list_stamp, batch_row_stamp
                               get_session_usage, list_batches,
                               reset_failed_to_pending)
 from utils.filename import safe_filename
+from utils.batch_queue import batch_queue_ahead_count, batch_queue_ahead_counts
 from utils.operation_log import log_api_operation
 # 请求体上限来自零依赖的共享模块：同一组数字 proxy.py 也要用（它在
 # rfile.read() 之前拦截），两处各写一遍必然漂移。见 utils/upload_limits.py。
@@ -222,17 +223,22 @@ def _validate_files(files: list, owner_user_id: str):
     return None
 
 
-def _batch_out(b: dict) -> dict:
+def _batch_out(b: dict, queue_ahead_count=None) -> dict:
     """内部批任务行 → 对外契约字段。刻意只吐这几个，内部字段一律不外泄。
 
     `callbackSecret` 刻意不回显——调用方自己设置的密钥没必要在每次
     list/detail 轮询里明文回传；只回 `callbackUrl` 供确认当前配置。
+
+    `queueAheadCount` 仅在批次 status=pending 时有值：以批内最早的 pending
+    子任务计，前面还有多少个当前可被 worker 认领的 pending 任务（与认领顺序
+    同口径，见 utils/batch_queue.py）；非排队状态或计算失败为 null。
     """
     # P1 §8.3 状态扩展字段（增量，不破坏既有字段）：generation 取子会话
     # 最大执行代数；queueWaitMs = 首个 running 起点距创建的等待；
     # runningMs = 首个 running 起点至今/至终态；lastProgressAt = 最新子会话
     # 活动时间。子会话行另有 generation/phase（见 _session_out）。
     ext = _batch_progress_ext(b['id'])
+    pending = (b.get('status') or '') == 'pending'
     return {
         'batchId': b['id'],
         'name': b.get('name'),
@@ -250,12 +256,31 @@ def _batch_out(b: dict) -> dict:
         'queueWaitMs': ext.get('queueWaitMs'),
         'runningMs': ext.get('runningMs'),
         'lastProgressAt': ext.get('lastProgressAt'),
+        'queueAheadCount': queue_ahead_count if pending else None,
         # P1-A1 增量：批次级 paused/eventCursor + per-child 结构化数组。
         # children 为 best-effort（底层失败返回空列表），不影响主契约字段。
         'paused': bool(ext.get('paused', False)),
         'eventCursor': ext.get('eventCursor'),
         'children': get_children_progress(b['id']),
     }
+
+
+def _batch_queue_ahead(batch_id: str) -> int | None:
+    """pending 批次的排队位置（best-effort；失败返回 null 不影响详情）。"""
+    try:
+        return batch_queue_ahead_count(batch_id)
+    except Exception:
+        return None
+
+
+def _batch_queue_ahead_map(rows: list[dict]) -> dict:
+    pending_ids = [b['id'] for b in rows if (b.get('status') or '') == 'pending']
+    if not pending_ids:
+        return {}
+    try:
+        return batch_queue_ahead_counts(pending_ids)
+    except Exception:
+        return {}
 
 
 def _batch_progress_ext(batch_id: str) -> dict:
@@ -476,7 +501,8 @@ def list_():
             summary)
     g.openapi_cache_terminal = stamp is not None
     g.openapi_cache_stamp = stamp
-    return jsonify({'items': [_batch_out(b) for b in rows],
+    queue_ahead = _batch_queue_ahead_map(rows)
+    return jsonify({'items': [_batch_out(b, queue_ahead.get(b['id'])) for b in rows],
                     'total': data['total']})
 
 
@@ -503,7 +529,8 @@ def detail(batch_id):
             get_batch_children_summary(batch_id)))
     g.openapi_cache_terminal = stamp is not None
     g.openapi_cache_stamp = stamp
-    return jsonify(_batch_out(b))
+    queue_ahead = _batch_queue_ahead(batch_id) if (b.get('status') or '') == 'pending' else None
+    return jsonify(_batch_out(b, queue_ahead))
 
 
 @open_api_batches_bp.get('/<batch_id>/results')
