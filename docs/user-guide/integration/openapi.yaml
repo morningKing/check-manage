@@ -1048,6 +1048,10 @@ components:
         createdAt: { type: string, format: date-time }
         completedAt: { type: string, format: date-time, nullable: true }
         usage: { $ref: '#/components/schemas/Usage' }
+        queueAheadCount:
+          type: integer
+          nullable: true
+          description: 仅 status=pending 时有值：前面还有多少个可被认领的 pending 任务
 
     ChildResult:
       type: object
@@ -1090,6 +1094,10 @@ components:
             properties:
               name: { type: string }
         usage: { $ref: '#/components/schemas/Usage' }
+        queueAheadCount:
+          type: integer
+          nullable: true
+          description: 仅 status=pending 时有值：前面还有多少个可被认领的 pending 任务
 
     ScanTask:
       type: object

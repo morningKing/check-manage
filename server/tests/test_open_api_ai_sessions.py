@@ -147,12 +147,29 @@ def test_detail_pending_has_no_output_or_error(client, mock_conn, mock_cursor):
     row = _row(status='pending')
     with patch('auth.get_db', lambda: _fake_auth_db(mock_conn)), \
          patch('routes.open_api_ai_sessions._current_key', return_value=_key()), \
-         patch('routes.open_api_ai_sessions.get_session_for_owner', return_value=row):
+         patch('routes.open_api_ai_sessions.get_session_for_owner', return_value=row), \
+         patch('routes.open_api_ai_sessions.queue_ahead_counts',
+               return_value={'sess-1': 3}) as qac:
         resp = client.get(f'{BASE}/sess-1', headers=HDR)
     body = resp.get_json()
     assert body['status'] == 'pending'
     assert body['output'] is None
     assert body['error'] is None
+    assert body['queueAheadCount'] == 3
+    qac.assert_called_once_with(['sess-1'])
+
+
+def test_detail_pending_queue_ahead_best_effort(client, mock_conn, mock_cursor):
+    _auth_passes(mock_cursor)
+    row = _row(status='pending')
+    with patch('auth.get_db', lambda: _fake_auth_db(mock_conn)), \
+         patch('routes.open_api_ai_sessions._current_key', return_value=_key()), \
+         patch('routes.open_api_ai_sessions.get_session_for_owner', return_value=row), \
+         patch('routes.open_api_ai_sessions.queue_ahead_counts',
+               side_effect=RuntimeError('db down')):
+        resp = client.get(f'{BASE}/sess-1', headers=HDR)
+    assert resp.status_code == 200
+    assert resp.get_json()['queueAheadCount'] is None
 
 
 def test_detail_completed_returns_output(client, mock_conn, mock_cursor):
@@ -167,6 +184,7 @@ def test_detail_completed_returns_output(client, mock_conn, mock_cursor):
     assert body['status'] == 'completed'
     assert body['output'] == '你好！很高兴见到你。'
     assert body['createdAt'] == '2026-01-01T00:00:00'
+    assert body['queueAheadCount'] is None
 
 
 def test_detail_failed_returns_error(client, mock_conn, mock_cursor):
@@ -180,6 +198,7 @@ def test_detail_failed_returns_error(client, mock_conn, mock_cursor):
     assert body['status'] == 'failed'
     assert 'Agent' in body['error']
     assert body['output'] is None
+    assert body['queueAheadCount'] is None
 
 
 def test_detail_returns_attached_files(client, mock_conn, mock_cursor):

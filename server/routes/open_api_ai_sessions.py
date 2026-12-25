@@ -23,6 +23,7 @@ from utils.batch_repo import get_max_files_per_batch
 from utils.ai_session_repo import cancel_session, create_session, get_session_for_owner
 from utils.api_errors import CONFLICT, INVALID_ARGUMENT, NOT_FOUND, err, register_error_handlers
 from utils.batch_engine import get_worker
+from utils.batch_queue import queue_ahead_counts
 from utils.operation_log import log_api_operation
 
 open_api_ai_sessions_bp = Blueprint(
@@ -34,7 +35,18 @@ def _current_key() -> dict:
     return getattr(g, 'api_key_info', {}) or {}
 
 
-def _session_out(row: dict) -> dict:
+def _queue_ahead_count(session_id: str, status) -> int | None:
+    """排队中的单会话前面还有多少个可被认领的 pending 任务（best-effort）。"""
+    if status != 'pending':
+        return None
+    try:
+        return queue_ahead_counts([session_id]).get(session_id)
+    except Exception:
+        return None
+
+
+def _session_out(row: dict, queue_ahead_count=None) -> dict:
+    pending = row.get('status') == 'pending'
     return {
         'sessionId': row['id'],
         'status': row['status'],
@@ -47,6 +59,7 @@ def _session_out(row: dict) -> dict:
         'error': row.get('error'),
         'files': row.get('files') or [],
         'usage': row.get('usage'),
+        'queueAheadCount': queue_ahead_count if pending else None,
     }
 
 
@@ -93,13 +106,16 @@ def create():
 @require_bound_key
 def detail(session_id):
     """查询单会话状态。`status` 为 pending/running/completed/failed/cancelled；
-    `output` 只在 completed 时非 null，`error` 只在 failed 时非 null。没有
-    SSE——轮询是唯一的完成信号获取方式。"""
+    `output` 只在 completed 时非 null，`error` 只在 failed 时非 null；
+    `queueAheadCount` 只在 pending（排队中）时为整数（前面可被认领的 pending
+    任务数，0=下一个即认领），其余状态为 null。没有 SSE——轮询是唯一的
+    完成信号获取方式。"""
     key = _current_key()
     row = get_session_for_owner(session_id, key['ownerUserId'], key['id'])
     if not row:
         return err('会话不存在', NOT_FOUND, 404)
-    return jsonify(_session_out(row))
+    return jsonify(_session_out(
+        row, _queue_ahead_count(session_id, row.get('status'))))
 
 
 @open_api_ai_sessions_bp.post('/<session_id>/cancel')
@@ -118,4 +134,5 @@ def cancel(session_id):
         return err('会话不存在', NOT_FOUND, 404)
     log_api_operation('cancel', 'ai_chat_session', session_id, row.get('title'),
                       f'通过 API Key 请求取消单会话「{row.get("title") or session_id}」')
-    return jsonify(_session_out(row))
+    return jsonify(_session_out(
+        row, _queue_ahead_count(session_id, row.get('status'))))

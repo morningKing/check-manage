@@ -479,6 +479,7 @@ GET /api/v1/ai-batches?page=1&pageSize=20
       "queueWaitMs": 1200,
       "runningMs": 45000,
       "lastProgressAt": "2026-08-10T03:21:10.000Z",
+      "queueAheadCount": null,
       "paused": false,
       "children": []
     }
@@ -517,6 +518,7 @@ GET /api/v1/ai-batches/{batchId}
   "queueWaitMs": 1200,
   "runningMs": 240000,
   "lastProgressAt": "2026-08-10T03:23:50.000Z",
+  "queueAheadCount": null,
   "paused": false,
   "children": [
     {
@@ -541,6 +543,7 @@ GET /api/v1/ai-batches/{batchId}
 | `queueWaitMs` | integer \| null | 首个子任务进入 `running` 距创建的等待毫秒数 |
 | `runningMs` | integer \| null | 首个子任务进入 `running` 起、至今（未终态）或至终态的毫秒数 |
 | `lastProgressAt` | string \| null | 最新一次子任务活动时间（ISO 8601），判断"这批还在不在动"比 `status` 更直接 |
+| `queueAheadCount` | integer \| null | **只在批任务 `status='pending'` 时有值**：以批内最早的 pending 子任务计，前面还有多少个当前可被 worker 认领的 pending 任务（0=下一个即被认领）。与 worker 认领顺序同口径：批任务优先级高→低、同优先级创建时间 FIFO、批内按 `batch_seq`；只统计可被认领的 pending 子任务（排除已取消/暂停标记、已达并发上限或预算封锁的批次），不包含正在运行的任务；非 pending 或计算失败时为 `null`。列表与详情同一字段 |
 | `paused` | boolean | 批任务是否处于整批暂停（见 4.6a 之后的 pause/resume，11.1） |
 | `eventCursor` | integer \| null | 事件流游标提示（配合 11.4 `/events` 的 `afterSeq` 使用） |
 | `children` | array | 每个子任务的结构化进度行：`childId`（不透明 id，可作 `/sessions/{childId}` 寻址）、`seq`、`name`、`status`、`attempt`（第几次尝试，从 1 起）、`retryCount`、`retryable`（是否仍可重试）、`lastProgressAt`、`error`（`code`/`message`/`retryable`，`code=GATE_INCONCLUSIVE` 表示门禁无法确证）。增量字段为 best-effort，任何失败返回空数组，不影响主契约字段 |

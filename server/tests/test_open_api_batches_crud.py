@@ -263,7 +263,7 @@ def test_detail_returns_contract_fields_only(client, mock_conn, mock_cursor):
     assert set(body) == {'batchId', 'name', 'status', 'total', 'done', 'failed',
                          'agent', 'model', 'callbackUrl', 'createdAt', 'completedAt',
                          'generation', 'queueWaitMs', 'runningMs', 'lastProgressAt',
-                         'paused', 'eventCursor', 'children',
+                         'queueAheadCount', 'paused', 'eventCursor', 'children',
                          'usage'}
     assert body['paused'] is False
     assert body['eventCursor'] is None
@@ -274,3 +274,64 @@ def test_detail_returns_contract_fields_only(client, mock_conn, mock_cursor):
     # callback_secret 绝不外泄——这是本用例的核心安全断言。
     assert 'top-secret' not in resp.get_data(as_text=True)
     assert 'callback_secret' not in resp.get_data(as_text=True)
+    assert body['queueAheadCount'] is None
+
+
+def test_detail_pending_returns_queue_ahead_count(client, mock_conn, mock_cursor):
+    _auth_passes(mock_cursor)
+    detail = {'batch': {'id': 'b-1', 'status': 'pending', 'total': 2,
+                        'done': 0, 'failed': 0, 'created_at': None,
+                        'completed_at': None},
+              'sessions': []}
+    with patch('auth.get_db', lambda: _fake_auth_db(mock_conn)), \
+         patch('routes.open_api_batches._current_key', return_value=_key()), \
+         patch('routes.open_api_batches.get_batch_detail', return_value=detail), \
+         patch('routes.open_api_batches.get_batch_usage', return_value=None), \
+         patch('routes.open_api_batches.batch_queue_ahead_count',
+               return_value=5) as qa:
+        resp = client.get(f'{BASE}/b-1', headers=HDR)
+    assert resp.status_code == 200
+    assert resp.get_json()['queueAheadCount'] == 5
+    qa.assert_called_once_with('b-1')
+
+
+def test_detail_pending_queue_ahead_failure_is_null(client, mock_conn, mock_cursor):
+    _auth_passes(mock_cursor)
+    detail = {'batch': {'id': 'b-1', 'status': 'pending', 'total': 1,
+                        'done': 0, 'failed': 0, 'created_at': None,
+                        'completed_at': None},
+              'sessions': []}
+    with patch('auth.get_db', lambda: _fake_auth_db(mock_conn)), \
+         patch('routes.open_api_batches._current_key', return_value=_key()), \
+         patch('routes.open_api_batches.get_batch_detail', return_value=detail), \
+         patch('routes.open_api_batches.get_batch_usage', return_value=None), \
+         patch('routes.open_api_batches.batch_queue_ahead_count',
+               side_effect=RuntimeError('db down')):
+        resp = client.get(f'{BASE}/b-1', headers=HDR)
+    assert resp.status_code == 200
+    assert resp.get_json()['queueAheadCount'] is None
+
+
+def test_list_pending_returns_queue_ahead_counts(client, mock_conn, mock_cursor):
+    _auth_passes(mock_cursor)
+    items = [
+        {'id': 'b-p1', 'status': 'pending', 'total': 1, 'done': 0, 'failed': 0,
+         'created_at': None, 'completed_at': None},
+        {'id': 'b-r1', 'status': 'running', 'total': 1, 'done': 0, 'failed': 0,
+         'created_at': None, 'completed_at': None},
+    ]
+    with patch('auth.get_db', lambda: _fake_auth_db(mock_conn)), \
+         patch('routes.open_api_batches._current_key', return_value=_key()), \
+         patch('routes.open_api_batches.list_batches',
+               return_value={'items': items, 'total': 2}), \
+         patch('routes.open_api_batches.get_key_batch_summary',
+               return_value=(2, None)), \
+         patch('routes.open_api_batches.get_batch_usage', return_value=None), \
+         patch('routes.open_api_batches.batch_queue_ahead_counts',
+               return_value={'b-p1': 7}) as qam:
+        resp = client.get(BASE, headers=HDR)
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body['items'][0]['queueAheadCount'] == 7
+    assert body['items'][1]['queueAheadCount'] is None
+    qam.assert_called_once_with(['b-p1'])
