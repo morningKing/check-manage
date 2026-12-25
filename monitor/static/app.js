@@ -5,7 +5,24 @@
   const LOG_FILES_REFRESH_MS = 10000;
   const BUFFER_MAX = 5000;
   const TRIM_BATCH = 1000;
-  const LOG_LABELS = ['chat', 'serve', 'proxy-backend', 'proxy-mcp', 'proxy-se', 'proxy-openapi'];
+  const LOG_LABELS = ['chat', 'serve', 'proxy', 'proxy-backend', 'proxy-mcp', 'proxy-se', 'proxy-openapi'];
+  const CRASH_CATEGORY_LABELS = {
+    python_exception: 'Python 异常',
+    dependency_error: '依赖/导入错误',
+    syntax_error: '语法错误',
+    memory_error: '内存不足',
+    memory_pressure: '内存压力',
+    port_bind_error: '端口绑定失败',
+    database_error: '数据库异常',
+    permission_error: '权限错误',
+    file_error: '文件缺失',
+    native_crash: '原生崩溃',
+    interrupted: '进程被中断',
+    clean_exit: '退出码 0',
+    abnormal_exit: '异常退出',
+    log_error: '日志异常',
+    unknown: '证据不足',
+  };
   const KNOWN_SVC_KEYS = ['proxy', 'backend', 'openapi', 'mcp', 'opencode'];
   const KNOWN_PROC_ROLES = ['proxy', 'backend', 'openapi', 'mcp', 'opencode', 'suggest-editor', 'postgres'];
   let token = localStorage.getItem(TOKEN_KEY) || '';
@@ -129,6 +146,126 @@
     if (!item || !item.status) return '—';
     const lat = typeof item.latency_ms === 'number' ? ` ${item.latency_ms}ms` : '';
     return `${item.status}${lat}`;
+  }
+
+  function crashCategoryLabel(category) {
+    return CRASH_CATEGORY_LABELS[category] || category || '未知';
+  }
+
+  function crashEvidenceSection(title, node) {
+    const wrap = document.createElement('div');
+    wrap.className = 'crash-evidence';
+    const head = document.createElement('div');
+    head.className = 'crash-evidence-title';
+    head.textContent = title;
+    wrap.appendChild(head);
+    wrap.appendChild(node);
+    return wrap;
+  }
+
+  function renderCrashes(crashes) {
+    const box = $('crash-panel');
+    const summaryEl = $('crash-summary');
+    if (!box) return;
+    box.innerHTML = '';
+    const list = Array.isArray(crashes) ? crashes : [];
+    summaryEl.textContent = list.length ? `最近 ${list.length} 次崩溃` : '';
+    if (!list.length) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.dataset.test = 'crash-empty';
+      empty.textContent = '暂无进程崩溃记录';
+      box.appendChild(empty);
+      return;
+    }
+    for (const inc of list) {
+      const ev = inc.evidence || {};
+      const item = document.createElement('details');
+      item.className = `crash-item crash-${inc.category || 'unknown'}`;
+      item.dataset.test = 'crash-item';
+      item.dataset.role = inc.role || '';
+      item.dataset.category = inc.category || '';
+      const summary = document.createElement('summary');
+      const title = document.createElement('span');
+      title.dataset.test = 'crash-item-summary';
+      title.textContent = `${fmtTime(inc.ts_ms)} · ${ev.roleLabel || inc.role || '?'} · `
+        + `[${crashCategoryLabel(inc.category)}] ${inc.summary || ''}`;
+      summary.appendChild(title);
+      item.appendChild(summary);
+
+      const detail = document.createElement('div');
+      detail.className = 'crash-detail';
+      const metaParts = [];
+      if (ev.pid != null) metaParts.push(`PID ${ev.pid}`);
+      if (ev.exitCode != null) metaParts.push(`退出码 ${ev.exitCode}`);
+      if (ev.uptimeSec != null) metaParts.push(`运行 ${Math.round(ev.uptimeSec)}s`);
+      if (ev.lastSeenAtMs != null) metaParts.push(`最后在册 ${fmtTime(ev.lastSeenAtMs)}`);
+      if (ev.sources && ev.sources.length) metaParts.push(`来源 ${ev.sources.join(' / ')}`);
+      if (metaParts.length) {
+        const meta = document.createElement('div');
+        meta.className = 'muted crash-meta';
+        meta.textContent = metaParts.join(' · ');
+        detail.appendChild(meta);
+      }
+      if (ev.logSource && (ev.logTail || []).length) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.test = 'crash-open-log';
+        btn.textContent = `查看 ${ev.logSource} 日志`;
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          void openLogForError(ev.logSource, '');
+        });
+        detail.appendChild(btn);
+      }
+      if (ev.exception && (ev.exception.traceback || []).length) {
+        const pre = document.createElement('pre');
+        pre.className = 'terminal-snippet crash-traceback';
+        pre.textContent = ev.exception.traceback.join('\n');
+        detail.appendChild(crashEvidenceSection('异常堆栈', pre));
+      }
+      if (ev.logTail && ev.logTail.length) {
+        const pre = document.createElement('pre');
+        pre.className = 'terminal-snippet';
+        pre.textContent = ev.logTail.join('\n');
+        detail.appendChild(crashEvidenceSection(
+          `崩溃前日志尾（${ev.logSource || '未知来源'}）`, pre));
+      }
+      if (ev.windowsEvents && ev.windowsEvents.length) {
+        const listEl = document.createElement('div');
+        listEl.className = 'crash-win-events';
+        for (const w of ev.windowsEvents) {
+          const row = document.createElement('div');
+          row.className = 'crash-win-event';
+          row.textContent = `#${w.eventId} ${w.time || ''}`
+            + `${w.processId != null ? ` PID=${w.processId}` : ''}`
+            + `${w.exceptionCode ? ` 异常码=${w.exceptionCode}` : ''}`
+            + `${w.faultingModule ? ` 模块=${w.faultingModule}` : ''}`
+            + `${w.message ? ` · ${w.message}` : ''}`;
+          listEl.appendChild(row);
+        }
+        detail.appendChild(crashEvidenceSection('Windows 事件日志', listEl));
+      }
+      if (ev.metricsBefore && ev.metricsBefore.length) {
+        const listEl = document.createElement('div');
+        listEl.className = 'crash-metrics';
+        for (const m of ev.metricsBefore) {
+          const row = document.createElement('div');
+          const parts = [fmtTime(m.tsMs)];
+          if (m.cpuPct != null) parts.push(`CPU ${fmtNum(m.cpuPct, 1, '%')}`);
+          if (m.memAvailablePct != null) parts.push(`内存可用 ${fmtNum(m.memAvailablePct, 1, '%')}`);
+          if (m.diskFreePct != null) parts.push(`磁盘剩余 ${fmtNum(m.diskFreePct, 1, '%')}`);
+          if (m.roleRssMb != null) parts.push(`RSS ${fmtNum(m.roleRssMb, 1, 'MB')}`);
+          if (m.roleCpuPct != null) parts.push(`进程CPU ${fmtNum(m.roleCpuPct, 1, '%')}`);
+          if (m.roleThreads != null) parts.push(`线程 ${m.roleThreads}`);
+          row.textContent = parts.join(' · ');
+          listEl.appendChild(row);
+        }
+        detail.appendChild(crashEvidenceSection('崩溃前指标', listEl));
+      }
+      item.appendChild(detail);
+      box.appendChild(item);
+    }
   }
 
   function autohealSummaryText(ah) {
@@ -613,6 +750,7 @@
         alertBox.appendChild(d);
       }
     }
+    renderCrashes(data.crashes || []);
     const rec = $('recent-errors');
     rec.innerHTML = '';
     const errs = (data.logs || {}).recent_errors || [];
@@ -682,7 +820,7 @@
     const byFile = logFiles.find(f => f.name === s || f.label === s);
     if (byFile) return byFile.name;
     const aliases = {
-      'ai-chat.log': 'chat', 'oc-serve.log': 'serve',
+      'ai-chat.log': 'chat', 'oc-serve.log': 'serve', 'proxy.log': 'proxy',
       'proxy-backend.log': 'proxy-backend', 'proxy-mcp.log': 'proxy-mcp',
       'proxy-se.log': 'proxy-se', 'proxy-openapi.log': 'proxy-openapi',
     };

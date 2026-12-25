@@ -36,6 +36,9 @@ server/backups/
 # Logs
 *.log
 npm-debug.log*
+# 崩溃诊断结构化事件（运行时写入，监控进程消费）
+server/crash-events.jsonl
+server/crash-events.jsonl.1
 
 # TypeScript cache
 *.tsbuildinfo

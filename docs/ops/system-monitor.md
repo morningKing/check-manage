@@ -20,8 +20,14 @@
 - OpenAPI 监控口径：进程表/历史指标 `proc.openapi.threads` 采集其实际 OS 线程数；`runtime.threads_total` 在 `OPENAPI_SPLIT=1` 时为主后端线程数 + OpenAPI 进程线程数（明细见 `runtime.threads.mainBackendTotal` / `runtime.threads.openapiProcessThreads`），拆分关闭时不并入；`runtime.openapi_threads` 可在趋势图查看；告警 `proc.openapi` / `svc.openapi`（仅拆分启用时）与 `runtime.openapi_threads`（阈值 `ALERT_OPENAPI_THREADS_WARN`，默认 `OPENAPI_THREADS + 64`）
 - 数据库与批任务：连接使用率（connections/max_connections）、active/idle/idle_in_transaction、批任务 needs_review/paused/attempts_running/failed_1h、租约心跳、outbox、表膨胀 Top5
 - 告警与异常日志：活动告警（首次/最近时间）、最近告警事件（`/api/alerts`）；最近异常日志可点击跳到「运行日志」对应来源并预填筛选关键字
+- 崩溃根因诊断（`崩溃诊断` 面板；`/api/overview` 的 `crashes` 与 `GET /api/crashes?limit=1..100`）：
+  - 采集：监控每轮采样检测角色 `running -> missing` 过渡；同时增量消费 `server/crash-events.jsonl`（`CRASH_EVENTS_FILE` 可覆盖）——proxy 的 backend-watchdog 退出、proxy 启动期子进程立即退出、proxy 进程未捕获异常/非零退出都会写结构化事件（pid/exitCode/uptime/日志尾/traceback），可覆盖 watchdog 秒级自动重启导致监控采样看不到缺失的间隙
+  - 证据：退出码、运行时长、最后 PID/在册时间、roles 对应日志尾（`proxy.log` / `proxy-backend.log` / `proxy-openapi.log` / `proxy-mcp.log` / `proxy-se.log` / `oc-serve.log`）、异常堆栈、Windows Application 事件日志 1000/1001/1002（按最后 PID 与时间窗匹配，提取异常码/故障模块/应用名；非 Windows 或读取失败时跳过）、崩溃前最多 6 轮采样指标（CPU/可用内存/磁盘/进程 RSS/CPU/线程）
+  - 归类（确定性规则，不调用 LLM）：`python_exception` / `dependency_error` / `syntax_error` / `memory_error` / `memory_pressure` / `port_bind_error` / `database_error` / `permission_error` / `file_error` / `native_crash`（含 Windows 异常码映射与故障模块）/ `interrupted` / `clean_exit` / `abnormal_exit` / `log_error` / `unknown`（明确提示可能为外部终止或日志缺失）
+  - 合并与存储：同一 role + pid（或未知 pid）120s 内的事件/缺失过渡合并为一条；持久化到监控 SQLite `crash_incidents`（随 `MONITOR_RETENTION_DAYS` 清理），`/api/overview` 返回最近 10 条，页面可展开查看证据并一键跳转到对应日志文件；证据中的 MONITOR_TOKEN/DB 密码脱敏
+  - proxy 日志：`proxy.py` 以 `__main__` 启动时轮转并 tee stdout/stderr 到 `server/proxy.log`（>10MB 轮转 `.1`），启用 `faulthandler`，并捕获未处理异常/非零退出写 crash 事件；子进程 backend/openapi 设置 `PYTHONFAULTHANDLER=1`
 - 顶部显示采样周期与 `meta.lastErrors` 采集器/采样线程错误摘要
-- 运行日志：6 个白名单日志 1.5s 增量跟尾、暂停/继续、筛选、切文件、文件缺失显示“等待文件”
+- 运行日志：7 个白名单日志（chat / serve / proxy / proxy-backend / proxy-mcp / proxy-se / proxy-openapi）1.5s 增量跟尾、暂停/继续、筛选、切文件、文件缺失显示“等待文件”
 - 项目部署（`项目部署` 页签）：
   - Git 拉取：固定部署根执行 `git status --porcelain --untracked-files=no` 检查已跟踪改动，有改动拒绝；`git pull --ff-only` 非交互（超时 `DEPLOY_GIT_TIMEOUT_SEC`），输出中的 URL 凭据脱敏
   - dist 上传：`POST /api/deploy/dist` 原始 zip 请求体；校验 zip-slip/盘符/冒号/符号链接/加密包/文件数/解压总大小（`DEPLOY_UPLOAD_MAX_MB`、`DEPLOY_DIST_MAX_UNCOMPRESSED_MB`、`DEPLOY_DIST_MAX_FILES`）；识别根目录或顶层 `dist/` 布局（需 `index.html` + `assets/`）；解压到临时目录后备份旧 `dist/` 原子替换，失败回滚并清理
@@ -40,16 +46,17 @@
 - 所有 `/api/*`（除 `/api/healthz`）需 `Authorization: Bearer <MONITOR_TOKEN>` 或 `X-Monitor-Token`
 - `/api/history` 仅接受已知指标白名单（固定标量 + 当前磁盘/服务/进程/配置派生名称），未知指标返回 400
 - PostgreSQL 采集使用短连接 + `statement_timeout=2000` + `default_transaction_read_only=on` 与 `set_session(readonly=True)` 双重只读防线
-- 日志查看白名单 6 个文件；旧 `/ai/logs/*` 保留给 MCP `run_log_tail`（主管理端「运行日志」入口已迁移）
-- 监控自带独立 SQLite：`monitor/data/monitor.db`（可通过 `MONITOR_DB_PATH` 修改）；保留期 `MONITOR_RETENTION_DAYS` 默认 7 天
+- 日志查看白名单 7 个文件（新增 `proxy` → `server/proxy.log`）；旧 `/ai/logs/*` 保留给 MCP `run_log_tail`（主管理端「运行日志」入口已迁移，其白名单仍为 6 个）
+- 崩溃诊断证据只读取 `server/` 下白名单日志与 `server/crash-events.jsonl`（`CRASH_EVENTS_FILE` 可覆盖路径）；Windows 事件查询固定执行 `wevtutil.exe qe Application /q '<常数 XPath>' /f:xml`（无用户输入、参数列表）；证据消息在落库/返回前脱敏 MONITOR_TOKEN 与 DB 密码
+- 监控自带独立 SQLite：`monitor/data/monitor.db`（可通过 `MONITOR_DB_PATH` 修改）；保留期 `MONITOR_RETENTION_DAYS` 默认 7 天（含 crash_incidents）
 
 ## 测试
 
 - 单测：`python -m pytest monitor/tests -q`
 - 真实链路 E2E：`npm run test:e2e:monitor`（`playwright.monitor.config.ts`，临时端口/SQLite/日志与 token env 注入，不依赖主后端）
 - 主 `playwright.config.ts` 已 `testIgnore` `e2e/monitor/**`；`npm run test:e2e` 不会尝试拉起监控
-- 关键页面 `data-test`：`history-metric`、`history-range`、`history-stats`、`history-chart`、`alert-events`、`recent-error-item`、`table-bloat`、`collector-errors`、`overview-meta`、`service-<key>`、`proc-row-<role>`、`proc-heal-<role>`、`autoheal-summary`；部署/配置页 `tab-deploy`、`tab-config`、`deploy-git-pull`、`deploy-dist-file`、`deploy-dist-upload`、`deploy-start`、`deploy-log`、`config-file-<id>`、`config-input`、`config-secret-input`、`config-save`、`config-restart-notice`
-- 单测覆盖 env_editor（解析/脱敏/校验/原子写/冲突/符号链接）、deploy（zip-slip/符号链接/限制/布局/回滚、真实 git 快进/脏工作区/non-ff/超时脱敏、一键启动与运行中防重）、HTTP ops API（鉴权/禁用/锁/脱敏/上传/启动）、healer（缺失阈值/运行重置/proxy 整栈/角色白名单/看门狗与 split 跳过/失败退避/脱敏/恢复脚本调用）、`server/scripts/recover_component.py`（角色分派与失败路径）；E2E `system-monitor-ops.spec.ts` 覆盖真实配置保存、git pull、zip 上传替换与一键启动，`system-monitor-autoheal.spec.ts` 覆盖真实 monitor 自愈链路（缺失角色→拉起子进程→运行恢复、proxy 缺失→start.sh）
+- 关键页面 `data-test`：`history-metric`、`history-range`、`history-stats`、`history-chart`、`alert-events`、`recent-error-item`、`table-bloat`、`collector-errors`、`overview-meta`、`service-<key>`、`proc-row-<role>`、`proc-heal-<role>`、`autoheal-summary`、`crash-panel`、`crash-summary`、`crash-item`、`crash-item-summary`、`crash-open-log`；部署/配置页 `tab-deploy`、`tab-config`、`deploy-git-pull`、`deploy-dist-file`、`deploy-dist-upload`、`deploy-start`、`deploy-log`、`config-file-<id>`、`config-input`、`config-secret-input`、`config-save`、`config-restart-notice`
+- 单测覆盖 env_editor（解析/脱敏/校验/原子写/冲突/符号链接）、deploy（zip-slip/符号链接/限制/布局/回滚、真实 git 快进/脏工作区/non-ff/超时脱敏、一键启动与运行中防重）、HTTP ops API（鉴权/禁用/锁/脱敏/上传/启动）、healer（缺失阈值/运行重置/proxy 整栈/角色白名单/看门狗与 split 跳过/失败退避/脱敏/恢复脚本调用）、crash_diag（规则归类/Windows XML 解析/缺失过渡/事件合并/指标与日志证据/脱敏）、`server/scripts/recover_component.py`（角色分派与失败路径）、proxy 取证日志/事件（tee/轮转/事件 append/看门狗与启动失败写事件）；E2E `system-monitor-ops.spec.ts` 覆盖真实配置保存、git pull、zip 上传替换与一键启动，`system-monitor-autoheal.spec.ts` 覆盖真实 monitor 自愈链路（缺失角色→拉起子进程→运行恢复、proxy 缺失→start.sh），`system-monitor-crash.spec.ts` 覆盖真实崩溃诊断链路（角色 running→missing → 归类 python_exception → 证据/日志跳转）
 
 ## 故障排查
 

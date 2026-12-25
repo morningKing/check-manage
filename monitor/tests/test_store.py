@@ -27,3 +27,21 @@ def test_alert_events_persist_and_order(tmp_path):
     rows = s.recent_alert_events(10)
     assert [r['alert_key'] for r in rows] == ['cpu.high', 'proc.backend']
     assert rows[0]['event'] == 'fired' and rows[0]['value'] == 91.0
+
+
+def test_crash_incidents_persist_update_order_and_prune(tmp_path):
+    s = MonitorStore(tmp_path / 'm.db')
+    first = s.record_crash_incident(1000, 'proxy', 'unknown', 'first', {'k': 1})
+    second = s.record_crash_incident(2000, 'backend', 'python_exception', 'second',
+                                     {'evidence': [1]})
+    s.update_crash_incident(first, 'native_crash', 'updated', {'k': 2},
+                            updated_at_ms=3000)
+    rows = s.recent_crash_incidents(10)
+    assert [r['id'] for r in rows] == [second, first]
+    assert rows[1]['category'] == 'native_crash'
+    assert rows[1]['summary'] == 'updated'
+    assert rows[1]['evidence'] == {'k': 2}
+    assert rows[1]['updated_at_ms'] == 3000
+    counts = s.prune(7.0, now_ms=2000 + 8 * 86_400_000)
+    assert counts == (0, 0)
+    assert s.recent_crash_incidents(10) == []

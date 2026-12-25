@@ -8,10 +8,12 @@ from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import dotenv_values
 
-LOG_FILE_ORDER = ('chat', 'serve', 'proxy-backend', 'proxy-mcp', 'proxy-se', 'proxy-openapi')
+LOG_FILE_ORDER = ('chat', 'serve', 'proxy', 'proxy-backend', 'proxy-mcp',
+                  'proxy-se', 'proxy-openapi')
 LOG_FILE_NAMES = {
     'chat': 'ai-chat.log',
     'serve': 'oc-serve.log',
+    'proxy': 'proxy.log',
     'proxy-backend': 'proxy-backend.log',
     'proxy-mcp': 'proxy-mcp.log',
     'proxy-se': 'proxy-se.log',
@@ -110,6 +112,7 @@ class StackConfig:
     se_ws_port: int
     backend_threads: int
     backend_watchdog_enabled: bool = True
+    crash_events_file: str = ''
 
 
 @dataclass(frozen=True)
@@ -292,6 +295,10 @@ def load_config(env: dict | None = None, monitor_dir: Path | None = None) -> Mon
     log_files = {key: (chat_log if key == 'chat' else str(server_dir / LOG_FILE_NAMES[key]))
                  for key in LOG_FILE_ORDER}
     log_labels = {key: LOG_FILE_NAMES[key] for key in LOG_FILE_ORDER}
+    crash_events_file = str(Path(_get('CRASH_EVENTS_FILE', monitor_env, os_env, stack_env,
+                                      str(server_dir / 'crash-events.jsonl'))).expanduser())
+    if not Path(crash_events_file).is_absolute():
+        crash_events_file = str((server_dir / crash_events_file).resolve())
     workspace_root = _get('AI_WORKSPACE_ROOT', monitor_env, os_env, stack_env,
                           str(Path.home() / '.check-manage' / 'ai-workspaces'))
     se_ws_port = _int('SE_WS_PORT', monitor_env, os_env, stack_env, 3580)
@@ -331,6 +338,7 @@ def load_config(env: dict | None = None, monitor_dir: Path | None = None) -> Mon
         workspace_root=workspace_root, se_ws_port=se_ws_port,
         backend_threads=backend_threads,
         backend_watchdog_enabled=backend_watchdog_interval > 0,
+        crash_events_file=crash_events_file,
     )
     autoheal_cooldown = max(0.0, _num('AUTOHEAL_COOLDOWN_SEC', monitor_env, os_env, {}, 30))
     raw_autoheal_roles = _get('AUTOHEAL_ROLES', monitor_env, os_env, {}, '')

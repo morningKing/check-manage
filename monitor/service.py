@@ -15,6 +15,7 @@ from monitor.collectors.logs import LogCollector
 from monitor.collectors.processes import ProcessCollector
 from monitor.collectors.runtime import fetch_runtime
 from monitor.collectors.services import ServiceCollector
+from monitor.crash_diag import CrashDiagnostics
 from monitor.healer import AutoHealer
 
 logger = logging.getLogger('monitor.service')
@@ -119,7 +120,8 @@ def _attach_openapi_threads(runtime, processes, openapi_split: bool) -> dict | N
 
 class MonitorService:
     def __init__(self, cfg, store, *, host=None, processes=None, services=None,
-                 database=None, logs=None, now_fn=time.time, deploy=None, healer=None):
+                 database=None, logs=None, now_fn=time.time, deploy=None, healer=None,
+                 crash_diag=None):
         self.cfg = cfg
         self.store = store
         self.deploy = deploy
@@ -141,6 +143,8 @@ class MonitorService:
                                   openapi_split=cfg.stack.openapi_split)
         self.healer = healer if healer is not None else AutoHealer(
             cfg, deploy=deploy, now_fn=now_fn)
+        self.crash_diag = crash_diag if crash_diag is not None else CrashDiagnostics(
+            cfg, store, now_fn=now_fn)
         self._lock = threading.Lock()
         self._latest: dict | None = None
         self._ring: deque = deque(maxlen=200)
@@ -171,6 +175,8 @@ class MonitorService:
             self.alerts.openapi_split = bool(new_stack.openapi_split)
             if self.healer is not None:
                 self.healer.update_config(self.cfg)
+            if self.crash_diag is not None:
+                self.crash_diag.update_config(self.cfg)
             if not self._injected['host']:
                 self.host = HostCollector(str(self.cfg.deploy_root))
             if not self._injected['processes']:
@@ -251,6 +257,11 @@ class MonitorService:
         }
         if self.healer is not None:
             snapshot['autoheal'] = self.healer.evaluate(snapshot, now)
+        if self.crash_diag is not None:
+            try:
+                self.crash_diag.observe(snapshot, now)
+            except Exception as exc:  # noqa: BLE001 —— 诊断失败不影响采样
+                logger.warning('crash diagnostics observe failed: %s', exc)
         with self._lock:
             self._latest = snapshot
             self._ring.append(snapshot)
@@ -279,8 +290,14 @@ class MonitorService:
                 text = text.replace(secret, '[redacted]')
         return text[:300]
 
+    def recent_crashes(self, limit: int = 10) -> list[dict]:
+        if self.crash_diag is not None:
+            return self.crash_diag.recent(limit)
+        return self.store.recent_crash_incidents(limit)
+
     def latest_overview(self) -> dict:
         healer_view = self.healer.snapshot() if self.healer is not None else None
+        crashes_view = self.recent_crashes(10)
         with self._lock:
             meta = {'sampleIntervalSec': self.cfg.sample_interval,
                     'persistIntervalSec': self.cfg.persist_interval,
@@ -290,7 +307,7 @@ class MonitorService:
                 meta['lastErrors']['sampler'] = self._loop_error
             if self._latest is None:
                 return {'ts': int(self.now() * 1000), 'status': 'ok', 'alerts': [],
-                        'meta': meta, 'autoheal': healer_view}
+                        'meta': meta, 'autoheal': healer_view, 'crashes': crashes_view}
             snap = dict(self._latest)
             snap_meta = dict(snap.get('meta') or {})
             errs = dict(snap_meta.get('lastErrors') or {})
@@ -302,6 +319,7 @@ class MonitorService:
             snap['status'] = self.alerts.overall_status()
             if healer_view is not None:
                 snap['autoheal'] = healer_view
+            snap['crashes'] = crashes_view
         snap.pop('events', None)
         return snap
 

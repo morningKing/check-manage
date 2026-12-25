@@ -85,6 +85,13 @@ MCP_LOG = os.path.join(os.path.dirname(__file__), 'proxy-mcp.log')
 # 原 /admin/logs 已迁移）。旧的 proxy-opencode.log 停用
 # （'w' 截断模式，且与重启端点分叉，生产查日志要看两个文件）。
 OPENCODE_LOG = os.path.join(os.path.dirname(__file__), 'oc-serve.log')
+# proxy 自身 stdout/stderr 持久化日志（崩溃根因取证）：start.sh 前台运行
+# proxy.py，没有显式重定向时 traceback 只留在终端。main 前 tee 到
+# server/proxy.log 并启用 faulthandler；独立监控的日志查看器/崩溃诊断读取它。
+PROXY_LOG = os.path.join(os.path.dirname(__file__), 'proxy.log')
+# 结构化崩溃事件（JSONL append）：backend watchdog / proxy 启动失败 / 未捕获
+# 异常写入，独立监控进程增量消费并归类根因。运行时文件（.gitignore）。
+CRASH_EVENTS_LOG = os.path.join(os.path.dirname(__file__), 'crash-events.jsonl')
 
 # 智能写作（suggest-editor）Node 服务：Yjs 协作编辑的 WebSocket（/suggest-ws 隧道
 # 的目标）。见 suggest-editor-server/（受管子进程，与 backend/mcp 同一生命周期）。
@@ -827,6 +834,7 @@ def start_backend(*, append_log: bool = False):
     server_dir = os.path.dirname(__file__)
     env = opencode_launch.child_env()
     env['FLASK_DEBUG'] = '0'
+    env.setdefault('PYTHONFAULTHANDLER', '1')
     threads = max(1, int(os.environ.get(
         'BACKEND_THREADS', str(BACKEND_THREADS_DEFAULT))))
     # 子进程要看见实际池大小：sse_guard 按 BACKEND_THREADS 预留 REST 线程
@@ -868,6 +876,7 @@ def start_openapi_backend(*, append_log: bool = False):
     server_dir = os.path.dirname(__file__)
     env = opencode_launch.child_env()
     env['FLASK_DEBUG'] = '0'
+    env.setdefault('PYTHONFAULTHANDLER', '1')
     threads = max(1, _env_int('OPENAPI_THREADS', OPENAPI_THREADS_DEFAULT))
     env['BACKEND_THREADS'] = str(threads)
     # 子进程做连接预算自检时需要知道「主后端池」有多大：它的 DB_POOL_MAXCONN 即将
@@ -905,6 +914,139 @@ def _read_tail(path, n=40):
         return ''
 
 
+_PROXY_LOG_MAX_BYTES = 10 * 1024 * 1024
+_CRASH_EVENTS_MAX_BYTES = 2 * 1024 * 1024
+_CRASH_EVENT_LOCK = threading.Lock()
+_DEAD_SUBPROCESS_ROLES = {
+    'Backend': 'backend',
+    'OpenAPI backend': 'openapi',
+    'MCP server': 'mcp',
+    'OpenCode': 'opencode',
+    'suggest-editor': 'suggest-editor',
+}
+
+
+class _TeeStream:
+    """把 stdout/stderr 同时落一份到 proxy.log（原始流不可用时仍写文件）。"""
+
+    def __init__(self, original, log_file):
+        self._original = original
+        self._log = log_file
+
+    def write(self, data):
+        text = data if isinstance(data, str) else str(data)
+        if self._original is not None:
+            try:
+                self._original.write(text)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            self._log.write(text)
+            if '\n' in text:
+                self._log.flush()
+        except Exception:  # noqa: BLE001
+            pass
+        return len(text)
+
+    def flush(self):
+        if self._original is not None:
+            try:
+                self._original.flush()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            self._log.flush()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def __getattr__(self, name):
+        return getattr(self._original, name)
+
+
+def _rotate_log_path(path: Path, max_bytes: int) -> None:
+    try:
+        if path.is_file() and path.stat().st_size > max_bytes:
+            rotated = path.with_name(path.name + '.1')
+            if rotated.exists():
+                rotated.unlink()
+            path.replace(rotated)
+    except OSError:
+        pass
+
+
+def _setup_proxy_log():
+    """main 启动前调用：轮转并 tee stdout/stderr 到 proxy.log，启用 faulthandler。
+
+    失败不阻断启动（返回 None）。只在 __main__ 路径调用——测试 import proxy
+    不改写 sys.stdout/stderr。
+    """
+    try:
+        path = Path(PROXY_LOG)
+        _rotate_log_path(path, _PROXY_LOG_MAX_BYTES)
+        log_file = path.open('a', encoding='utf-8', errors='replace', buffering=1)
+        log_file.write(
+            f'\n===== proxy start {time.strftime("%Y-%m-%d %H:%M:%S")} '
+            f'pid={os.getpid()} =====\n')
+        log_file.flush()
+        sys.stdout = _TeeStream(sys.stdout, log_file)
+        sys.stderr = _TeeStream(sys.stderr, log_file)
+        try:
+            import faulthandler
+            faulthandler.enable(file=log_file, all_threads=True)
+        except Exception:  # noqa: BLE001
+            pass
+        return log_file
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _clip_text(value, limit: int):
+    if value is None:
+        return None
+    text = str(value)
+    return text if len(text) <= limit else text[-limit:]
+
+
+def _record_crash_event(source: str, role: str, *, pid=None, exit_code=None,
+                        uptime_sec=None, message=None, traceback_text=None,
+                        log_tail=None, ts=None) -> bool:
+    """追加一条结构化崩溃事件到 crash-events.jsonl（失败静默，不影响主流程）。"""
+    try:
+        payload = {
+            'ts': float(time.time() if ts is None else ts),
+            'source': str(source),
+            'role': str(role),
+        }
+        if isinstance(pid, int) or (isinstance(pid, str) and pid.isdigit()):
+            payload['pid'] = int(pid)
+        if exit_code is not None:
+            try:
+                payload['exitCode'] = int(exit_code)
+            except (TypeError, ValueError):
+                payload['exitCode'] = str(exit_code)
+        if uptime_sec is not None:
+            try:
+                payload['uptimeSec'] = round(float(uptime_sec), 1)
+            except (TypeError, ValueError):
+                pass
+        if message:
+            payload['message'] = _clip_text(message, 1000)
+        if traceback_text:
+            payload['traceback'] = _clip_text(traceback_text, 6000)
+        if log_tail:
+            payload['logTail'] = _clip_text(log_tail, 6000)
+        line = json.dumps(payload, ensure_ascii=False)
+        with _CRASH_EVENT_LOCK:
+            path = Path(CRASH_EVENTS_LOG)
+            _rotate_log_path(path, _CRASH_EVENTS_MAX_BYTES)
+            with path.open('a', encoding='utf-8', errors='replace') as f:
+                f.write(line + '\n')
+                f.flush()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _report_dead_subprocess(name, proc, log_path):
     """If `proc` has already exited, print a clear diagnostic (exit code + log
     tail + the most common fix) and return True. If it's still running, print
@@ -918,6 +1060,14 @@ def _report_dead_subprocess(name, proc, log_path):
     print(f'       [ERROR] {name} exited immediately (exit code {proc.returncode}).',
           flush=True)
     tail = _read_tail(log_path)
+    role = _DEAD_SUBPROCESS_ROLES.get(name, name)
+    try:
+        _record_crash_event(
+            'proxy-startup', role, pid=getattr(proc, 'pid', None),
+            exit_code=proc.returncode, message=f'{name} exited immediately',
+            log_tail=tail)
+    except Exception:  # noqa: BLE001 —— 诊断记录失败不影响启动诊断输出
+        pass
     if tail.strip():
         print(f'       ----- {os.path.basename(log_path)} (last lines) -----', flush=True)
         for line in tail.rstrip().splitlines():
@@ -1296,6 +1446,12 @@ def _backend_watchdog_loop(backend_state, procs, *, stop_event=None,
                   f'{"，" + str(round(delay, 1)) + "s 后拉起" if delay > 0 else "，立即拉起"}',
                   flush=True)
             tail = _read_tail(log_path, n=30)
+            try:
+                _record_crash_event(
+                    'proxy-watchdog', 'backend', pid=pid, exit_code=code,
+                    uptime_sec=uptime, log_tail=tail)
+            except Exception:  # noqa: BLE001 —— 事件记录失败不阻断自愈
+                pass
             if tail.strip():
                 print('       ----- proxy-backend.log (崩溃前尾部) -----', flush=True)
                 for line in tail.rstrip().splitlines():
@@ -1852,4 +2008,27 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    _proxy_log_handle = _setup_proxy_log()
+    try:
+        main()
+    except SystemExit as _exc:
+        _code = _exc.code
+        if _code not in (0, None):
+            try:
+                _record_crash_event(
+                    'proxy-exit', 'proxy', pid=os.getpid(),
+                    exit_code=_code if isinstance(_code, int) else 1,
+                    message=f'proxy 以非零状态退出 (code={_code})')
+            except Exception:  # noqa: BLE001
+                pass
+        raise
+    except BaseException as _exc:
+        try:
+            import traceback as _tb
+            _record_crash_event(
+                'proxy-exception', 'proxy', pid=os.getpid(), exit_code=1,
+                message=f'{type(_exc).__name__}: {_exc}',
+                traceback_text=_tb.format_exc())
+        except Exception:  # noqa: BLE001
+            pass
+        raise

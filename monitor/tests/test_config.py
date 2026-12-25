@@ -24,8 +24,11 @@ def test_load_defaults_and_log_paths(tmp_path):
     assert cfg.stack.proxy_port == 18080
     assert cfg.stack.backend_port == 13001
     assert cfg.stack.log_files['chat'] == str(server / 'ai-chat.log')
+    assert cfg.stack.log_files['proxy'] == str(server / 'proxy.log')
     assert tuple(cfg.stack.log_files) == LOG_FILE_ORDER
     assert cfg.stack.log_labels['serve'] == 'oc-serve.log'
+    assert cfg.stack.log_labels['proxy'] == 'proxy.log'
+    assert cfg.stack.crash_events_file == str(server / 'crash-events.jsonl')
 
 
 def test_monitor_env_overrides_stack_and_chat_log(tmp_path):

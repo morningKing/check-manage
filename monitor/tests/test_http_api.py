@@ -141,6 +141,25 @@ def test_static_health_auth_and_overview(tmp_path):
         assert status == 200 and json.loads(body)['events'][0]['alert_key'] == 'cpu.high'
 
 
+def test_crashes_api(tmp_path):
+    cfg = _cfg(tmp_path)
+    with _running(cfg) as (base, service):
+        service.store.record_crash_incident(
+            2000, 'proxy', 'unknown', 'proxy gone', {'pid': 1})
+        status, _, body = _get(base + '/api/crashes?limit=5', 'A' * 32)
+        assert status == 200
+        incidents = json.loads(body)['incidents']
+        assert incidents[0]['role'] == 'proxy' and incidents[0]['summary'] == 'proxy gone'
+        status, _, _ = _get(base + '/api/crashes?limit=0', 'A' * 32)
+        assert status == 400
+        status, _, _ = _get(base + '/api/crashes?limit=101', 'A' * 32)
+        assert status == 400
+        status, _, _ = _get(base + '/api/crashes?limit=x', 'A' * 32)
+        assert status == 400
+        status, _, _ = _get(base + '/api/crashes')
+        assert status == 401
+
+
 def test_history_and_log_api(tmp_path):
     cfg = _cfg(tmp_path)
     with _running(cfg) as (base, _):
