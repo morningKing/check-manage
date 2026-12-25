@@ -172,6 +172,18 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
                     return self._error(400, 'limit 1..1000')
                 events = self._service().store.recent_alert_events(limit)
                 return self._json(200, {'events': events})
+            if path == '/api/crashes':
+                try:
+                    limit = int((query.get('limit') or ['20'])[0])
+                except ValueError:
+                    return self._error(400, 'limit 必须是整数')
+                if limit < 1 or limit > 100:
+                    return self._error(400, 'limit 1..100')
+                svc = self._service()
+                recent_fn = getattr(svc, 'recent_crashes', None)
+                incidents = (recent_fn(limit) if callable(recent_fn)
+                             else svc.store.recent_crash_incidents(limit))
+                return self._json(200, {'incidents': incidents})
             if path == '/api/history':
                 metrics = [m.strip() for m in (query.get('metrics') or [''])[0].split(',') if m.strip()]
                 if not metrics or len(metrics) > 8:

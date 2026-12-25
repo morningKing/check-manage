@@ -239,3 +239,40 @@ def test_service_wires_autoheal_into_snapshot_and_overview(tmp_path, monkeypatch
         cfg, stack=dataclasses.replace(cfg.stack, openapi_split=True))
     assert svc.reload_stack_config(new_cfg) is True
     assert healer.updated is svc.cfg
+
+
+def test_service_wires_crash_diagnostics_into_overview(tmp_path, monkeypatch):
+    import dataclasses
+
+    class FakeCrash:
+        def __init__(self):
+            self.observed = []
+            self.updated = None
+
+        def observe(self, snapshot, now):
+            self.observed.append((snapshot, now))
+            return []
+
+        def recent(self, limit=10):
+            return [{'id': 1, 'role': 'proxy', 'category': 'unknown',
+                     'summary': 'gone', 'ts_ms': 1000, 'evidence': {}}]
+
+        def update_config(self, new_cfg):
+            self.updated = new_cfg
+
+    cfg = _cfg(tmp_path)
+    crash = FakeCrash()
+    svc = MonitorService(cfg, MonitorStore(cfg.db_path), host=_Host(), processes=_Procs(),
+                         services=_Svcs(), database=_Db(), logs=_Logs(),
+                         now_fn=lambda: 1000.0, crash_diag=crash)
+    monkeypatch.setattr('monitor.collectors.runtime.requests.get',
+                        lambda *a, **k: (_ for _ in ()).throw(OSError('down')))
+    svc.sample_once()
+    assert crash.observed and crash.observed[0][1] == 1000.0
+    ov = svc.latest_overview()
+    assert ov['crashes'][0]['summary'] == 'gone'
+    assert svc.recent_crashes(5)[0]['id'] == 1
+    new_cfg = dataclasses.replace(
+        cfg, stack=dataclasses.replace(cfg.stack, openapi_split=True))
+    assert svc.reload_stack_config(new_cfg) is True
+    assert crash.updated is svc.cfg

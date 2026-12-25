@@ -68,6 +68,17 @@ main { padding:16px 20px 40px; max-width:1600px; margin:0 auto; }
 .collector-errors { margin-bottom:12px; padding:8px 10px; border:1px solid #fca5a5; border-radius:8px;
   background:#fef2f2; color:#991b1b; font-size:12px; }
 .collector-errors div + div { margin-top:4px; }
+.crash-list { display:flex; flex-direction:column; gap:6px; font-size:12px; }
+.crash-item { border:1px solid var(--line); border-radius:8px; padding:6px 8px; background:#fff; }
+.crash-item summary { cursor:pointer; font-weight:600; }
+.crash-item.crash-native_crash, .crash-item.crash-memory_error { border-color:#fca5a5; }
+.crash-detail { display:flex; flex-direction:column; gap:6px; margin-top:8px; }
+.crash-meta { margin-bottom:2px; }
+.crash-evidence-title { font-size:11px; color:var(--muted); margin-bottom:2px; }
+.crash-traceback { max-height:220px; }
+.crash-win-events, .crash-metrics { display:flex; flex-direction:column; gap:3px; font-size:11px;
+  background:#f8fafc; border-radius:6px; padding:6px 8px; word-break:break-word; }
+.crash-win-event { font-family:Consolas, "Courier New", monospace; }
 .terminal-snippet { background:#0f172a; color:#e2e8f0; font-family:Consolas, "Courier New", monospace;
   font-size:12px; padding:10px; border-radius:8px; max-height:180px; overflow:auto; white-space:pre-wrap; }
 .recent-error-item { display:block; width:100%; text-align:left; background:transparent; color:inherit;

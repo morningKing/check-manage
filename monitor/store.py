@@ -32,6 +32,16 @@ CREATE TABLE IF NOT EXISTS alert_events (
   meta_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_alert_events_ts ON alert_events(ts_ms DESC);
+CREATE TABLE IF NOT EXISTS crash_incidents (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  category TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  evidence_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_crash_incidents_ts ON crash_incidents(ts_ms DESC);
 """
 
 
@@ -111,10 +121,55 @@ class MonitorStore:
                 ]
         return {'range': range_key, 'stepSec': int(bucket_ms // 1000), 'series': series}
 
+    def record_crash_incident(self, ts_ms: int, role: str, category: str,
+                              summary: str, evidence: dict,
+                              updated_at_ms: int | None = None) -> int:
+        now_ms = int(updated_at_ms if updated_at_ms is not None else ts_ms)
+        payload = json.dumps(evidence or {}, ensure_ascii=False)
+        with self._connect() as conn:
+            cur = conn.execute(
+                'INSERT INTO crash_incidents(ts_ms, updated_at_ms, role, category, '
+                'summary, evidence_json) VALUES (?, ?, ?, ?, ?, ?)',
+                (int(ts_ms), now_ms, str(role), str(category), str(summary), payload))
+            return int(cur.lastrowid)
+
+    def update_crash_incident(self, incident_id: int, category: str, summary: str,
+                              evidence: dict, updated_at_ms: int | None = None) -> None:
+        now_ms = int(updated_at_ms if updated_at_ms is not None else time.time() * 1000)
+        with self._connect() as conn:
+            conn.execute(
+                'UPDATE crash_incidents SET category = ?, summary = ?, evidence_json = ?, '
+                'updated_at_ms = ? WHERE id = ?',
+                (str(category), str(summary),
+                 json.dumps(evidence or {}, ensure_ascii=False), now_ms, int(incident_id)))
+
+    def recent_crash_incidents(self, limit: int = 20) -> list[dict]:
+        limit = max(1, min(int(limit), 200))
+        with self._connect() as conn:
+            rows = conn.execute(
+                'SELECT id, ts_ms, updated_at_ms, role, category, summary, evidence_json '
+                'FROM crash_incidents ORDER BY ts_ms DESC, id DESC LIMIT ?', (limit,)).fetchall()
+        out = []
+        for row in rows:
+            try:
+                evidence = json.loads(row['evidence_json'] or '{}')
+            except (TypeError, ValueError):
+                evidence = {}
+            if not isinstance(evidence, dict):
+                evidence = {}
+            out.append({
+                'id': row['id'], 'ts_ms': row['ts_ms'],
+                'updated_at_ms': row['updated_at_ms'], 'role': row['role'],
+                'category': row['category'], 'summary': row['summary'],
+                'evidence': evidence,
+            })
+        return out
+
     def prune(self, retention_days: float, now_ms: int | None = None) -> tuple[int, int]:
         now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
         cutoff = now_ms - int(retention_days * 86_400_000)
         with self._connect() as conn:
             c1 = conn.execute('DELETE FROM metric_samples WHERE ts_ms < ?', (cutoff,)).rowcount
             c2 = conn.execute('DELETE FROM alert_events WHERE ts_ms < ?', (cutoff,)).rowcount
+            conn.execute('DELETE FROM crash_incidents WHERE ts_ms < ?', (cutoff,))
         return c1, c2

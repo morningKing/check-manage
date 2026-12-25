@@ -18,6 +18,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 import proxy
 
 
+@pytest.fixture(autouse=True)
+def _isolate_crash_events(tmp_path, monkeypatch):
+    monkeypatch.setattr(proxy, 'CRASH_EVENTS_LOG', str(tmp_path / 'crash-events.jsonl'))
+
+
 class _FakeProc:
     _seq = 100
 
