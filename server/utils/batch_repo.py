@@ -1411,6 +1411,19 @@ def reset_failed_to_pending(user_id: str, batch_id: str, *,
     return count
 
 
+def _pending_queue_ahead_map(rows: list[dict]) -> dict:
+    """批量取 pending 子任务的 queueAheadCount（best-effort；失败返回空 dict）。"""
+    pending_ids = [r.get('id') for r in rows
+                   if r.get('status') == 'pending' and r.get('id')]
+    if not pending_ids:
+        return {}
+    try:
+        from utils.batch_queue import queue_ahead_counts
+        return queue_ahead_counts(pending_ids)
+    except Exception:  # noqa: BLE001 —— 排队位置计算失败不影响主响应
+        return {}
+
+
 def get_batch_results(batch_id: str) -> list[dict]:
     """按 batch_seq 顺序返回每个子任务的结果。
 
@@ -1447,17 +1460,20 @@ def get_batch_results(batch_id: str) -> list[dict]:
             cur.execute(sql, (batch_id,))
             rows = [dict(r) for r in cur.fetchall()]
 
+    ahead_map = _pending_queue_ahead_map(rows)
     results = []
     for r in rows:
         raw = r.get('batch_input_file') or ''
         name = raw.replace('\\', '/').rsplit('/', 1)[-1]
         completed = r['status'] == 'completed'
+        pending = r['status'] == 'pending'
         results.append({
             'name': name,
             'status': r['status'],
             'output': _text_from_content(r.get('content')) if completed else None,
             'error': r.get('error_message'),
             'usage': get_session_usage(r['id']),
+            'queueAheadCount': ahead_map.get(r['id']) if pending else None,
         })
     return results
 
@@ -1998,7 +2014,8 @@ def get_batch_progress_ext(batch_id: str) -> dict:
 
 def get_children_progress(batch_id: str) -> list[dict]:
     """P1-A1：per-child 结构化状态（attempt/retryable/error/lastProgressAt）。
-    best-effort，失败返回空列表。"""
+    best-effort，失败返回空列表。pending 子任务附带 queueAheadCount（前面还有多少个
+    当前可被 worker 认领的 pending 任务，按认领顺序计算；非 pending 为 null）。"""
     try:
         from psycopg2.extras import RealDictCursor
         with get_db() as conn:
@@ -2010,9 +2027,11 @@ def get_children_progress(batch_id: str) -> list[dict]:
                     "FROM ai_chat_sessions WHERE batch_id = %s "
                     "AND deleted_at IS NULL ORDER BY batch_seq", (batch_id,))
                 rows = [dict(r) for r in cur.fetchall()]
+        ahead_map = _pending_queue_ahead_map(rows)
         out = []
         for r in rows:
             terminal = r['status'] in ('completed', 'failed', 'cancelled', 'needs_review')
+            pending = r['status'] == 'pending'
             out.append({
                 'childId': r['id'],
                 'seq': r['batch_seq'],
@@ -2022,6 +2041,7 @@ def get_children_progress(batch_id: str) -> list[dict]:
                 'retryCount': r['retry_count'] or 0,
                 'retryable': not terminal,
                 'lastProgressAt': r['last_active_at'].isoformat() if r.get('last_active_at') else None,
+                'queueAheadCount': ahead_map.get(r['id']) if pending else None,
                 # 评审跟进（2026-11-01）：核对不过的子会话以 completed 收口、
                 # error_message 为 NULL——children 增量携带 gateStatus/gateError
                 # （命名对齐 child.status 事件流），恢复门禁失败外部可见性。

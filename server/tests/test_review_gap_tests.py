@@ -1273,10 +1273,12 @@ def test_batch_out_children_array(db_conn, user_id, gap_open_client):
         assert first['retryCount'] == 0
         assert first['retryable'] is True     # 非终态可重试
         assert first['error'] == {'code': None, 'message': None, 'retryable': False}
+        assert isinstance(first['queueAheadCount'], int)
+        assert second['queueAheadCount'] == first['queueAheadCount'] + 1
         assert second['childId'] == sids[1] and second['name'] == 'b.pdf'
         for c in children:
             assert {'childId', 'name', 'status', 'attempt', 'retryCount',
-                    'retryable', 'error'} <= set(c)
+                    'retryable', 'queueAheadCount', 'error'} <= set(c)
     finally:
         _cleanup_open_batch(db_conn, bid, kid)
 
@@ -1299,6 +1301,7 @@ def test_batch_out_children_gate_fields(db_conn, user_id, gap_open_client):
         assert r.status_code == 200, r.get_data(as_text=True)
         child = r.get_json()['children'][0]
         assert child['status'] == 'completed'
+        assert child['queueAheadCount'] is None
         assert child['gateStatus'] == 'failed'
         assert child['gateError'] == 'action_gate: c1(需 w ~ x,实际命中 0/1)'
         # 既有 error 结构不变：completed 不带 code/retryable，message 仍读
