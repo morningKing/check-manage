@@ -151,6 +151,25 @@ def test_queue_ahead_counts_empty_input_skips_db():
     assert batch_queue_ahead_counts([]) == {}
 
 
+def test_children_and_results_expose_per_child_queue_ahead(user_id, db_conn):
+    """批任务详情 children[] 与 /results 的每个 pending 子任务都有独立 queueAheadCount。"""
+    now = datetime.now(timezone.utc)
+    bid, [s0, s1, s2] = _seed_batch(
+        db_conn, user_id, priority=80, created_at=now,
+        statuses=('pending', 'running', 'pending'), name='queue-test-children')
+    from utils.batch_repo import get_batch_results, get_children_progress
+    children = get_children_progress(bid)
+    assert [c['status'] for c in children] == ['pending', 'running', 'pending']
+    assert isinstance(children[0]['queueAheadCount'], int)
+    assert children[1]['queueAheadCount'] is None
+    assert children[2]['queueAheadCount'] == children[0]['queueAheadCount'] + 1
+    results = get_batch_results(bid)
+    assert [r['status'] for r in results] == ['pending', 'running', 'pending']
+    assert results[0]['queueAheadCount'] == children[0]['queueAheadCount']
+    assert results[1]['queueAheadCount'] is None
+    assert results[2]['queueAheadCount'] == children[2]['queueAheadCount']
+
+
 def test_claim_ordering_predicate_shared_with_engine():
     """源码层防漂移：our SQL 的 ORDER BY 与 claim 查询的 ORDER BY 同序。"""
     import inspect
