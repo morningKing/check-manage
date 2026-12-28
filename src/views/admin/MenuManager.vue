@@ -290,6 +290,7 @@ import { useMenuStore, usePageConfigStore, useExportScriptStore, useRoleStore } 
 import { ConfirmDialog } from '@/components/common'
 import type { MenuItem, MenuFormData, MenuType } from '@/types'
 import { createEmptyMenuFormData, MENU_TYPE_OPTIONS } from '@/types'
+import { buildParentMenuOptions } from '@/utils/menuParentOptions'
 
 // ==================== Store ====================
 
@@ -493,61 +494,17 @@ const availableMenuTypeOptions = computed(() => {
 
 /**
  * 可选的父级菜单选项
- * 根据菜单类型规则过滤
- *
- * 特殊规则：数据菜单当前挂在工作空间下时（非标准层级），
- * 允许将其父级改为工作空间或项目，用于将错位菜单归位。
- * 其他情况严格按层级规则：项目→工作空间，数据→项目。
+ * 根据菜单类型规则过滤（workspace/project 作为容器必须继续下钻，
+ * 否则项目不会出现在数据菜单的父级候选里）
  */
 const availableParentOptions = computed(() => {
-  const options: Array<{ value: string; label: string; disabled?: boolean }> = []
-
-  // 判断当前数据菜单是否挂在工作空间下（非标准层级）
-  function isDataMisplacedUnderWorkspace(): boolean {
-    if (!isEditMode.value || formData.value.menuType !== 'data' || !formData.value.parentId) return false
-    const parent = menuStore.getMenuById(formData.value.parentId)
-    return parent?.menuType === 'workspace'
-  }
-
-  // 递归构建菜单选项
-  function buildOptions(menus: MenuItem[], prefix: string = '') {
-    menus.forEach(menu => {
-      // 排除系统菜单
-      if (menu.menuType === 'system') return
-
-      // 排除当前编辑的菜单及其子菜单
-      if (isEditMode.value && formData.value.id) {
-        if (menu.id === formData.value.id) return
-        if (isDescendant(formData.value.id, menu.id)) return
-      }
-
-      const targetMenuType = formData.value.menuType
-      if (targetMenuType === 'project') {
-        // 项目只能选择工作空间作为父级
-        if (menu.menuType !== 'workspace') return
-      } else if (targetMenuType === 'data') {
-        // 标准情况：数据菜单只能选择项目作为父级
-        if (!isDataMisplacedUnderWorkspace() && menu.menuType !== 'project') return
-        // 非标准情况（挂在 workspace 下）：允许选择 workspace 或 project
-        if (isDataMisplacedUnderWorkspace() && menu.menuType !== 'workspace' && menu.menuType !== 'project') return
-      }
-
-      const label = prefix + menu.name
-      options.push({ value: menu.id, label })
-
-      // 递归处理子菜单（只继续处理可以作为父级的类型）
-      if (menu.children && menu.children.length > 0) {
-        // 工作空间可以继续展开找项目，项目可以继续展开找数据菜单的父级候选
-        if (menu.menuType === 'workspace' || menu.menuType === 'project') {
-          buildOptions(menu.children, label + ' / ')
-        }
-      }
-    })
-  }
-
-  buildOptions(menuTree.value)
-
-  return options
+  const currentParent = formData.value.parentId
+    ? menuStore.getMenuById(formData.value.parentId)
+    : undefined
+  return buildParentMenuOptions(menuTree.value, formData.value.menuType, {
+    editingMenuId: isEditMode.value ? formData.value.id : null,
+    currentParentType: currentParent?.menuType || null
+  })
 })
 
 /**
