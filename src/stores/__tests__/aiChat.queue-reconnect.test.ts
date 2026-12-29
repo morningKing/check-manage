@@ -183,12 +183,44 @@ describe('history adoption keeps pending queued bubbles', () => {
     s.streamSid = null
     s.messages[SID] = [
       { id: 'm-u1', role: 'user', content: [{ type: 'text', text: 'older' }], seq: 1 },
-      userMsg('local_q1', 'queued', { queued: true }),
+      { id: 'local_q1', role: 'user', content: [{ type: 'text', text: 'queued' }], queued: true },
     ] as never
     s.queuedBySession[SID] = [{ localId: 'local_q1', content: 'queued', paths: [] }]
 
     await s.reloadMessages(SID)
 
     expect(s.messages[SID].map(m => m.id)).toEqual(['m-u1', 'm-u3', 'm-a3', 'local_q1'])
+  })
+})
+
+describe('stale runtime-state reconciliation', () => {
+  it('对账查询期间开了新回合：过期的 idle 响应不得清掉 streaming', async () => {
+    vi.mocked(api.createSession).mockResolvedValue({ id: SID, title: '新会话' } as never)
+    vi.mocked(api.getMessages).mockResolvedValue({ messages: [] } as never)
+    vi.mocked(api.sendMessage).mockResolvedValue({
+      messageId: 'm-u1', model: null, agent: null,
+    } as never)
+    let resolveRuntime!: (v: any) => void
+    vi.mocked(api.getRuntimeState).mockImplementation(
+      () => new Promise(res => { resolveRuntime = res }) as never)
+    vi.mocked(api.createEventStream).mockReturnValue({ close: vi.fn() } as never)
+
+    const s = useAiChatStore()
+    await s.startNewSession()
+    // 打开会话后的异步对账还在飞（runtime-state 未返回）
+    const syncP = s._syncAfterReconnect(SID)
+    // 查询期间用户已发出新回合
+    await s.sendUserMessage('new turn during sync')
+    expect(s.streaming[SID]).toBe(true)
+
+    // 迟到的旧 idle 响应到达
+    resolveRuntime({
+      sessionId: SID, sessionStatus: 'active', turnStatus: 'idle',
+      opencodeSessionId: 'oc_1', lastMessageId: null, error: null,
+    })
+    await syncP
+
+    expect(s.streaming[SID]).toBe(true)
+    expect(s.messages[SID].some(m => m.id === 'm-u1')).toBe(true)
   })
 })

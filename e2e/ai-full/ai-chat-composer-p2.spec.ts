@@ -130,3 +130,85 @@ test('排队插话：撤回 + 编辑回填', async ({ page, request }) => {
     return msgs.some((m: any) => m.role === 'assistant') ? true : null
   }, { timeoutMs: 300_000, intervalMs: 3000 })
 })
+
+test('切页签期间回合结束：排队消息保留并自动补发', async ({ page, request }) => {
+  const created = await api(request, 'POST', '/ai/chat/sessions', {})
+  const sid = created.json.id
+  await api(request, 'PATCH', `/ai/chat/sessions/${sid}`, { title: tag('queue-tab') })
+
+  // 拉长首轮，给排队+切页签操作留窗口
+  const models = await api(request, 'GET', '/ai/chat/models')
+  const defModel = (models.json?.models || [])
+    .find((m: any) => m.id === models.json?.default)
+  const variant = defModel?.variants?.includes('max')
+    ? 'max' : (defModel?.variants || []).slice(-1)[0]
+  if (variant) {
+    await page.addInitScript(({ id, v }) => {
+      localStorage.setItem(`check-manage:ai-chat:variant:${id}`, v)
+    }, { id: sid, v: variant })
+  }
+
+  await openChatSession(page, sid)
+  const composer = page.locator('.composer-input textarea')
+  await composer.waitFor({ state: 'visible', timeout: 30_000 })
+  await page.waitForSelector('.ai-chat__welcome', { state: 'detached', timeout: 60_000 })
+  // activeId 从 null → sid 时草稿 watcher 会把输入框刷成 readDraft(sid)；
+  // 等这次重置落定再输入，避免刚 fill 的文本被随即清空（Enter 成空操作）。
+  await page.waitForTimeout(1000)
+
+  await composer.fill(
+    '请写一篇 800 字的中文散文，主题：春天。不要使用任何工具，直接输出正文。')
+  await expect(composer).toHaveValue(/春天/)
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.composer-send--stop')).toBeVisible({ timeout: 30_000 })
+
+  const q = `排队切页签-${Date.now()}`
+  await composer.fill(q)
+  await expect(composer).toHaveValue(q)
+  await page.keyboard.press('Enter')
+  const queued = page.locator('.msg')
+    .filter({ has: page.locator('.msg__queued-tag') })
+    .filter({ hasText: q })
+  await expect(queued).toBeVisible({ timeout: 15_000 })
+
+  // 记录 AI 页签标题（此时页签栏：首页 + AI 助手）
+  const aiTab = page.locator('.tab-item').filter({ hasNotText: '首页' }).last()
+  await expect(aiTab).toBeVisible({ timeout: 15_000 })
+  const aiTabName = (await aiTab.locator('.tab-name').innerText()).trim()
+
+  // 点其他页签（首页）：AI 页被 keep-alive 失活 → SSE suspend
+  await page.locator('.tab-item').filter({ hasText: '首页' }).first().click()
+  await expect(page).toHaveURL(/\/home/, { timeout: 15_000 })
+
+  // 离开期间首轮在服务端真正收敛（idle + 助手消息已落库；SSE 关闭期间
+  // session.idle 事件错过，只能靠切回后的 runtime-state 对账发现）
+  await waitFor(async () => {
+    const st = await api(request, 'GET', `/ai/chat/sessions/${sid}/runtime-state`)
+    if (st.json?.turnStatus !== 'idle') return null
+    const r = await api(request, 'GET', `/ai/chat/sessions/${sid}/messages`)
+    const msgs = r.json?.messages || []
+    return msgs.some((m: any) => m.role === 'assistant') ? true : null
+  }, { timeoutMs: 300_000, intervalMs: 1000 })
+
+  // 切回 AI 页签：重连对账发现 idle → 保留排队气泡并补发
+  await page.locator('.tab-item').filter({ hasText: aiTabName }).first().click()
+  await expect(page).toHaveURL(/\/ai-chat/, { timeout: 15_000 })
+
+  // 补发成功：排队消息落库为正式 user 消息
+  await waitFor(async () => {
+    const r = await api(request, 'GET', `/ai/chat/sessions/${sid}/messages`)
+    const msgs = r.json?.messages || []
+    return msgs.some((m: any) => m.role === 'user'
+      && JSON.stringify(m.content).includes(q)) ? true : null
+  }, { timeoutMs: 60_000, intervalMs: 1000 })
+
+  // UI：排队标记消失，消息以正式气泡可见
+  await expect(page.locator('.msg').filter({ hasText: q }).first())
+    .toBeVisible({ timeout: 15_000 })
+  await expect(page.locator('.msg')
+    .filter({ has: page.locator('.msg__queued-tag') })
+    .filter({ hasText: q })).toHaveCount(0)
+
+  // 清理：中止补发触发的第二回合，避免继续占模型
+  await api(request, 'POST', `/ai/chat/sessions/${sid}/abort`, {})
+})
