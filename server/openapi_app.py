@@ -24,6 +24,7 @@ from routes.open_api_ai_sessions import open_api_ai_sessions_bp
 from routes.open_api_batches import open_api_batches_bp
 from routes.open_api_orchestrations import open_api_orchestrations_bp
 from routes.open_api_prompt_templates import open_api_prompt_templates_bp
+from routes.thread_metrics import thread_metrics_bp
 from utils import batch_engine, conn_budget
 from utils.logging_setup import setup_logging
 from utils.openapi_hooks import register_openapi_hooks
@@ -66,8 +67,10 @@ app = Flask('openapi_app', static_folder=None)
 if CORS_ALLOWED_ORIGINS:
     CORS(app, origins=CORS_ALLOWED_ORIGINS)
 
+app.config['THREAD_SNAPSHOT_ROLE'] = ROLE
 for _bp in (open_api_batches_bp, open_api_ai_sessions_bp,
-            open_api_orchestrations_bp, open_api_prompt_templates_bp):
+            open_api_orchestrations_bp, open_api_prompt_templates_bp,
+            thread_metrics_bp):
     app.register_blueprint(_bp)
 register_openapi_hooks(app)
 

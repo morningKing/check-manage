@@ -18,7 +18,12 @@
   - 关闭方式：`monitor/.env` 设 `AUTOHEAL_ENABLED=0`（或只读模式 `DEPLOY_ENABLED=0`），重启监控生效；维护停服务前请先关闭，否则监控会按缺失自动拉起
   - OpenAPI 路由恢复：proxy 侧 `openapi-reconcile` 线程在 `OPENAPI_SPLIT=1` 时每 5s 探活 `/healthz`，独立进程被自愈拉起后自动把路由态切回（此前拒连置 down 后需重启 proxy 才恢复）
 - OpenAPI 监控口径：进程表/历史指标 `proc.openapi.threads` 采集其实际 OS 线程数；`runtime.threads_total` 在 `OPENAPI_SPLIT=1` 时为主后端线程数 + OpenAPI 进程线程数（明细见 `runtime.threads.mainBackendTotal` / `runtime.threads.openapiProcessThreads`），拆分关闭时不并入；`runtime.openapi_threads` 可在趋势图查看；告警 `proc.openapi` / `svc.openapi`（仅拆分启用时）与 `runtime.openapi_threads`（阈值 `ALERT_OPENAPI_THREADS_WARN`，默认 `OPENAPI_THREADS + 64`）
-- 数据库与批任务：连接使用率（connections/max_connections）、active/idle/idle_in_transaction、批任务 needs_review/paused/attempts_running/failed_1h、租约心跳、outbox、表膨胀 Top5
+- 数据库与批任务：连接使用率（connections/max_connections）、active/idle/idle_in_transaction、批任务 needs_review/paused/attempts_running/failed_1h、租约心跳、outbox、表膨胀 Top5；历史指标新增 `db.lock_waiting` / `db.max_xact_sec` / `db.idle_in_transaction`
+- 线程等待现场（`线程现场` 面板，监控线程卡死/等待现场）：
+  - 数据源：主后端与 OpenAPI 进程 `GET /metrics/threads`（threading.enumerate + sys._current_frames 只读线程栈快照，仅本机回环来源可访问）、Proxy `GET /__monitor/threads`（同样的回环限制）；按 `(thread ident, stackHash)` 跟踪栈持续不变的时长 `waitedSec`
+  - 展示：角色摘要（线程数/卡死候选数/最长停滞/等待分类计数）+ 角色页签线程表（线程名、等待类型：空闲/长连接空闲/流等待/队列/锁条件/网络IO/其他/采集线程、停滞秒数、顶部栈帧、可展开调用栈）；空闲类与采集线程不计卡死候选
+  - 自动抓取现场：DB 锁等待/空闲事务>5/最长事务>30s、探针异常或延迟 >= `ALERT_THREAD_CAPTURE_LATENCY_MS`（默认 2000ms）、线程数超阈值、SSE 槽位饱和、出现卡死候选（栈停滞 >= `ALERT_THREAD_STUCK_SEC` 默认 60s）时，自动把各进程完整线程快照写入监控 SQLite `thread_snapshots`（同因冷却 `MONITOR_THREAD_CAPTURE_COOLDOWN_SEC` 默认 60s，最多 200 条并随保留期清理）；页面「抓取快照」可手动抓取，点击历史快照查看当时线程栈
+  - 告警：`thread.stuck`（warning，卡死候选数 > 0，消息含各角色数量）；`POST /api/threads/capture` 与 `GET /api/threads` / `GET /api/threads?role=...` / `GET /api/threads/snapshots/<id>` 提供 API
 - 告警与异常日志：活动告警（首次/最近时间）、最近告警事件（`/api/alerts`）；最近异常日志可点击跳到「运行日志」对应来源并预填筛选关键字
 - 崩溃根因诊断（`崩溃诊断` 面板；`/api/overview` 的 `crashes` 与 `GET /api/crashes?limit=1..100`）：
   - 采集：监控每轮采样检测角色 `running -> missing` 过渡；同时增量消费 `server/crash-events.jsonl`（`CRASH_EVENTS_FILE` 可覆盖）——proxy 的 backend-watchdog 退出、proxy 启动期子进程立即退出、proxy 进程未捕获异常/非零退出都会写结构化事件（pid/exitCode/uptime/日志尾/traceback），可覆盖 watchdog 秒级自动重启导致监控采样看不到缺失的间隙
@@ -46,6 +51,8 @@
 - 所有 `/api/*`（除 `/api/healthz`）需 `Authorization: Bearer <MONITOR_TOKEN>` 或 `X-Monitor-Token`
 - `/api/history` 仅接受已知指标白名单（固定标量 + 当前磁盘/服务/进程/配置派生名称），未知指标返回 400
 - PostgreSQL 采集使用短连接 + `statement_timeout=2000` + `default_transaction_read_only=on` 与 `set_session(readonly=True)` 双重只读防线
+- 线程快照端点只返回 Python 栈帧位置（文件/行/函数名，不含局部变量/源码文本），主后端/OpenAPI 的 `/metrics/threads` 与 Proxy 的 `/__monitor/threads` 均只允许回环地址（127.0.0.1/::1），非回环返回 403；监控历史快照仅存本机 SQLite `thread_snapshots`
+- 线程现场配置项：`ALERT_THREAD_STUCK_SEC`(60)、`ALERT_THREAD_CAPTURE_LATENCY_MS`(2000)、`MONITOR_THREAD_CAPTURE_COOLDOWN_SEC`(60)、`MONITOR_THREAD_SNAPSHOT_ENABLED`(1)
 - 日志查看白名单 7 个文件（新增 `proxy` → `server/proxy.log`）；旧 `/ai/logs/*` 保留给 MCP `run_log_tail`（主管理端「运行日志」入口已迁移，其白名单仍为 6 个）
 - 崩溃诊断证据只读取 `server/` 下白名单日志与 `server/crash-events.jsonl`（`CRASH_EVENTS_FILE` 可覆盖路径）；Windows 事件查询固定执行 `wevtutil.exe qe Application /q '<常数 XPath>' /f:xml`（无用户输入、参数列表）；证据消息在落库/返回前脱敏 MONITOR_TOKEN 与 DB 密码
 - 监控自带独立 SQLite：`monitor/data/monitor.db`（可通过 `MONITOR_DB_PATH` 修改）；保留期 `MONITOR_RETENTION_DAYS` 默认 7 天（含 crash_incidents）
@@ -55,8 +62,8 @@
 - 单测：`python -m pytest monitor/tests -q`
 - 真实链路 E2E：`npm run test:e2e:monitor`（`playwright.monitor.config.ts`，临时端口/SQLite/日志与 token env 注入，不依赖主后端）
 - 主 `playwright.config.ts` 已 `testIgnore` `e2e/monitor/**`；`npm run test:e2e` 不会尝试拉起监控
-- 关键页面 `data-test`：`history-metric`、`history-range`、`history-stats`、`history-chart`、`alert-events`、`recent-error-item`、`table-bloat`、`collector-errors`、`overview-meta`、`service-<key>`、`proc-row-<role>`、`proc-heal-<role>`、`autoheal-summary`、`crash-panel`、`crash-summary`、`crash-item`、`crash-item-summary`、`crash-open-log`；部署/配置页 `tab-deploy`、`tab-config`、`deploy-git-pull`、`deploy-dist-file`、`deploy-dist-upload`、`deploy-start`、`deploy-log`、`config-file-<id>`、`config-input`、`config-secret-input`、`config-save`、`config-restart-notice`
-- 单测覆盖 env_editor（解析/脱敏/校验/原子写/冲突/符号链接）、deploy（zip-slip/符号链接/限制/布局/回滚、真实 git 快进/脏工作区/non-ff/超时脱敏、一键启动与运行中防重）、HTTP ops API（鉴权/禁用/锁/脱敏/上传/启动）、healer（缺失阈值/运行重置/proxy 整栈/角色白名单/看门狗与 split 跳过/失败退避/脱敏/恢复脚本调用）、crash_diag（规则归类/Windows XML 解析/缺失过渡/事件合并/指标与日志证据/脱敏）、`server/scripts/recover_component.py`（角色分派与失败路径）、proxy 取证日志/事件（tee/轮转/事件 append/看门狗与启动失败写事件）；E2E `system-monitor-ops.spec.ts` 覆盖真实配置保存、git pull、zip 上传替换与一键启动，`system-monitor-autoheal.spec.ts` 覆盖真实 monitor 自愈链路（缺失角色→拉起子进程→运行恢复、proxy 缺失→start.sh），`system-monitor-crash.spec.ts` 覆盖真实崩溃诊断链路（角色 running→missing → 归类 python_exception → 证据/日志跳转）
+- 关键页面 `data-test`：`history-metric`、`history-range`、`history-stats`、`history-chart`、`alert-events`、`recent-error-item`、`table-bloat`、`collector-errors`、`overview-meta`、`service-<key>`、`proc-row-<role>`、`proc-heal-<role>`、`autoheal-summary`、`crash-panel`、`crash-summary`、`crash-item`、`crash-item-summary`、`crash-open-log`；线程现场 `threads-meta`、`thread-role-<role>`、`thread-role-tab-<role>`、`thread-row`、`thread-stuck-badge`、`thread-stack-details`、`thread-snapshots`、`thread-snapshot-item`、`threads-capture-btn`、`thread-snapshot-detail`；部署/配置页 `tab-deploy`、`tab-config`、`deploy-git-pull`、`deploy-dist-file`、`deploy-dist-upload`、`deploy-start`、`deploy-log`、`config-file-<id>`、`config-input`、`config-secret-input`、`config-save`、`config-restart-notice`
+- 单测覆盖 env_editor（解析/脱敏/校验/原子写/冲突/符号链接）、deploy（zip-slip/符号链接/限制/布局/回滚、真实 git 快进/脏工作区/non-ff/超时脱敏、一键启动与运行中防重）、HTTP ops API（鉴权/禁用/锁/脱敏/上传/启动）、healer（缺失阈值/运行重置/proxy 整栈/角色白名单/看门狗与 split 跳过/失败退避/脱敏/恢复脚本调用）、crash_diag（规则归类/Windows XML 解析/缺失过渡/事件合并/指标与日志证据/脱敏）、`server/scripts/recover_component.py`（角色分派与失败路径）、proxy 取证日志/事件（tee/轮转/事件 append/看门狗与启动失败写事件）；E2E `system-monitor-ops.spec.ts` 覆盖真实配置保存、git pull、zip 上传替换与一键启动，`system-monitor-autoheal.spec.ts` 覆盖真实 monitor 自愈链路（缺失角色→拉起子进程→运行恢复、proxy 缺失→start.sh），`system-monitor-crash.spec.ts` 覆盖真实崩溃诊断链路（角色 running→missing → 归类 python_exception → 证据/日志跳转），`system-monitor-threads.spec.ts` 覆盖真实线程现场链路（stub 后端/Proxy 线程栈 → 卡死候选 → 自动/手动快照落库 → 详情栈帧与历史指标）；后端单测覆盖 `utils/thread_snapshot`、主后端/OpenAPI `/metrics/threads` 与 proxy `/__monitor/threads` 回环端点
 
 ## 故障排查
 

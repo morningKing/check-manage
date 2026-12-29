@@ -117,3 +117,25 @@ main { padding:16px 20px 40px; max-width:1600px; margin:0 auto; }
 .secret-badge { display:inline-block; font-size:11px; padding:1px 6px; border-radius:99px;
   background:#e0e7ff; color:#3730a3; margin-left:6px; }
 .secret-badge.unset { background:#fee2e2; color:#991b1b; }
+.thread-roles { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:8px; margin-bottom:8px; }
+.thread-role-card { border:1px solid var(--line); border-radius:8px; padding:6px 8px; font-size:12px; background:#f8fafc; }
+.thread-role-card.down { border-color:#fca5a5; background:#fef2f2; color:#991b1b; }
+.thread-role-card .thread-role-name { font-weight:600; }
+.thread-role-card .thread-role-meta { color:var(--muted); margin-top:2px; word-break:break-word; }
+.thread-role-tabs { display:flex; gap:4px; flex-wrap:wrap; margin-bottom:6px; }
+.thread-role-tabs button.active { background:#1d4ed8; color:#fff; border-color:#1d4ed8; }
+.thread-table-wrap { max-height:320px; overflow:auto; border:1px solid var(--line); border-radius:8px; }
+.thread-table th { position:sticky; top:0; background:var(--card); z-index:1; }
+.thread-table tr.thread-stuck td { background:#fef2f2; }
+.thread-table td.thread-top { font-family:Consolas, "Courier New", monospace; max-width:420px; word-break:break-all; }
+.thread-table details pre { margin:4px 0 0; max-height:240px; overflow:auto; background:#0f172a; color:#e2e8f0;
+  padding:8px; border-radius:6px; font-size:11px; line-height:1.4; white-space:pre; }
+.thread-badge { display:inline-block; font-size:11px; padding:1px 6px; border-radius:99px;
+  background:#e2e8f0; color:#334155; margin-left:4px; }
+.thread-badge.stuck { background:#fee2e2; color:var(--crit); }
+.thread-badge.idle { background:#dcfce7; color:var(--ok); }
+.thread-snapshots { display:flex; flex-direction:column; gap:4px; font-size:12px; max-height:200px; overflow:auto; }
+.thread-snapshot-item { text-align:left; font-size:12px; background:#f8fafc; border:1px solid var(--line);
+  border-radius:6px; padding:4px 8px; }
+.thread-snapshot-detail { margin-top:8px; border:1px solid var(--line); border-radius:8px; padding:8px; font-size:12px; }
+.thread-snapshot-detail h3 { font-size:13px; margin:0 0 6px; }

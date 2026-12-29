@@ -744,10 +744,35 @@ class ProxyHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path == '/suggest-ws' or self.path.startswith('/suggest-ws/'):
             self._tunnel_websocket()
+        elif self.path.split('?', 1)[0] == '/__monitor/threads':
+            self._serve_thread_snapshot()
         elif self.path.startswith('/api/') or self.path == '/api':
             self._proxy_to_backend(stream=self._is_sse())
         else:
             self._serve_static_or_fallback()
+
+    def _serve_thread_snapshot(self):
+        """本机监控进程专用：proxy 线程等待现场快照（仅回环来源可访问）。"""
+        host = str(self.client_address[0] if self.client_address else '')
+        if host not in ('127.0.0.1', '::1', '::ffff:127.0.0.1'):
+            self.send_error(403)
+            return
+        try:
+            from utils.thread_snapshot import snapshot_threads
+            body = json.dumps(snapshot_threads('proxy'), ensure_ascii=False).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:  # noqa: BLE001
+            try:
+                self.send_error(500, f'thread snapshot failed: {type(exc).__name__}')
+            except OSError:
+                pass
 
     def do_POST(self):
         self._proxy_to_backend() if self.path.startswith('/api') else self.send_error(405)

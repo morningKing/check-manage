@@ -15,6 +15,9 @@ from monitor.collectors.logs import LogCollector
 from monitor.collectors.processes import ProcessCollector
 from monitor.collectors.runtime import fetch_runtime
 from monitor.collectors.services import ServiceCollector
+from monitor.collectors.threads import (
+    ThreadSnapshotCollector, compact_threads, role_detail,
+)
 from monitor.crash_diag import CrashDiagnostics
 from monitor.healer import AutoHealer
 
@@ -44,6 +47,13 @@ def scalar_metrics(snapshot: dict) -> dict[str, float]:
         out['db.ping_ms'] = float(db['ping_ms'])
     if isinstance(db.get('connections'), (int, float)):
         out['db.connections'] = float(db['connections'])
+    if db.get('ok'):
+        for key, dst in (('lock_waiting', 'db.lock_waiting'),
+                         ('max_xact_sec', 'db.max_xact_sec'),
+                         ('idle_in_transaction', 'db.idle_in_transaction')):
+            v = db.get(key)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                out[dst] = float(v)
     for k in ('pending', 'running', 'failed_1h', 'needs_review',
               'attempts_running', 'outbox_pending', 'outbox_failed', 'lease_age_sec'):
         v = (snapshot.get('batch') or {}).get(k)
@@ -72,6 +82,9 @@ def scalar_metrics(snapshot: dict) -> dict[str, float]:
             v = (item or {}).get(src)
             if isinstance(v, (int, float)):
                 out[f'proc.{role}.{dst}'] = float(v)
+    stuck_total = (snapshot.get('threads') or {}).get('stuckTotal')
+    if isinstance(stuck_total, (int, float)) and not isinstance(stuck_total, bool):
+        out['runtime.threads_stuck'] = float(stuck_total)
     return out
 
 
@@ -121,7 +134,7 @@ def _attach_openapi_threads(runtime, processes, openapi_split: bool) -> dict | N
 class MonitorService:
     def __init__(self, cfg, store, *, host=None, processes=None, services=None,
                  database=None, logs=None, now_fn=time.time, deploy=None, healer=None,
-                 crash_diag=None):
+                 crash_diag=None, threads=None):
         self.cfg = cfg
         self.store = store
         self.deploy = deploy
@@ -132,12 +145,17 @@ class MonitorService:
             'services': services is not None,
             'database': database is not None,
             'logs': logs is not None,
+            'threads': threads is not None,
         }
         self.host = host or HostCollector(str(cfg.deploy_root))
         self.processes = processes or ProcessCollector(getattr(st, 'backend_port', None))
         self.services = services or ServiceCollector(st, cfg.http_timeout)
         self.database = database or DatabaseCollector(st)
         self.logs = logs or LogCollector(st.log_files)
+        self.threads = threads or ThreadSnapshotCollector(
+            st, timeout=cfg.http_timeout,
+            stuck_sec=cfg.thresholds.thread_stuck_sec,
+            enabled=cfg.thread_snapshot_enabled)
         self.now = now_fn
         self.alerts = AlertEngine(cfg.thresholds, store=store, enabled=cfg.alert_enabled,
                                   openapi_split=cfg.stack.openapi_split)
@@ -152,6 +170,9 @@ class MonitorService:
         self._last_db_at = 0.0
         self._last_persist = 0.0
         self._last_prune = 0.0
+        self._threads_raw: dict = {}
+        self._last_thread_capture_at = 0.0
+        self._last_thread_capture_reasons: frozenset = frozenset()
         self._loop_error: str | None = None
         self._last_loop_log = 0.0
         self._stop = threading.Event()
@@ -187,6 +208,16 @@ class MonitorService:
                 self.database = DatabaseCollector(new_stack)
             if not self._injected['logs']:
                 self.logs = LogCollector(new_stack.log_files)
+            if not self._injected['threads']:
+                self.threads = ThreadSnapshotCollector(
+                    new_stack, timeout=self.cfg.http_timeout,
+                    stuck_sec=self.cfg.thresholds.thread_stuck_sec,
+                    enabled=self.cfg.thread_snapshot_enabled)
+            elif hasattr(self.threads, 'set_stuck_sec'):
+                self.threads.set_stuck_sec(self.cfg.thresholds.thread_stuck_sec)
+            self._threads_raw = {}
+            self._last_thread_capture_at = 0.0
+            self._last_thread_capture_reasons = frozenset()
             self._last_db = None
             self._last_db_at = 0.0
             logger.info('monitor stack config reloaded: openapi_split=%s',
@@ -208,21 +239,28 @@ class MonitorService:
 
         now = float(self.now())
         # 各采集器互不依赖：并发执行，避免本地探测/进程扫描串行累加拖慢首屏与采样周期
-        with ThreadPoolExecutor(max_workers=6, thread_name_prefix='monitor-collect') as pool:
+        with ThreadPoolExecutor(max_workers=7, thread_name_prefix='monitor-collect') as pool:
             f_host = pool.submit(self.host.collect)
             f_processes = pool.submit(self.processes.collect)
             f_services = pool.submit(self.services.collect)
             f_db = pool.submit(self._collect_database, now)
             f_logs = pool.submit(self.logs.collect, now=now)
             f_runtime = pool.submit(fetch_runtime, self.cfg.stack.backend_url, self.cfg.http_timeout)
+            f_threads = pool.submit(self.threads.collect, now)
             host = f_host.result()
             processes = f_processes.result()
             services = f_services.result()
             db = f_db.result()
             logs = f_logs.result()
             runtime = f_runtime.result()
+            try:
+                threads_data = f_threads.result()
+            except Exception as exc:  # noqa: BLE001 —— 线程快照失败不拖垮主采样
+                threads_data = {'ts': int(now * 1000), 'enabled': True, 'roles': {},
+                                'lastError': self._sanitize_error(f'{type(exc).__name__}: {exc}')}
         runtime = _attach_openapi_threads(
             runtime, processes, self.cfg.stack.openapi_split)
+        threads_compact = compact_threads(threads_data)
         snapshot = {
             'ts': int(now * 1000),
             'host': host,
@@ -233,6 +271,7 @@ class MonitorService:
             'tables': db.get('tables') or [],
             'runtime': runtime,
             'logs': logs,
+            'threads': threads_compact,
         }
         # 记录采集器 last_error（供 overview.meta.lastErrors；脱敏后截断）
         errors = {}
@@ -241,6 +280,8 @@ class MonitorService:
             err = raw.get('last_error') if isinstance(raw, dict) else None
             if err:
                 errors[name] = self._sanitize_error(err)
+        if isinstance(threads_compact, dict) and threads_compact.get('lastError'):
+            errors['threads'] = self._sanitize_error(threads_compact['lastError'])
         alert_snapshot = snapshot
         if isinstance(runtime, dict):
             alert_snapshot = dict(snapshot)
@@ -264,9 +305,151 @@ class MonitorService:
                 logger.warning('crash diagnostics observe failed: %s', exc)
         with self._lock:
             self._latest = snapshot
+            self._threads_raw = threads_data
             self._ring.append(snapshot)
+        self._maybe_auto_capture_threads(now, snapshot)
         self.flush_samples(now=now)
         return snapshot
+
+    def _thread_capture_reasons(self, snapshot: dict) -> list[str]:
+        reasons: list[str] = []
+        db = snapshot.get('database') or {}
+        try:
+            if (db.get('lock_waiting') or 0) > 0:
+                reasons.append('db_lock_wait')
+            if (db.get('idle_in_transaction') or 0) > 5:
+                reasons.append('db_idle_in_tx')
+            if (db.get('max_xact_sec') or 0) > 30:
+                reasons.append('db_long_xact')
+        except (TypeError, ValueError):
+            pass
+        for key, item in ((snapshot.get('services') or {}).get('items') or {}).items():
+            if not isinstance(item, dict):
+                continue
+            status = item.get('status')
+            if status and status not in ('ok', 'disabled'):
+                reasons.append(f'service_{key}_down')
+            lat = item.get('latency_ms')
+            if (isinstance(lat, (int, float)) and not isinstance(lat, bool)
+                    and lat >= self.cfg.thresholds.thread_capture_latency_ms):
+                reasons.append(f'service_{key}_slow')
+        rt = snapshot.get('runtime')
+        if isinstance(rt, dict):
+            threads = rt.get('threads') if isinstance(rt.get('threads'), dict) else {}
+            total = threads.get('total')
+            if not isinstance(total, (int, float)):
+                total = rt.get('threads_total')
+            if (isinstance(total, (int, float)) and not isinstance(total, bool)
+                    and total > self.cfg.thresholds.backend_threads_warn):
+                reasons.append('threads_high')
+            ot = rt.get('openapiThreads')
+            if (isinstance(ot, (int, float)) and not isinstance(ot, bool)
+                    and ot > self.cfg.thresholds.openapi_threads_warn):
+                reasons.append('openapi_threads_high')
+            sse = rt.get('sse') if isinstance(rt.get('sse'), dict) else {}
+            active, max_sse = sse.get('active'), sse.get('max')
+            if (isinstance(active, (int, float)) and isinstance(max_sse, (int, float))
+                    and not isinstance(active, bool) and max_sse > 0
+                    and active / max_sse > 0.9):
+                reasons.append('sse_saturated')
+        if ((snapshot.get('threads') or {}).get('stuckTotal') or 0) > 0:
+            reasons.append('thread_stuck')
+        return reasons
+
+    def _store_thread_snapshots(self, threads_data: dict, *, trigger: str,
+                                now: float, role: str | None = None) -> list[dict]:
+        metas: list[dict] = []
+        for r, item in (threads_data.get('roles') or {}).items():
+            if role and r != role:
+                continue
+            if not isinstance(item, dict) or not item.get('ok'):
+                continue
+            threads = item.get('threads') or []
+            stuck = int(item.get('stuckCount') or 0)
+            total = int(item.get('threadsTotal') or len(threads))
+            summary = f'{r}: {total} 线程, 卡死候选 {stuck}'
+            if item.get('waitedMaxSec'):
+                summary += f", 最长等待 {item.get('waitedMaxSec')}s"
+            ts_ms = int(item.get('ts') or threads_data.get('ts') or now * 1000)
+            payload = {
+                'ts': ts_ms, 'role': r, 'process': item.get('process'),
+                'pid': item.get('pid'), 'threadsTotal': total, 'stuckCount': stuck,
+                'stuckSecThreshold': item.get('stuckSecThreshold'),
+                'waitedMaxSec': item.get('waitedMaxSec'),
+                'byPrefix': item.get('byPrefix') or {},
+                'waitKinds': item.get('waitKinds') or {},
+                'threads': threads,
+            }
+            sid = self.store.record_thread_snapshot(
+                ts_ms, r, trigger, summary, payload,
+                threads_total=total, stuck_count=stuck)
+            metas.append({'id': sid, 'ts_ms': ts_ms, 'role': r, 'trigger': trigger,
+                          'summary': summary, 'threads_total': total,
+                          'stuck_count': stuck})
+        return metas
+
+    def _maybe_auto_capture_threads(self, now: float, snapshot: dict) -> list[dict]:
+        if not self.cfg.thread_snapshot_enabled:
+            return []
+        reasons = self._thread_capture_reasons(snapshot)
+        if not reasons:
+            self._last_thread_capture_reasons = frozenset()
+            return []
+        reasons_set = frozenset(reasons)
+        cooldown = max(0.0, float(self.cfg.thread_capture_cooldown_sec))
+        if (self._last_thread_capture_at > 0
+                and now - self._last_thread_capture_at < cooldown
+                and not (reasons_set - self._last_thread_capture_reasons)):
+            return []
+        with self._lock:
+            threads_data = self._threads_raw
+        trigger = 'auto:' + ','.join(sorted(reasons_set))
+        metas = self._store_thread_snapshots(threads_data, trigger=trigger, now=now)
+        if metas:
+            self._last_thread_capture_at = now
+            self._last_thread_capture_reasons = reasons_set
+        return metas
+
+    def capture_thread_snapshot(self, role: str | None = None,
+                                trigger: str = 'manual',
+                                now: float | None = None) -> list[dict]:
+        now = float(self.now() if now is None else now)
+        if not self.cfg.thread_snapshot_enabled:
+            return []
+        try:
+            threads_data = self.threads.collect(now)
+        except Exception:  # noqa: BLE001
+            threads_data = self._threads_raw if isinstance(self._threads_raw, dict) else {}
+        compact = compact_threads(threads_data)
+        with self._lock:
+            self._threads_raw = threads_data
+            if isinstance(self._latest, dict):
+                latest = dict(self._latest)
+                latest['threads'] = compact
+                self._latest = latest
+        return self._store_thread_snapshots(threads_data, trigger=trigger, now=now,
+                                            role=role)
+
+    def threads_view(self, role: str | None = None) -> dict:
+        with self._lock:
+            raw = self._threads_raw if isinstance(self._threads_raw, dict) else {}
+        if role:
+            detail = role_detail(raw, role)
+            if detail is None:
+                return {'ts': raw.get('ts'), 'role': role, 'ok': False,
+                        'error': '尚未采集到该进程线程快照'}
+            return detail
+        return {
+            'ts': raw.get('ts'),
+            'enabled': bool(self.cfg.thread_snapshot_enabled),
+            'roles': raw.get('roles') or {},
+            'lastError': raw.get('lastError'),
+            'meta': {
+                'stuckSec': self.cfg.thresholds.thread_stuck_sec,
+                'captureCooldownSec': self.cfg.thread_capture_cooldown_sec,
+                'captureLatencyMs': self.cfg.thresholds.thread_capture_latency_ms,
+            },
+        }
 
     def flush_samples(self, *, now: float | None = None, force: bool = False) -> None:
         now = float(self.now() if now is None else now)

@@ -52,6 +52,7 @@ from routes.ai_memory_admin import ai_memory_admin_bp
 from routes.ai_session_admin import ai_session_admin_bp, ai_execution_admin_bp
 from routes.ai_task_metrics import ai_task_metrics_bp
 from routes.metrics import metrics_bp
+from routes.thread_metrics import thread_metrics_bp
 from routes.ai_skills import ai_skills_bp
 from routes.ai_opencode_admin import ai_opencode_admin_bp
 from routes.ai_scan_tasks import ai_scan_tasks_bp
@@ -150,6 +151,8 @@ app.register_blueprint(ai_execution_admin_bp)
 app.register_blueprint(ai_task_metrics_bp)
 # 监控端点必须在 catch-all dynamic_bp 之前注册（P1-B3）
 app.register_blueprint(metrics_bp)
+# 线程等待现场快照（仅本机回环；独立监控进程周期采样/异常抓现场）
+app.register_blueprint(thread_metrics_bp)
 
 
 # AI 对外 JSON 请求体门 + JSON 响应 gzip：实现收敛到 utils/openapi_hooks.py

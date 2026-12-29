@@ -206,10 +206,83 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
                 return self._json(200, log_files_payload(self._cfg()))
             if path == '/api/logs/tail':
                 return self._tail(query)
+            if path == '/api/threads':
+                return self._threads_get(query)
+            if path.startswith('/api/threads/snapshots/'):
+                return self._thread_snapshot_get(path)
             if path.startswith('/api/deploy/') or path == '/api/config/env':
                 return self._ops_get(path, query)
             return self._error(404, 'not found')
         return self._error(404, 'not found')
+
+    def _threads_get(self, query: dict):
+        svc = self._service()
+        view_fn = getattr(svc, 'threads_view', None)
+        if not callable(view_fn):
+            return self._error(404, 'not found')
+        role = (query.get('role') or [''])[0].strip()
+        if role and role not in ('backend', 'openapi', 'proxy'):
+            return self._error(400, 'role 只支持 backend / openapi / proxy')
+        try:
+            data = view_fn(role or None)
+        except Exception:  # noqa: BLE001
+            logger.exception('threads view failed')
+            return self._error(500, '读取线程快照失败')
+        if role:
+            return self._json(200, data if isinstance(data, dict) else {'role': role})
+        out = dict(data if isinstance(data, dict) else {})
+        store = getattr(svc, 'store', None)
+        if store is not None and hasattr(store, 'recent_thread_snapshots'):
+            try:
+                out['snapshots'] = store.recent_thread_snapshots(30)
+            except Exception:  # noqa: BLE001
+                out['snapshots'] = []
+        else:
+            out['snapshots'] = []
+        return self._json(200, out)
+
+    def _thread_snapshot_get(self, path: str):
+        raw_id = path.rsplit('/', 1)[-1]
+        try:
+            snapshot_id = int(raw_id)
+        except (TypeError, ValueError):
+            return self._error(400, '快照 id 必须是整数')
+        svc = self._service()
+        store = getattr(svc, 'store', None)
+        if store is None or not hasattr(store, 'get_thread_snapshot'):
+            return self._error(404, 'not found')
+        try:
+            snapshot = store.get_thread_snapshot(snapshot_id)
+        except Exception:  # noqa: BLE001
+            logger.exception('thread snapshot read failed id=%s', snapshot_id)
+            return self._error(500, '读取线程快照失败')
+        if not snapshot:
+            return self._error(404, '快照不存在')
+        return self._json(200, snapshot)
+
+    def _thread_capture_post(self):
+        length = self._content_length()
+        body = {}
+        if length:
+            if length > _MAX_JSON_BODY:
+                raise _RequestError(413, 'BODY_TOO_LARGE', '请求体过大')
+            body = self._read_json()
+        extra = sorted(set(body) - {'role'})
+        if extra:
+            raise _RequestError(400, 'INVALID_PARAMS', f'不支持的字段: {", ".join(extra)}')
+        role = body.get('role') or None
+        if role is not None and role not in ('backend', 'openapi', 'proxy'):
+            raise _RequestError(400, 'INVALID_PARAMS', 'role 只支持 backend / openapi / proxy')
+        svc = self._service()
+        fn = getattr(svc, 'capture_thread_snapshot', None)
+        if not callable(fn):
+            return self._error(404, 'not found')
+        try:
+            metas = fn(role=role, trigger='manual') or []
+        except Exception:  # noqa: BLE001
+            logger.exception('manual thread capture failed role=%s', role)
+            return self._error(500, '抓取线程快照失败')
+        return self._json(200, {'ok': True, 'snapshots': metas})
 
     def _ops_get(self, path: str, query: dict):
         try:
@@ -245,6 +318,8 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             return self._error(401, 'unauthorized')
         try:
+            if path == '/api/threads/capture':
+                return self._thread_capture_post()
             if path == '/api/deploy/git-pull':
                 self._ensure_deploy_enabled()
                 return self._json(200, self._deploy().git_pull())

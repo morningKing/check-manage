@@ -118,6 +118,27 @@
 
       <section class="panel">
         <div class="panel-head">
+          <h2>线程现场</h2>
+          <div class="chart-controls">
+            <span id="threads-meta" data-test="threads-meta" class="muted"></span>
+            <button id="threads-capture-btn" data-test="threads-capture-btn" type="button">抓取快照</button>
+          </div>
+        </div>
+        <div id="threads-summary" data-test="threads-summary" class="thread-roles"></div>
+        <div id="threads-role-tabs" data-test="threads-role-tabs" class="thread-role-tabs"></div>
+        <div class="thread-table-wrap">
+          <table class="data-table thread-table" data-test="thread-table" id="thread-table">
+            <thead><tr><th>线程</th><th>等待类型</th><th>停滞/等待(s)</th><th>顶部栈帧</th><th>调用栈</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <h2 class="subhead">现场快照记录</h2>
+        <div id="thread-snapshots" data-test="thread-snapshots" class="thread-snapshots"></div>
+        <div id="thread-snapshot-detail" data-test="thread-snapshot-detail" class="thread-snapshot-detail" hidden></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
           <h2>崩溃诊断</h2>
           <span id="crash-summary" data-test="crash-summary" class="muted"></span>
         </div>

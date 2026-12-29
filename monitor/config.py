@@ -32,12 +32,13 @@ def validate_monitor_token(token: str) -> None:
 FIXED_HISTORY_METRICS = frozenset({
     'host.cpu_pct', 'host.mem_available_pct', 'host.swap_pct',
     'host.net_sent_bps', 'host.net_recv_bps',
-    'db.ping_ms', 'db.connections',
+    'db.ping_ms', 'db.connections', 'db.lock_waiting', 'db.max_xact_sec',
+    'db.idle_in_transaction',
     'batch.pending', 'batch.running', 'batch.failed_1h', 'batch.needs_review',
     'batch.attempts_running', 'batch.outbox_pending', 'batch.outbox_failed',
     'batch.lease_age_sec',
     'runtime.sse_active', 'runtime.hub_count', 'runtime.threads_total',
-    'runtime.openapi_threads',
+    'runtime.openapi_threads', 'runtime.threads_stuck',
 })
 SERVICE_METRIC_KEYS = ('proxy', 'backend', 'openapi', 'mcp', 'opencode')
 PROC_METRIC_ROLES = ('proxy', 'backend', 'openapi', 'mcp', 'opencode',
@@ -87,6 +88,8 @@ class Thresholds:
     cooldown_sec: float = 60.0
     backend_threads_warn: float = 128.0
     openapi_threads_warn: float = 76.0
+    thread_stuck_sec: float = 60.0
+    thread_capture_latency_ms: float = 2000.0
 
 
 @dataclass(frozen=True)
@@ -144,6 +147,8 @@ class MonitorConfig:
     autoheal_stable_sec: float = 60.0
     autoheal_action_timeout_sec: float = 120.0
     autoheal_roles: tuple[str, ...] = AUTOHEAL_DEFAULT_ROLES
+    thread_capture_cooldown_sec: float = 60.0
+    thread_snapshot_enabled: bool = True
 
 
 def monitor_env_path(cfg) -> Path:
@@ -325,6 +330,8 @@ def load_config(env: dict | None = None, monitor_dir: Path | None = None) -> Mon
         cooldown_sec=_num('ALERT_COOLDOWN_SEC', monitor_env, os_env, {}, 60),
         backend_threads_warn=backend_threads_warn,
         openapi_threads_warn=openapi_threads_warn,
+        thread_stuck_sec=_num('ALERT_THREAD_STUCK_SEC', monitor_env, os_env, {}, 60),
+        thread_capture_latency_ms=_num('ALERT_THREAD_CAPTURE_LATENCY_MS', monitor_env, os_env, {}, 2000),
     )
     alert_enabled = _get('ALERT_ENABLED', monitor_env, os_env, {}, '1').strip().lower() not in (
         '0', 'false', 'no', 'off')
@@ -372,4 +379,6 @@ def load_config(env: dict | None = None, monitor_dir: Path | None = None) -> Mon
         retention_days=_num('MONITOR_RETENTION_DAYS', monitor_env, os_env, {}, 7),
         http_timeout=_num('MONITOR_HTTP_TIMEOUT_SEC', monitor_env, os_env, {}, 2),
         alert_enabled=alert_enabled, thresholds=thresholds, stack=stack,
+        thread_capture_cooldown_sec=_num('MONITOR_THREAD_CAPTURE_COOLDOWN_SEC', monitor_env, os_env, {}, 60),
+        thread_snapshot_enabled=_bool('MONITOR_THREAD_SNAPSHOT_ENABLED', monitor_env, os_env, True),
     )

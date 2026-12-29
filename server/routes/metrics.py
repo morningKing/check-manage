@@ -3,6 +3,7 @@ import threading
 import time
 from flask import Blueprint, Response, jsonify
 from db import get_db
+from utils.thread_snapshot import thread_prefix
 
 metrics_bp = Blueprint('metrics', __name__, url_prefix='/metrics')
 
@@ -39,23 +40,6 @@ def metrics():
     return Response('\n'.join(lines) + '\n', mimetype='text/plain')
 
 
-def _thread_prefix(name: str) -> str:
-    name = (name or '')
-    if name.startswith('ThreadPoolExecutor'):
-        return 'ThreadPoolExecutor'
-    if name.startswith('waitress'):
-        return 'waitress'
-    if name.startswith('oc-event-hub'):
-        return 'oc-event-hub'
-    if name.startswith('sse-bus'):
-        return 'sse-bus'
-    if name.startswith('lease-hb'):
-        return 'lease-hb'
-    if name.startswith('batch-worker'):
-        return 'batch-worker'
-    return name.split('-', 1)[0] or 'other'
-
-
 @metrics_bp.route('/runtime', methods=['GET'])
 def runtime_metrics():
     """只读运行计数（供独立监控 dashboard 可选读取；无业务数据/无凭据）。"""
@@ -63,7 +47,7 @@ def runtime_metrics():
     threads = list(threading.enumerate())
     by_prefix: dict[str, int] = {}
     for t in threads:
-        prefix = _thread_prefix(t.name)
+        prefix = thread_prefix(t.name)
         by_prefix[prefix] = by_prefix.get(prefix, 0) + 1
     return jsonify({
         'ts': int(time.time()),

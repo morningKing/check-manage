@@ -202,6 +202,18 @@ class AlertEngine:
                 pct = (runtime.get('sse_active') or 0) / max_sse * 100
                 out.append(('runtime.sse', 'warning', pct > 90,
                             f'SSE 槽位使用率 {pct:.1f}%', pct, False))
+        threads = s.get('threads') or {}
+        stuck_total = threads.get('stuckTotal')
+        if isinstance(stuck_total, (int, float)):
+            parts = []
+            for role, item in (threads.get('roles') or {}).items():
+                cnt = (item or {}).get('stuckCount') if isinstance(item, dict) else None
+                if isinstance(cnt, (int, float)) and cnt > 0:
+                    parts.append(f'{role}×{int(cnt)}')
+            detail = '、'.join(parts) if parts else '无'
+            out.append(('thread.stuck', 'warning', stuck_total > 0,
+                        f'线程长时间未推进（卡死候选 {int(stuck_total)}）: {detail}',
+                        stuck_total, False))
         return [c for c in out if c is not None]
 
     def active_alerts(self) -> list[dict]:

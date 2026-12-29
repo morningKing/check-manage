@@ -42,7 +42,19 @@ CREATE TABLE IF NOT EXISTS crash_incidents (
   evidence_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_crash_incidents_ts ON crash_incidents(ts_ms DESC);
+CREATE TABLE IF NOT EXISTS thread_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts_ms INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  trigger TEXT NOT NULL,
+  threads_total INTEGER NOT NULL DEFAULT 0,
+  stuck_count INTEGER NOT NULL DEFAULT 0,
+  summary TEXT NOT NULL,
+  payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_thread_snapshots_ts ON thread_snapshots(ts_ms DESC);
 """
+MAX_THREAD_SNAPSHOTS = 200
 
 
 class MonitorStore:
@@ -165,6 +177,56 @@ class MonitorStore:
             })
         return out
 
+    def record_thread_snapshot(self, ts_ms: int, role: str, trigger: str,
+                               summary: str, payload: dict,
+                               threads_total: int = 0,
+                               stuck_count: int = 0) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                'INSERT INTO thread_snapshots(ts_ms, role, trigger, threads_total, '
+                'stuck_count, summary, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                (int(ts_ms), str(role), str(trigger), int(threads_total),
+                 int(stuck_count), str(summary),
+                 json.dumps(payload or {}, ensure_ascii=False)))
+            return int(cur.lastrowid)
+
+    def recent_thread_snapshots(self, limit: int = 30,
+                                role: str | None = None) -> list[dict]:
+        limit = max(1, min(int(limit), 200))
+        sql = ('SELECT id, ts_ms, role, trigger, threads_total, stuck_count, summary '
+               'FROM thread_snapshots')
+        params: list = []
+        if role:
+            sql += ' WHERE role = ?'
+            params.append(str(role))
+        sql += ' ORDER BY ts_ms DESC, id DESC LIMIT ?'
+        params.append(limit)
+        with self._connect() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        return [{'id': r['id'], 'ts_ms': r['ts_ms'], 'role': r['role'],
+                 'trigger': r['trigger'], 'threads_total': r['threads_total'],
+                 'stuck_count': r['stuck_count'], 'summary': r['summary']}
+                for r in rows]
+
+    def get_thread_snapshot(self, snapshot_id: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                'SELECT id, ts_ms, role, trigger, threads_total, stuck_count, '
+                'summary, payload_json FROM thread_snapshots WHERE id = ?',
+                (int(snapshot_id),)).fetchone()
+        if not row:
+            return None
+        try:
+            payload = json.loads(row['payload_json'] or '{}')
+        except (TypeError, ValueError):
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        return {'id': row['id'], 'ts_ms': row['ts_ms'], 'role': row['role'],
+                'trigger': row['trigger'], 'threads_total': row['threads_total'],
+                'stuck_count': row['stuck_count'], 'summary': row['summary'],
+                'payload': payload}
+
     def prune(self, retention_days: float, now_ms: int | None = None) -> tuple[int, int]:
         now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
         cutoff = now_ms - int(retention_days * 86_400_000)
@@ -172,4 +234,9 @@ class MonitorStore:
             c1 = conn.execute('DELETE FROM metric_samples WHERE ts_ms < ?', (cutoff,)).rowcount
             c2 = conn.execute('DELETE FROM alert_events WHERE ts_ms < ?', (cutoff,)).rowcount
             conn.execute('DELETE FROM crash_incidents WHERE ts_ms < ?', (cutoff,))
+            conn.execute('DELETE FROM thread_snapshots WHERE ts_ms < ?', (cutoff,))
+            conn.execute(
+                'DELETE FROM thread_snapshots WHERE id NOT IN ('
+                '  SELECT id FROM thread_snapshots ORDER BY ts_ms DESC, id DESC LIMIT ?)',
+                (MAX_THREAD_SNAPSHOTS,))
         return c1, c2

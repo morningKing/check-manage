@@ -48,7 +48,9 @@ def test_only_split_prefixes_plus_healthz_are_registered(oapp):
     from utils.openapi_split import API_PREFIXES
     rules = {r.rule for r in oapp.url_map.iter_rules()}
     assert '/healthz' in rules
-    stray = sorted(r for r in rules - {'/healthz'}
+    # 线程快照仅本机回环（monitor 诊断用），不属于对外 API 拆分前缀
+    assert '/metrics/threads' in rules
+    stray = sorted(r for r in rules - {'/healthz', '/metrics/threads'}
                    if not any(r == p or r.startswith(p + '/') for p in API_PREFIXES))
     assert stray == [], f'注册了拆分范围外的路由：{stray}'
 
@@ -125,3 +127,11 @@ def test_budget_exceeded_refuses_to_start():
     r = _run_snippet('import openapi_app', {'DB_POOL_MAXCONN': '400'})
     assert r.returncode != 0
     assert 'ConnectionBudgetExceeded' in r.stderr and '连接预算超限' in r.stderr
+
+
+def test_thread_snapshot_endpoint_reports_openapi_role(oapp):
+    resp = oapp.test_client().get('/metrics/threads')
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body['process'] == 'openapi'
+    assert isinstance(body['threads'], list) and body['threadsTotal'] >= 1

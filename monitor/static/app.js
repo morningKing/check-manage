@@ -25,9 +25,21 @@
   };
   const KNOWN_SVC_KEYS = ['proxy', 'backend', 'openapi', 'mcp', 'opencode'];
   const KNOWN_PROC_ROLES = ['proxy', 'backend', 'openapi', 'mcp', 'opencode', 'suggest-editor', 'postgres'];
+  const THREAD_ROLE_LABELS = { backend: '主后端', openapi: 'OpenAPI', proxy: 'Proxy' };
+  const THREAD_WAIT_LABELS = {
+    idle: '空闲', http_idle: '长连接空闲', stream_wait: '流等待', queue_wait: '队列等待',
+    lock_wait: '锁/条件等待', socket_wait: '网络/IO等待', capture: '采集线程', other: '其他',
+  };
+  const THREAD_IDLE_KINDS = ['idle', 'http_idle', 'stream_wait'];
   let token = localStorage.getItem(TOKEN_KEY) || '';
   let overviewPaused = false;
   let overviewTimer = null;
+  let threadsTimer = null;
+  let threadsData = null;
+  let threadRole = 'backend';
+  let threadsLoading = false;
+  let threadsCaptureBusy = false;
+  let threadsNotice = '';
   let activeTab = 'overview';
   let historyRange = '15m';
   let historyMetric = ($('history-metric') && $('history-metric').value) || 'host.cpu_pct';
@@ -356,13 +368,18 @@
       label: '后端运行时',
       items: [
         ['runtime.threads_total', '线程数'],
+        ['runtime.threads_stuck', '线程卡死候选'],
         ['runtime.sse_active', 'SSE 活跃'],
         ['runtime.hub_count', 'Hub 数量'],
       ],
     });
     groups.push({
       label: '数据库',
-      items: [['db.ping_ms', 'DB 延迟 ms'], ['db.connections', 'DB 连接数']],
+      items: [
+        ['db.ping_ms', 'DB 延迟 ms'], ['db.connections', 'DB 连接数'],
+        ['db.lock_waiting', 'PG 锁等待'], ['db.max_xact_sec', 'PG 最长事务(s)'],
+        ['db.idle_in_transaction', 'PG 空闲事务'],
+      ],
     });
     const roles = (data.processes || {}).roles || {};
     const procMetrics = [];
@@ -452,6 +469,10 @@
     if (metric === 'runtime.hub_count') {
       const rt = data.runtime || {};
       const value = typeof rt.opencodeHubs === 'number' ? rt.opencodeHubs : rt.hub_count;
+      return typeof value === 'number' ? value : null;
+    }
+    if (metric === 'runtime.threads_stuck') {
+      const value = (data.threads || {}).stuckTotal;
       return typeof value === 'number' ? value : null;
     }
     if (metric.startsWith('proc.')) {
@@ -571,6 +592,254 @@
       meta.textContent = `${ev.alert_key || ''} · ${fmtTime(ev.ts_ms)}${ev.value != null ? ` · 值 ${ev.value}` : ''}`;
       d.append(title, meta);
       box.appendChild(d);
+    }
+  }
+
+  function threadRoleLabel(role) {
+    return THREAD_ROLE_LABELS[role] || role || '?';
+  }
+
+  function threadWaitLabel(kind) {
+    return THREAD_WAIT_LABELS[kind] || kind || '—';
+  }
+
+  function threadTopText(top) {
+    if (!top) return '—';
+    const file = String(top.file || '');
+    const shortFile = file.includes('/') ? file.split('/').slice(-2).join('/') : file;
+    return `${top.function || '?'} @ ${shortFile}:${top.line || 0}`;
+  }
+
+  function threadOpenKeys(tbody) {
+    const keys = new Set();
+    tbody.querySelectorAll('details[data-thread-key][open]').forEach((d) => keys.add(d.dataset.threadKey));
+    return keys;
+  }
+
+  function renderThreadTable(tbody, roleData, openKeys) {
+    tbody.innerHTML = '';
+    const emptyRow = (text) => {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 5;
+      td.className = 'muted';
+      td.textContent = text;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    };
+    if (!roleData) { emptyRow('暂无该进程线程快照'); return; }
+    if (roleData.ok === false) { emptyRow(`线程快照不可用: ${roleData.error || '进程未响应'}`); return; }
+    const threads = roleData.threads || [];
+    if (!threads.length) { emptyRow('暂无线程数据'); return; }
+    for (const th of threads) {
+      const tr = document.createElement('tr');
+      tr.dataset.test = 'thread-row';
+      tr.dataset.threadName = th.name || '';
+      if (th.stuckCandidate) tr.className = 'thread-stuck';
+      const nameTd = document.createElement('td');
+      nameTd.textContent = th.name || `#${th.ident ?? '?'}`;
+      if (th.stuckCandidate) {
+        const badge = document.createElement('span');
+        badge.className = 'thread-badge stuck';
+        badge.dataset.test = 'thread-stuck-badge';
+        badge.textContent = '卡死候选';
+        nameTd.appendChild(badge);
+      } else if (THREAD_IDLE_KINDS.includes(th.waitKind) || th.isCaptureThread) {
+        const badge = document.createElement('span');
+        badge.className = 'thread-badge idle';
+        badge.textContent = th.isCaptureThread ? '采集线程' : '空闲类';
+        nameTd.appendChild(badge);
+      }
+      const waitTd = document.createElement('td');
+      waitTd.textContent = threadWaitLabel(th.waitKind);
+      const waitedTd = document.createElement('td');
+      waitedTd.textContent = fmtNum(th.waitedSec, 1, 's');
+      const topTd = document.createElement('td');
+      topTd.className = 'thread-top';
+      topTd.textContent = threadTopText(th.top);
+      if (th.top && th.top.file) topTd.title = `${th.top.file}:${th.top.line || 0}`;
+      const stackTd = document.createElement('td');
+      const details = document.createElement('details');
+      details.dataset.test = 'thread-stack-details';
+      const key = `${th.name || ''}|${th.stackHash || ''}`;
+      details.dataset.threadKey = key;
+      if (openKeys && openKeys.has(key)) details.open = true;
+      const summary = document.createElement('summary');
+      const frames = th.frames || [];
+      summary.textContent = `栈(${frames.length})`;
+      const pre = document.createElement('pre');
+      pre.textContent = frames.length
+        ? frames.map((f) => `${f.file}:${f.line} in ${f.function}`).join('\n')
+        : '（无栈帧）';
+      details.append(summary, pre);
+      stackTd.appendChild(details);
+      tr.append(nameTd, waitTd, waitedTd, topTd, stackTd);
+      tbody.appendChild(tr);
+    }
+  }
+
+  function renderThreadSnapshots(snapshots) {
+    const box = $('thread-snapshots');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!snapshots.length) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = '暂无现场快照（异常自动抓取或点击「抓取快照」）';
+      box.appendChild(empty);
+      return;
+    }
+    for (const snap of snapshots) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'thread-snapshot-item';
+      btn.dataset.test = 'thread-snapshot-item';
+      btn.dataset.snapshotId = String(snap.id);
+      btn.textContent = `#${snap.id} · ${fmtTime(snap.ts_ms)} · ${threadRoleLabel(snap.role)} · `
+        + `${snap.trigger || ''} · ${snap.summary || ''}`;
+      btn.addEventListener('click', () => { void loadThreadSnapshot(snap.id); });
+      box.appendChild(btn);
+    }
+  }
+
+  async function loadThreadSnapshot(id) {
+    const box = $('thread-snapshot-detail');
+    if (!box) return;
+    try {
+      const snap = await api(`/api/threads/snapshots/${encodeURIComponent(id)}`);
+      const payload = snap.payload || {};
+      box.hidden = false;
+      box.innerHTML = '';
+      const title = document.createElement('h3');
+      title.dataset.test = 'thread-snapshot-title';
+      title.textContent = `快照 #${snap.id} · ${fmtTime(snap.ts_ms)} · ${threadRoleLabel(snap.role)} · `
+        + `${snap.trigger || ''} · ${snap.summary || ''}`;
+      box.appendChild(title);
+      const tbody = document.createElement('tbody');
+      const table = document.createElement('table');
+      table.className = 'data-table thread-table';
+      table.dataset.test = 'thread-snapshot-table';
+      table.innerHTML = '<thead><tr><th>线程</th><th>等待类型</th><th>停滞/等待(s)</th><th>顶部栈帧</th><th>调用栈</th></tr></thead>';
+      table.appendChild(tbody);
+      const wrap = document.createElement('div');
+      wrap.className = 'thread-table-wrap';
+      wrap.appendChild(table);
+      box.appendChild(wrap);
+      renderThreadTable(tbody, { ok: true, threads: payload.threads || [] }, new Set());
+    } catch (e) {
+      if (e.message === 'unauthorized') throw e;
+      box.hidden = false;
+      box.textContent = `读取快照失败: ${e.message}`;
+    }
+  }
+
+  function renderThreadsPanel() {
+    const summaryBox = $('threads-summary');
+    const tabsBox = $('threads-role-tabs');
+    const tbody = $('thread-table') && $('thread-table').querySelector('tbody');
+    const metaEl = $('threads-meta');
+    if (!summaryBox || !tabsBox || !tbody) return;
+    const data = threadsData || {};
+    const roles = data.roles || {};
+    const meta = data.meta || {};
+    const parts = [];
+    if (data.enabled === false) parts.push('线程快照已禁用');
+    else if (meta.stuckSec != null) parts.push(`停滞≥${meta.stuckSec}s 判卡死候选`);
+    if (meta.captureCooldownSec != null) parts.push(`自动抓取冷却 ${meta.captureCooldownSec}s`);
+    if (threadsNotice) parts.push(threadsNotice);
+    if (data.lastError) parts.push(`采集异常: ${data.lastError}`);
+    if (metaEl) metaEl.textContent = parts.join(' · ');
+    summaryBox.innerHTML = '';
+    const roleNames = Object.keys(roles);
+    if (!roleNames.length) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.dataset.test = 'threads-empty';
+      empty.textContent = '暂无线程快照（等待首轮采集或进程不可达）';
+      summaryBox.appendChild(empty);
+    }
+    for (const role of roleNames) {
+      const item = roles[role] || {};
+      const card = document.createElement('div');
+      card.className = `thread-role-card ${item.ok === false ? 'down' : ''}`;
+      card.dataset.test = `thread-role-${role}`;
+      const name = document.createElement('div');
+      name.className = 'thread-role-name';
+      name.textContent = `${threadRoleLabel(role)}${item.ok === false ? ' · 不可用' : ''}`;
+      const metaLine = document.createElement('div');
+      metaLine.className = 'thread-role-meta';
+      if (item.ok === false) {
+        metaLine.textContent = item.error || '不可用';
+      } else {
+        const kinds = Object.entries(item.waitKinds || {})
+          .filter(([, v]) => v).map(([k, v]) => `${threadWaitLabel(k)} ${v}`).join(' / ');
+        metaLine.textContent = `线程 ${item.threadsTotal ?? (item.threads || []).length}`
+          + ` · 卡死候选 ${item.stuckCount ?? 0}`
+          + ` · 最长停滞 ${fmtNum(item.waitedMaxSec, 1, 's')}`
+          + `${kinds ? ` · ${kinds}` : ''}`;
+      }
+      card.append(name, metaLine);
+      summaryBox.appendChild(card);
+    }
+    tabsBox.innerHTML = '';
+    const available = roleNames.length ? roleNames : ['backend'];
+    if (!available.includes(threadRole)) threadRole = available[0];
+    for (const role of available) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = role === threadRole ? 'active' : '';
+      btn.dataset.test = `thread-role-tab-${role}`;
+      const item = roles[role] || {};
+      const count = item.ok === false ? '×'
+        : (item.stuckCount ? `候选${item.stuckCount}` : (item.threadsTotal ?? 0));
+      btn.textContent = `${threadRoleLabel(role)} (${count})`;
+      btn.addEventListener('click', () => { threadRole = role; renderThreadsPanel(); });
+      tabsBox.appendChild(btn);
+    }
+    const openKeys = threadOpenKeys(tbody);
+    renderThreadTable(tbody, roles[threadRole], openKeys);
+    renderThreadSnapshots(data.snapshots || []);
+  }
+
+  async function refreshThreads(force = false) {
+    if (!force && (overviewPaused || document.hidden)) return;
+    if (threadsLoading) return;
+    threadsLoading = true;
+    try {
+      const data = await api('/api/threads');
+      threadsData = data;
+      renderThreadsPanel();
+      if (data.enabled !== false && Object.keys(data.roles || {}).length === 0) {
+        setTimeout(() => { if (token && activeTab === 'overview') void refreshThreads(true); }, 1000);
+      }
+    } catch (e) {
+      if (e.message === 'unauthorized') throw e;
+      const metaEl = $('threads-meta');
+      if (metaEl) metaEl.textContent = `线程快照加载失败: ${e.message}`;
+    } finally {
+      threadsLoading = false;
+    }
+  }
+
+  async function captureThreads() {
+    if (threadsCaptureBusy) return;
+    threadsCaptureBusy = true;
+    const btn = $('threads-capture-btn');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api('/api/threads/capture', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      });
+      const n = (res.snapshots || []).length;
+      threadsNotice = n ? `已抓取 ${n} 份快照` : '未抓取到可用快照';
+      await refreshThreads(true);
+    } catch (e) {
+      if (e.message === 'unauthorized') return;
+      threadsNotice = `抓取失败: ${e.message}`;
+      renderThreadsPanel();
+    } finally {
+      threadsCaptureBusy = false;
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -790,16 +1059,20 @@
     stopOverview();
     void refreshOverview();
     void refreshHistory();
+    void refreshThreads();
     overviewTimer = setInterval(() => { void refreshOverview(); }, 3000);
+    threadsTimer = setInterval(() => { void refreshThreads(); }, 6000);
   }
   function stopOverview() {
     if (overviewTimer) { clearInterval(overviewTimer); overviewTimer = null; }
+    if (threadsTimer) { clearInterval(threadsTimer); threadsTimer = null; }
   }
   $('refresh-btn').addEventListener('click', () => {
     if (activeTab === 'deploy') { void refreshDeployStatus(); void refreshDeployLog(); }
     else if (activeTab === 'config') { void loadConfigEnv(); }
-    else if (activeTab === 'overview') { void refreshOverview(); void refreshHistory(); }
+    else if (activeTab === 'overview') { void refreshOverview(); void refreshHistory(); void refreshThreads(); }
   });
+  $('threads-capture-btn').addEventListener('click', () => { void captureThreads(); });
   $('pause-refresh-btn').addEventListener('click', () => {
     overviewPaused = !overviewPaused;
     $('pause-refresh-btn').textContent = overviewPaused ? '继续刷新' : '暂停刷新';
