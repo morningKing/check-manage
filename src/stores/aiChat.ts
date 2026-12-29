@@ -256,6 +256,10 @@ const _childSids: Record<string, Set<string>> = {}
 const _childAgentBySid: Record<string, Record<string, string>> = {}
 // session.revert 防抖定时器（撤销/重做/提交在爆发期会连发多帧，只重载一次）。
 const _revertReloadTimers: Record<string, ReturnType<typeof setTimeout>> = {}
+// 平台会话 id → 回合代号：每次 _beginTurn 自增。SSE 重连/打开会话的异步
+// runtime-state 对账据此识别「查询期间已开了新回合」——陈旧 idle 响应不得
+// 清掉新回合的 streaming，也不得把旧队列提前 drain 出去。
+const _turnEpoch: Record<string, number> = {}
 
 // 分叉轮询去重：同一源会话同一时刻只允许一个轮询 promise（双击/多入口共享）。
 const _forkPromises = new Map<string, Promise<{
@@ -648,9 +652,22 @@ export const useAiChatStore = defineStore('aiChat', {
       }
     },
 
+    /** 尚未发出的排队插话气泡（服务端历史里没有它们——从未发送，id 是
+     *  本地 local_*）。任何整替/合并历史窗口的路径都要把它们原样接回尾部，
+     *  否则 keep-alive 切页签后的重连对账/切回会话会吞掉排队气泡。 */
+    _pendingQueuedBubbles(id: string): AiMessage[] {
+      const queue = this.queuedBySession[id]
+      if (!queue?.length) return []
+      const ids = new Set(queue.map(q => q.localId))
+      return (this.messages[id] ?? []).filter(m => ids.has(m.id))
+    },
+
     /** 采用一次服务端拉取作为该会话的完整消息窗口（初始加载/清空后）。 */
     _adoptHistory(id: string, history: { messages: AiMessage[]; hasMore?: boolean }) {
-      this.messages[id] = history.messages
+      const pending = this._pendingQueuedBubbles(id)
+      this.messages[id] = pending.length
+        ? [...history.messages, ...pending]
+        : history.messages
       this.hasMoreMessages[id] = !!history.hasMore
       this.oldestLoadedSeq[id] = history.messages[0]?.seq ?? null
       this.revertState[id] = (history as { revert?: RevertState | null }).revert ?? null
@@ -664,13 +681,20 @@ export const useAiChatStore = defineStore('aiChat', {
       }
       const windowFirst = history.messages[0]
       const existing = this.messages[id] ?? []
-      const older = existing.filter(m => (m.seq ?? 0) < (windowFirst.seq ?? 0))
+      // 排队气泡没有 seq（从未落库），不能混进「更早历史」前置段——单独
+      // 取出接回尾部，与 _adoptHistory 一致。
+      const pending = this._pendingQueuedBubbles(id)
+      const pendingIds = new Set(pending.map(m => m.id))
+      const older = existing.filter(
+        m => !pendingIds.has(m.id) && m.seq != null && m.seq < (windowFirst.seq ?? 0))
       if (older.length > 0) {
         // 用户已手动加载过更早历史：保留前置段；分页判定以最近一次加载为准
-        this.messages[id] = [...older, ...history.messages]
+        this.messages[id] = [...older, ...history.messages, ...pending]
         this.oldestLoadedSeq[id] = older[0]?.seq ?? windowFirst.seq ?? null
       } else {
-        this.messages[id] = history.messages
+        this.messages[id] = pending.length
+          ? [...history.messages, ...pending]
+          : history.messages
         this.hasMoreMessages[id] = !!history.hasMore
         this.oldestLoadedSeq[id] = windowFirst.seq ?? null
       }
@@ -976,6 +1000,7 @@ export const useAiChatStore = defineStore('aiChat', {
     },
 
     _beginTurn(sid: string) {
+      _turnEpoch[sid] = (_turnEpoch[sid] ?? 0) + 1
       // 若 SSE 因后台/离页被暂停：发消息即恢复订阅（快照爆发 + runtime-state
       // 对账走既有重连路径），避免新回合的流式事件收不到。
       if (this.streamSuspended && this.activeSessionId === sid) {
@@ -1440,13 +1465,15 @@ export const useAiChatStore = defineStore('aiChat', {
         onStatus: (s) => {
           const wasReconnecting = this.streamStatus[sid] === 'reconnecting'
           this.streamStatus[sid] = s
-          // 断线期间可能错过 session.idle；SSE（重）连上时补一发 drain，
-          // 否则运行中排的队会一直挂着不发送。
           if (s === 'open') {
-            this._drainQueue(sid)
             // P0 §9.2：重连成功（而非首次连接）后先向服务端要回合状态，
-            // 再决定是收敛到完成态还是继续等流。
+            // 再决定是收敛到完成态还是继续等流。先发起对账（捕获回合代号）
+            // 再 drain：否则本地 streaming 已为 false 而队列有残留时，drain
+            // 先开了新回合，随后的陈旧 idle 对账会把新回合误清。
             if (wasReconnecting) void this._syncAfterReconnect(sid)
+            // 断线期间可能错过 session.idle；SSE（重）连上时补一发 drain，
+            // 否则运行中排的队会一直挂着不发送。
+            this._drainQueue(sid)
           }
         },
       })
@@ -1456,8 +1483,12 @@ export const useAiChatStore = defineStore('aiChat', {
      *  等实时流续传；服务端已收敛（错过 idle）→ 清掉本地"正在回复"并按持久化
      *  消息收敛；状态接口失败 → 不阻塞（下一条事件/再次重连仍会收敛）。 */
     async _syncAfterReconnect(sid: string) {
+      const epoch = _turnEpoch[sid] ?? 0
       try {
         const st = await getRuntimeState(sid)
+        // 查询期间已开了新回合（本地发送/补发）：这份 runtime-state 是旧的，
+        // 直接丢弃，免得把新回合的 streaming 清掉或错发队列。
+        if ((_turnEpoch[sid] ?? 0) !== epoch) return
         // 事件归属路由的兜底锚点：session.hello 缺席（旧后端）时从
         // runtime-state 补取父会话的 OC sessionID。
         if (st?.opencodeSessionId) _ocSidBySession[sid] = st.opencodeSessionId
@@ -1483,6 +1514,11 @@ export const useAiChatStore = defineStore('aiChat', {
           if (st.lastMessageId !== (newest?.id ?? null)) {
             await this._reloadPersisted(sid)
           }
+          // 重连对账发现回合已结束：离开页签/断线期间可能错过 session.idle，
+          // 而流 open 时的 `_drainQueue` 又被本地仍为 true 的 streaming 拦下。
+          // 收敛到 idle 后在这里补发排队插话；_beginTurn 会重新置 streaming，
+          // 后续若再有一次异步 reload 也会被其 streaming 守卫让位。
+          this._drainQueue(sid)
         }
       } catch { /* non-fatal */ }
     },
@@ -1822,7 +1858,11 @@ export const useAiChatStore = defineStore('aiChat', {
       //    could briefly lag behind; never drop the complete in-memory turn)
       try {
         const history = await getMessages(sid, { limit: 200 })
-        const current = this.messages[sid]?.length ?? 0
+        // 排队气泡不在服务端历史里，比较条数时扣除——否则「服务端已落最终
+        // 回复 + 本地多一条排队气泡」会让 length 永远差一，持久化终态永远
+        // 收敛不进来（_adoptHistory 会把排队气泡原样接回尾部）。
+        const current = (this.messages[sid]?.length ?? 0)
+          - this._pendingQueuedBubbles(sid).length
         if (!this.streaming[sid] && history.messages.length >= current) {
           this._adoptHistory(sid, history)
           this._recomputeUsage(sid)  // 本回合 meta 已落库 → 状态条数值刷新
