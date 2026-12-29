@@ -22,14 +22,31 @@ def test_search_forwards_to_memory():
     assert r.get_json()['results'][0]['memory'] == '喜欢 Python'
     s.assert_called_once_with('alice', '技术', 3)
 
-def test_add_endpoint_removed():
-    """2026-12-16：记忆仅允许人工手动追加——MCP 内部 add 写入通道已移除。"""
+def test_add_requires_internal_token():
     with patch('routes.ai_memory_internal.MCP_INTERNAL_TOKEN', 'secret'):
         r = _client().post('/ai/memory/internal/add',
-                           headers={'X-Internal-Token': 'secret'},
                            json={'userId': 'alice',
                                  'messages': [{'role': 'user', 'content': '记住X'}]})
-    assert r.status_code == 404
+    assert r.status_code == 403
+
+def test_add_forwards_messages():
+    with patch('routes.ai_memory_internal.MCP_INTERNAL_TOKEN', 'secret'), \
+         patch('routes.ai_memory_internal.add_memory') as a:
+        r = _client().post('/ai/memory/internal/add',
+                           headers={'X-Internal-Token': 'secret'},
+                           json={'userId': 'alice', 'messages': [{'role': 'user', 'content': '记住X'}]})
+    assert r.status_code == 200
+    a.assert_called_once_with('alice', [{'role': 'user', 'content': '记住X'}], source='conversation')
+
+def test_add_forwards_explicit_source():
+    with patch('routes.ai_memory_internal.MCP_INTERNAL_TOKEN', 'secret'), \
+         patch('routes.ai_memory_internal.add_memory') as a:
+        r = _client().post('/ai/memory/internal/add',
+                           headers={'X-Internal-Token': 'secret'},
+                           json={'userId': 'alice', 'source': 'conversation',
+                                 'messages': [{'role': 'user', 'content': '记住X'}]})
+    assert r.status_code == 200
+    a.assert_called_once_with('alice', [{'role': 'user', 'content': '记住X'}], source='conversation')
 
 def test_delete_forwards():
     with patch('routes.ai_memory_internal.MCP_INTERNAL_TOKEN', 'secret'), \

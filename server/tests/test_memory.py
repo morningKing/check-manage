@@ -29,6 +29,15 @@ def test_search_empty_when_disabled():
     with patch.object(mem, 'get_ai_settings', return_value={'mem0Enabled': False, 'apiKey': 'sk'}):
         assert mem.search_memory('u', 'q') == []
 
+def test_add_noop_when_disabled():
+    with patch.object(mem, 'get_ai_settings', return_value={'mem0Enabled': False, 'apiKey': 'sk'}):
+        mem.add_memory('u', [{'role': 'user', 'content': 'x'}])  # must not raise
+
+def test_add_swallows_errors():
+    fake = MagicMock(); fake.add.side_effect = RuntimeError('boom')
+    with patch.object(mem, 'get_memory', return_value=fake):
+        mem.add_memory('alice', [{'role': 'user', 'content': 'x'}])  # must not raise
+
 def test_search_scopes_by_user_and_unwraps_results():
     fake = MagicMock()
     fake.search.return_value = {'results': [{'id': '1', 'memory': '喜欢 Python'}]}
@@ -46,13 +55,49 @@ def test_render_memory_block_formats_lines():
 def test_render_memory_block_empty_returns_empty():
     assert mem.render_memory_block([]) == ''
 
-def test_auto_memory_write_apis_removed():
-    """2026-12-16：记忆暂时只允许人工主动追加——自动抽取/批任务归档写入 API 均已移除。"""
-    import utils.memory as memory
-    import utils.memory_local as memory_local
-    import utils.memory_registry as registry
-    for mod in (memory, memory_local, registry):
-        assert not hasattr(mod, 'extract_from_turn')
-        assert not hasattr(mod, 'add_memory')
-    assert hasattr(memory, 'add_memory_text')
-    assert hasattr(registry, 'add_memory_text')
+def test_extract_skips_noninteractive_session():
+    # session row: (user_id, batch_id, scan_task_id) — batch session must be skipped
+    conn = MagicMock(); cur = MagicMock()
+    cur.fetchone.return_value = ('u1', 'batch-9', None)
+    conn.cursor.return_value = cur
+    from contextlib import contextmanager
+    @contextmanager
+    def fake_db():
+        yield conn
+    called = {'n': 0}
+    with patch.object(mem, 'get_db', fake_db), \
+         patch.object(mem, 'add_memory', lambda *a, **k: called.__setitem__('n', called['n'] + 1)):
+        mem.extract_from_turn('sid', state={'turn_msg_id': 'm', 'text': 'hi'}, _sync=True)
+    assert called['n'] == 0  # batch session → no extraction
+
+def test_extract_skips_scan_session():
+    conn = MagicMock(); cur = MagicMock()
+    cur.fetchone.return_value = ('u1', None, 'scan-7')
+    conn.cursor.return_value = cur
+    from contextlib import contextmanager
+    @contextmanager
+    def fake_db():
+        yield conn
+    called = {'n': 0}
+    with patch.object(mem, 'get_db', fake_db), \
+         patch.object(mem, 'add_memory', lambda *a, **k: called.__setitem__('n', called['n'] + 1)):
+        mem.extract_from_turn('sid', state={'turn_msg_id': 'm', 'text': 'hi'}, _sync=True)
+    assert called['n'] == 0  # scan session → no extraction
+
+def test_extract_interactive_calls_add():
+    conn = MagicMock(); cur = MagicMock()
+    # 1st fetchone = session row (interactive: no batch/scan); 2nd = last user message content (JSONB list)
+    cur.fetchone.side_effect = [('u1', None, None), ([{'type': 'text', 'text': '今天天气如何'}],)]
+    conn.cursor.return_value = cur
+    from contextlib import contextmanager
+    @contextmanager
+    def fake_db():
+        yield conn
+    captured = {}
+    with patch.object(mem, 'get_db', fake_db), \
+         patch.object(mem, '_turn_text', return_value='晴天'), \
+         patch.object(mem, 'add_memory', lambda uid, msgs: captured.update(uid=uid, msgs=msgs)):
+        mem.extract_from_turn('sid', state={'turn_msg_id': 'm'}, _sync=True)
+    assert captured['uid'] == 'u1'
+    assert {'role': 'user', 'content': '今天天气如何'} in captured['msgs']
+    assert {'role': 'assistant', 'content': '晴天'} in captured['msgs']

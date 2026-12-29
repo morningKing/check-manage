@@ -1,7 +1,8 @@
 /**
- * 长期记忆“仅允许人工手动追加”真链路回归（2026-12-16）：
- * - 内部 add 写入通道已删除：未带 token 时旧实现返回 403，新实现应为 404；
- * - 内置 MCP 工具清单不再暴露 memory_add，检索/删除仍保留。
+ * 长期记忆普通会话写入入口真链路回归（2026-12-29）：
+ * - 普通交互会话的写入入口恢复：内部 /add 通道存在且受 token 保护（无 token 403）；
+ * - 内置 MCP 工具清单暴露 memory_add，检索/删除保留；
+ * - 批任务/扫描子会话不自动提取记忆（由后端单元测试锁定 extract_from_turn 跳过）。
  *
  * dev:all 并发启动时 Vite 先就绪、Flask/MCP 稍晚；每步先轮询就绪再断言，
  * 避免启动竞态把 500/连接失败误判为产品行为。
@@ -40,23 +41,23 @@ async function waitMcpTools(request: APIRequestContext, timeoutMs = 90_000): Pro
   throw new Error('MCP /tools not ready within 90s')
 }
 
-test.describe('长期记忆仅人工手动追加', () => {
-  test('内部 add 写入通道已移除（无 token 时路由 404 而非 403）', async ({ request }) => {
+test.describe('长期记忆普通会话写入入口', () => {
+  test('内部 add 写入通道存在且受 token 保护（无 token 时 403 而非 404）', async ({ request }) => {
     await waitBackend(request)
     const r = await request.fetch('/api/ai/memory/internal/add', {
       method: 'POST',
       data: JSON.stringify({ userId: 'u', messages: [{ role: 'user', content: '记住X' }] }),
       headers: { 'Content-Type': 'application/json' },
     })
-    expect(r.status()).toBe(404)
+    expect(r.status()).toBe(403)
   })
 
-  test('内置 MCP 记忆工具不再暴露 memory_add，保留 search/delete', async ({ request }) => {
+  test('内置 MCP 记忆工具暴露 memory_add，保留 search/delete', async ({ request }) => {
     const tools = await waitMcpTools(request)
     const names = tools.map((t: any) => t.name)
     expect(names).toContain('memory_search')
+    expect(names).toContain('memory_add')
     expect(names).toContain('memory_delete')
-    expect(names).not.toContain('memory_add')
   })
 
   test('手动补写通道仍在（用户面/对外 API 未登录均 401）', async ({ request }) => {

@@ -590,7 +590,8 @@ def test_run_one_boot_timing_log_segments(user_id, db_conn, monkeypatch, tmp_pat
 
 def test_run_one_injects_memory_but_does_not_record(user_id, db_conn, monkeypatch, tmp_path):
     """记忆注入：发给 OpenCode 的 prompt 应包含 render_memory_block 的输出；
-    批任务成功完成后不再自动归档写入长期记忆（2026-12-16：记忆只能由人主动追加）。"""
+    批任务成功完成后不自动归档写入长期记忆（2026-12-29：普通会话写入已恢复，
+    批任务/扫描子会话保持不自动提取/归档）。"""
     from utils.batch_engine import BatchWorker
     import utils.batch_engine as eng
     import utils.memory as mem
@@ -627,13 +628,11 @@ def test_run_one_injects_memory_but_does_not_record(user_id, db_conn, monkeypatc
                         lambda *a, **k: writes.append(('local', a, k)) or True)
     monkeypatch.setattr(memreg, 'add_memory_text',
                         lambda *a, **k: writes.append(('registry', a, k)) or True)
-    # 旧实现的自动归档走 add_memory（已移除）；保留条件补丁让本用例在旧代码上失败。
-    if hasattr(mem, 'add_memory'):
-        monkeypatch.setattr(mem, 'add_memory',
-                            lambda *a, **k: writes.append(('mem0_add', a, k)))
-    if hasattr(memreg, 'add_memory'):
-        monkeypatch.setattr(memreg, 'add_memory',
-                            lambda *a, **k: writes.append(('registry_add', a, k)))
+    # 普通会话写入 API 已恢复（extract_from_turn / memory_add），批任务路径不得调用它们。
+    monkeypatch.setattr(mem, 'add_memory',
+                        lambda *a, **k: writes.append(('mem0_add', a, k)))
+    monkeypatch.setattr(memreg, 'add_memory',
+                        lambda *a, **k: writes.append(('registry_add', a, k)))
 
     w = BatchWorker()
     claimed = w._claim_pending_sessions(limit=1)
